@@ -3802,6 +3802,7 @@ typedef struct {
     uint32_t scope_sig;
     uint32_t wf_line_seen;
     uint8_t  view_seen;
+    uint8_t  aux_seen;              /* 1 = STOP LISTEN pill shown (broadcast listening on the main screen) */
 } lm_state_t;
 
 /* chips that light up as a solid amber pill when selected/tapped */
@@ -4087,6 +4088,10 @@ static void lm_bc_open(void);
 static void lm_bc_touch(int px, int py, bool long_press);
 static void lm_bc_tick(void);
 static void lm_bc_close(void);
+/* broadcast listening on the main screen: STOP LISTEN pill + saved HAM station */
+static bool lm_bcast_listening(void);
+static void lm_bc_stop_listen(void);
+static bool lm_bcast_band_picked(uint8_t bm);
 static void lm_rtty_open(void);
 static void lm_rtty_touch(int px, int py, bool long_press);
 static void lm_rtty_tick(void);
@@ -6003,11 +6008,11 @@ static void lm_btn_layout(void)
     }
 }
 
-/* buttons: text only (8x12), centered; 2nd button = "CW TUNE" in CW mode, "SNAP" otherwise;
+/* buttons: text only (8x12), centered; 2nd button = "CW TUNE" (zero-beat snap) in every mode;
    lit (amber) while snap armed, split on, tune carrier on. Each button is drawn in ONE bulk
    window (rounded border+fill, lm_round_panel) and only the buttons whose state changed are
    redrawn - pressing SPLIT/TUNE/VFO or switching CW does not flash the whole button row. */
-/* buttons: 2nd button = "CW TUNE" in CW mode, "SNAP" otherwise; lit (amber) while snap armed,
+/* buttons: 2nd button = "CW TUNE" (zero-beat snap) in every mode; lit (amber) while snap armed,
    split on, tune carrier on. Classic style: 5 smaller IC-7300-like buttons (24 px high, 8x8
    text). TUNE turns red while TX disable (practice mode) is active - long press TUNE toggles
    it, both on the touch button and on the physical F5 key. Only changed buttons are redrawn. */
@@ -6021,11 +6026,37 @@ static void lm_draw_buttons(bool force)
     const bool txdis = RadioManagement_IsTxDisabled();
     const bool cw = (ts.dmod_mode == DEMOD_CW);
     const uint16_t y = lm_btn_y(), h = lm_btn_h();
+    const uint8_t aux = lm_bcast_listening() ? 1u : 0u;
+
+    if (aux != lm.aux_seen) {
+        lm.aux_seen = aux;
+        force = true;                   /* state changed: repaint the whole button row */
+    }
+    if (aux) {
+        /* listening to a broadcast frequency on the main screen: the whole button row becomes
+           one big amber STOP LISTEN pill - a tap puts back the HAM station saved before the
+           broadcast (band, frequency, mode) */
+        if (!force) return;
+        hh_begin();
+        lm_fill(0, y, LM_W, h, C->bg);
+        hh_end();
+        lm_round_panel(64, y, 192, h, (uint16_t)(h / 2), C->value, C->value, C->bg);
+        lm_text_c(64, (uint16_t)(y + (h - 12) / 2), 192, "STOP LISTEN", C->bg, C->value, HH_F_SMALL);
+        memset(lm.btn_seen, 0xFF, sizeof(lm.btn_seen));    /* the normal buttons redraw when it ends */
+        return;
+    }
 
     lm_btn_layout();
+    if (force) {
+        /* wipe the whole button row first: no leftovers from the STOP LISTEN pill, its tap
+           flash or a button tap highlight can survive in the gaps between the buttons */
+        hh_begin();
+        lm_fill(0, y, LM_W, h, C->bg);
+        hh_end();
+    }
     for (int i = 0; i < LM_BTN_NUM; i++) {
         const uint16_t x = lm_btn_x[i], w = lm_btn_wd(i);
-        const char* label = (i == 1) ? (cw ? "CW TUNE" : "SNAP") : lm_btn_txt_main[i];
+        const char* label = (i == 1) ? "CW TUNE" : lm_btn_txt_main[i];   /* CW TUNE in every mode */
         const bool lit = (i == 1 && snap_armed) || (i == 2 && split_on) || (i == 4 && tune_on && !txdis);
         const bool dis = (i == 4 && txdis);
         const uint8_t seen = (uint8_t)((lit ? 1u : 0u) | (cw ? 2u : 0u) | (dis ? 4u : 0u));
@@ -6275,7 +6306,10 @@ static void lm_band_touch(int px, int py, bool long_press)
         if (px >= x && px < x + LM_BAND_CELL_W && py >= y && py < y + (int)bh) {
             if (i < lm_band_n) {
                 const uint8_t bm = (uint8_t)lm_band_items[i]->band_mode;
-                if (bm != ts.band->band_mode) {
+                if (lm_bcast_band_picked(bm)) {
+                    /* broadcast listening: the saved HAM band = STOP LISTEN, any other band
+                       leaves the broadcast tuning (never saved) and loads that band */
+                } else if (bm != ts.band->band_mode) {
                     UiDriver_SelectBand(bm);
                 }
                 lm_band_draw();
@@ -6615,13 +6649,22 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
     /* bottom touch buttons */
     if (py >= (int)lm_btn_y()) {
         if (py >= (int)lm_btn_y() + (int)lm_btn_h()) return;
+        if (lm_bcast_listening()) {
+            /* STOP LISTEN pill: back to the HAM band/frequency/mode from before the broadcast */
+            if (px >= 64 && px < 256) {
+                const uint16_t by = lm_btn_y(), bh = lm_btn_h();
+                lm_bc_stop_listen();
+                lm_draw_all();
+                lm_tap_flash(64, by, 192, bh, "STOP LISTEN", HH_F_SMALL);
+            }
+            return;
+        }
         lm_btn_layout();
         for (int i = 0; i < LM_BTN_NUM; i++) {
             if (px >= (int)lm_btn_x[i] && px < (int)lm_btn_x[i] + (int)lm_btn_wd(i)) {
                 lm_button_action(i, long_press);
                 if (lm.active && lm.screen == LM_SCREEN_MAIN) {
-                    const char* label = (i == 1) ? ((ts.dmod_mode == DEMOD_CW) ? "CW TUNE" : "SNAP")
-                                                 : lm_btn_txt_main[i];
+                    const char* label = (i == 1) ? "CW TUNE" : lm_btn_txt_main[i];
                     lm_tap_flash(lm_btn_x[i], lm_btn_y(), lm_btn_wd(i), lm_btn_h(), label, HH_F_SMALL);
                 }
                 return;
@@ -7392,12 +7435,16 @@ static void lm_dec_restore_ham(void)
     if (ts.txrx_mode == TRX_MODE_TX) return;
     df.tune_new = lm_dec.freq;
     ts.filter_path_mem[FILTER_MODE_SSB][0] = lm_dec.ssb_filt;
-    /* a band switch made while the decoder page was open saved the decoder frequency/mode
-       into the old band's VFO memory slot: put the HAM values and the band back */
-    if (lm_dec.band_mode < MAX_BANDS) {
-        vfo[(vfo_name_t)lm_dec.vfo].band[lm_dec.band_mode].dial_value = lm_dec.freq;
-        vfo[(vfo_name_t)lm_dec.vfo].band[lm_dec.band_mode].decod_mode = lm_dec.dmod;
-        ts.band = RadioManagement_GetBandInfo(lm_dec.band_mode);
+    if (!lm_dec.aux) {
+        /* a band switch made while the decoder page was open saved the decoder frequency/mode
+           into the old band's VFO memory slot: put the HAM values and the band back.
+           NOT when the page was opened over a broadcast listening (aux): then lm_dec.freq is a
+           broadcast frequency and must never be written into a HAM band memory slot */
+        if (lm_dec.band_mode < MAX_BANDS) {
+            vfo[(vfo_name_t)lm_dec.vfo].band[lm_dec.band_mode].dial_value = lm_dec.freq;
+            vfo[(vfo_name_t)lm_dec.vfo].band[lm_dec.band_mode].decod_mode = lm_dec.dmod;
+            ts.band = RadioManagement_GetBandInfo(lm_dec.band_mode);
+        }
     }
     UiDriver_SetAuxTuning(lm_dec.aux);
     if (ts.dmod_mode != lm_dec.dmod) UiDriver_SetDemodMode(lm_dec.dmod);
@@ -10113,6 +10160,9 @@ static struct {
     uint8_t  saved_band_mode;
     uint8_t  saved_vfo;
     uint8_t  saved_aux;
+    uint8_t  saved_am_filt;
+    uint8_t  listen_active;     /* main screen listens on a broadcast tuning (aux): saved_* holds the
+                                   HAM station put back by the STOP LISTEN pill */
     uint32_t saved_freq;
     uint32_t saved_step;
     uint32_t last_freq[LM_BC_N];
@@ -10294,6 +10344,74 @@ static void lm_bc_sigs_reset(void)
     lbc.grid_cursor_idx = 0xFF;
 }
 
+/* true while the main screen listens on a broadcast frequency chosen with OK LISTEN
+   (auxiliary tuning active and the HAM station saved on page entry still valid) */
+static bool lm_bcast_listening(void)
+{
+    return lbc.listen_active && UiDriver_IsAuxTuning();
+}
+
+/* STOP LISTEN: end the broadcast tuning on the main screen and put the HAM station saved on
+   entering the BROADCAST page back (band, frequency, mode, step, AGC, AM filter memory). The
+   broadcast frequency is never written into a HAM band memory: the saved band's VFO slot is
+   repaired with the saved HAM values and the band pointer goes back to that band. */
+static void lm_bc_stop_listen(void)
+{
+    if (ts.txrx_mode == TRX_MODE_TX) return;
+    if (lbc.txdis_owned) {
+        ts.tx_disable &= (uint8_t)(~TX_DISABLE_USER);
+        lbc.txdis_owned = 0;
+    }
+    if (lbc.saved_valid) {
+        if (!lbc.saved_aux && lbc.saved_band_mode < MAX_BANDS) {
+            vfo[(vfo_name_t)lbc.saved_vfo].band[lbc.saved_band_mode].dial_value = lbc.saved_freq;
+            vfo[(vfo_name_t)lbc.saved_vfo].band[lbc.saved_band_mode].decod_mode = lbc.saved_dmod;
+        }
+        if (lbc.saved_band_mode < MAX_BANDS) ts.band = RadioManagement_GetBandInfo(lbc.saved_band_mode);
+        ts.filter_path_mem[FILTER_MODE_AM][0] = lbc.saved_am_filt;
+        UiDriver_SetAuxTuning(lbc.saved_aux);
+        df.tune_new = lbc.saved_freq;
+        if (ts.dmod_mode != lbc.saved_dmod) {
+            UiDriver_SetDemodMode(lbc.saved_dmod);
+            df.tune_new = lbc.saved_freq;   /* the mode change may add/subtract the CW offset: keep the saved VFO */
+        } else {
+            AudioDriver_SetProcessingChain(ts.dmod_mode, false);
+        }
+        UiDriver_SetTuningStepValue(lbc.saved_step);
+        if (lbc.saved_agc_mode != agc_wdsp_conf.mode) {
+            agc_wdsp_conf.mode = lbc.saved_agc_mode;
+            agc_wdsp_conf.switch_mode = 1;
+            AudioDriver_AgcWdsp_Set();
+        }
+    } else {
+        UiDriver_SetAuxTuning(0);
+    }
+    lbc.sel = 0xFF;
+    lbc.exit_pending = 0;
+    lbc.listen_active = 0;
+    lbc.saved_valid = 0;
+    lm_bc_sigs_reset();
+}
+
+/* a HAM band was picked in the band chooser while the main screen was listening on a
+   broadcast tuning: picking the saved HAM band stops the broadcast and puts the HAM station
+   back; any other band leaves the broadcast tuning (never saved into a band memory) and loads
+   that band's HAM memory. Returns true when the pick was handled here. */
+static bool lm_bcast_band_picked(uint8_t bm)
+{
+    if (!lbc.listen_active || !UiDriver_IsAuxTuning()) return false;
+    if (bm == lbc.saved_band_mode) {
+        lm_bc_stop_listen();
+    } else {
+        UiDriver_SelectBand(bm);
+        lbc.listen_active = 0;
+        lbc.saved_valid = 0;
+        lbc.sel = 0xFF;
+        lm_bc_sigs_reset();
+    }
+    return true;
+}
+
 /* incremental update of the BROADCAST page: only the header (frequency), the control row
    or the band cells whose highlight actually changed are redrawn - moving the encoder
    cursor over the grid touches just the old and the new cell (no full page flicker) */
@@ -10401,6 +10519,7 @@ static void lm_bc_touch(int px, int py, bool long_press)
 static void lm_bc_restore_ham(bool restore_freq)
 {
     if (ts.txrx_mode == TRX_MODE_TX || !lbc.saved_valid) return;
+    ts.filter_path_mem[FILTER_MODE_AM][0] = lbc.saved_am_filt;
     if (restore_freq) df.tune_new = lbc.saved_freq;
     if (lbc.saved_dmod != ts.dmod_mode) UiDriver_SetDemodMode(lbc.saved_dmod);
     UiDriver_SetTuningStepValue(lbc.saved_step);
@@ -10428,6 +10547,7 @@ static void lm_bc_exit_to_ham(void)
     lbc.sel = 0xFF;
     lbc.exit_pending = 0;
     lm_bc_restore_ham(false);
+    lbc.listen_active = 0;
     lbc.saved_valid = 0;
     lm_bc_sigs_reset();
     lm_menu_close();
@@ -10462,15 +10582,21 @@ static void lm_bc_open(void)
         lbc.sam = 0;                    /* AM */
         memset(lbc.last_freq, 0, sizeof(lbc.last_freq));
     }
-    /* remember the HAM station state: it is restored when the page is left */
-    lbc.saved_freq = df.tune_new;
-    lbc.saved_dmod = ts.dmod_mode;
-    lbc.saved_step = df.tuning_step;
-    lbc.saved_agc_mode = agc_wdsp_conf.mode;
-    lbc.saved_band_mode = (ts.band != NULL) ? ts.band->band_mode : 0;
-    lbc.saved_vfo = (uint8_t)get_active_vfo();
-    lbc.saved_aux = UiDriver_IsAuxTuning();
-    lbc.saved_valid = 1;
+    /* remember the HAM station state: it is restored when the page is left or when STOP LISTEN
+       ends the broadcast tuning on the main screen. Re-entering the page while already
+       listening keeps the state saved the first time (the broadcast frequency must never be
+       saved as the HAM station) */
+    if (!lbc.listen_active) {
+        lbc.saved_freq = df.tune_new;
+        lbc.saved_dmod = ts.dmod_mode;
+        lbc.saved_step = df.tuning_step;
+        lbc.saved_agc_mode = agc_wdsp_conf.mode;
+        lbc.saved_band_mode = (ts.band != NULL) ? ts.band->band_mode : 0;
+        lbc.saved_vfo = (uint8_t)get_active_vfo();
+        lbc.saved_aux = UiDriver_IsAuxTuning();
+        lbc.saved_am_filt = ts.filter_path_mem[FILTER_MODE_AM][0];
+        lbc.saved_valid = 1;
+    }
     lbc.exit_pending = 0;
     if (!RadioManagement_IsTxDisabledBy(TX_DISABLE_USER)) {
         ts.tx_disable |= TX_DISABLE_USER;
@@ -10504,12 +10630,14 @@ static void lm_bc_close(void)
     }
     lbc.sel = 0xFF;
     lbc.exit_pending = 0;
-    lbc.saved_valid = 0;
     lm_bc_sigs_reset();
-    /* BACK goes straight to the main screen, staying on the broadcast band / frequency chosen
-       here (AM/SAM listening continues on the main screen). The main VFO now holds a broadcast
-       tuning: mark it as auxiliary so a band change / VFO toggle / power-off never saves it
-       into the HAM band memories. */
+    /* BACK / OK LISTEN go straight to the main screen, staying on the broadcast band /
+       frequency chosen here (AM/SAM listening continues on the main screen). The saved HAM
+       station stays valid while listening: the STOP LISTEN pill on the main screen puts it
+       back (band, frequency, mode, step, AGC). The main VFO now holds a broadcast tuning:
+       mark it as auxiliary so a band change / VFO toggle / power-off never saves it into the
+       HAM band memories. */
+    lbc.listen_active = lbc.saved_valid ? 1u : 0u;
     UiDriver_SetAuxTuning(1);
     lm_menu_close();
 }
@@ -11228,6 +11356,14 @@ void UiModern_Tick(void)
     if (lm_tap.active && (uint32_t)(ts.sysclock - lm_tap.tick) >= 16u) {
         lm_tap.active = 0;
         if (lm.active && lm_tap.screen == lm.screen) lm_tap_restore();
+    }
+    /* the auxiliary (broadcast) tuning flag was cleared elsewhere (band change, VFO toggle,
+       power-off ...): drop the saved HAM station and the STOP LISTEN state */
+    if (lbc.listen_active && !UiDriver_IsAuxTuning()) {
+        lbc.listen_active = 0;
+        lbc.saved_valid = 0;
+        lbc.sel = 0xFF;
+        lm_bc_sigs_reset();
     }
     if (!UiModern_ConfigEnabled() || !UiHandheld_DisplaySupported() || UiHandheld_ConfigEnabled() || hh_special_mode()) {
         if (lm.active) {
