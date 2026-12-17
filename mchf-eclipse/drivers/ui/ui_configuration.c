@@ -1137,7 +1137,7 @@ uint16_t UiConfiguration_SaveEepromValues(void)
             ConfigStorage_CopySerial2RAMCache();
         }
 
-        if(RadioManagement_IsGenericBand(ts.band) == false && ts.cat_band_index == 255)			// not in a sandbox
+        if(RadioManagement_IsGenericBand(ts.band) == false && ts.cat_band_index == 255 && !UiDriver_IsAuxTuning())			// not in a sandbox, not an auxiliary (broadcast) tuning
         {
             // save current band/frequency/mode settings
             vfo[get_active_vfo()].band[ts.band->band_mode].dial_value = df.tune_new;

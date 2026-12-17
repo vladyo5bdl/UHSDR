@@ -7369,6 +7369,9 @@ static struct {
     uint8_t  valid;
     uint8_t  dmod;
     uint8_t  ssb_filt;
+    uint8_t  band_mode;
+    uint8_t  vfo;
+    uint8_t  aux;
     uint32_t freq;
 } lm_dec;
 static void lm_dec_save_ham(void)
@@ -7378,6 +7381,9 @@ static void lm_dec_save_ham(void)
     lm_dec.freq = df.tune_new;
     lm_dec.dmod = ts.dmod_mode;
     lm_dec.ssb_filt = ts.filter_path_mem[FILTER_MODE_SSB][0];
+    lm_dec.band_mode = (ts.band != NULL) ? ts.band->band_mode : 0;
+    lm_dec.vfo = (uint8_t)get_active_vfo();
+    lm_dec.aux = UiDriver_IsAuxTuning();
 }
 static void lm_dec_restore_ham(void)
 {
@@ -7386,6 +7392,14 @@ static void lm_dec_restore_ham(void)
     if (ts.txrx_mode == TRX_MODE_TX) return;
     df.tune_new = lm_dec.freq;
     ts.filter_path_mem[FILTER_MODE_SSB][0] = lm_dec.ssb_filt;
+    /* a band switch made while the decoder page was open saved the decoder frequency/mode
+       into the old band's VFO memory slot: put the HAM values and the band back */
+    if (lm_dec.band_mode < MAX_BANDS) {
+        vfo[(vfo_name_t)lm_dec.vfo].band[lm_dec.band_mode].dial_value = lm_dec.freq;
+        vfo[(vfo_name_t)lm_dec.vfo].band[lm_dec.band_mode].decod_mode = lm_dec.dmod;
+        ts.band = RadioManagement_GetBandInfo(lm_dec.band_mode);
+    }
+    UiDriver_SetAuxTuning(lm_dec.aux);
     if (ts.dmod_mode != lm_dec.dmod) UiDriver_SetDemodMode(lm_dec.dmod);
     else AudioDriver_SetProcessingChain(ts.dmod_mode, false);
 }
@@ -10096,6 +10110,9 @@ static struct {
     uint8_t  saved_valid;
     uint8_t  saved_dmod;
     uint8_t  saved_agc_mode;
+    uint8_t  saved_band_mode;
+    uint8_t  saved_vfo;
+    uint8_t  saved_aux;
     uint32_t saved_freq;
     uint32_t saved_step;
     uint32_t last_freq[LM_BC_N];
@@ -10252,11 +10269,19 @@ static void lm_bc_draw_grid(void)
     for (uint8_t i = 0; i < LM_BC_N; i++) lm_bc_draw_cell(i);
 }
 
+/* OK pill button: confirm the selected broadcast band and go to the main screen listening on it */
+#define LM_BC_OK_X          120
+#define LM_BC_OK_Y          206
+#define LM_BC_OK_W          192
+#define LM_BC_OK_H          30
+#define LM_BC_OK_LAB        "OK  LISTEN"
 static void lm_bc_draw_bottom(void)
 {
     lm_round_panel(9, 206, 98, 30, 5, LM_COL_BTNBRD, LM_COL_BTN, LM_COL_BG);
     lm_text_c(9, 215, 98, "BACK", LM_COL_BTNTXT, LM_COL_BTN, HH_F_SMALL);
-    lm_text(116, 215, "TAP BAND = TUNE (RX ONLY)", LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
+    lm_round_panel(LM_BC_OK_X, LM_BC_OK_Y, LM_BC_OK_W, LM_BC_OK_H, 15, LM_COL_VALUE, LM_COL_VALUE, LM_COL_BG);
+    lm_text_c(LM_BC_OK_X, (uint16_t)(LM_BC_OK_Y + (LM_BC_OK_H - 12) / 2), LM_BC_OK_W, LM_BC_OK_LAB,
+              LM_COL_BG, LM_COL_VALUE, HH_F_SMALL);
 }
 
 /* invalidate all incremental-draw signatures (next lm_bc_refresh redraws everything) */
@@ -10313,7 +10338,15 @@ static void lm_bc_touch(int px, int py, bool long_press)
     (void)long_press;
     if (ts.txrx_mode == TRX_MODE_TX) return;
     if (py >= 206 && py < 236) {
-        if (px >= 9 && px < 107) lm_bc_close();
+        if (px >= 9 && px < 107) {
+            lm_tap_flash(9, 206, 98, 30, "BACK", HH_F_SMALL);
+            lm_bc_close();                  /* main screen, staying on the broadcast band tuned here */
+            return;
+        }
+        if (px >= LM_BC_OK_X && px < LM_BC_OK_X + LM_BC_OK_W && py >= LM_BC_OK_Y && py < LM_BC_OK_Y + LM_BC_OK_H) {
+            lm_tap_flash(LM_BC_OK_X, LM_BC_OK_Y, LM_BC_OK_W, LM_BC_OK_H, LM_BC_OK_LAB, HH_F_SMALL);
+            lm_bc_close();                  /* OK: switch to the main screen on the listening band */
+        }
         return;
     }
     if (py >= 34 && py < 58) {
@@ -10386,6 +10419,12 @@ static void lm_bc_exit_to_ham(void)
         ts.tx_disable &= (uint8_t)(~TX_DISABLE_USER);
         lbc.txdis_owned = 0;
     }
+    /* the band switch saved the broadcast frequency/mode into the old HAM band slot: undo it */
+    if (lbc.saved_valid && !lbc.saved_aux && lbc.saved_band_mode < MAX_BANDS) {
+        vfo[(vfo_name_t)lbc.saved_vfo].band[lbc.saved_band_mode].dial_value = lbc.saved_freq;
+        vfo[(vfo_name_t)lbc.saved_vfo].band[lbc.saved_band_mode].decod_mode = lbc.saved_dmod;
+    }
+    UiDriver_SetAuxTuning(0);
     lbc.sel = 0xFF;
     lbc.exit_pending = 0;
     lm_bc_restore_ham(false);
@@ -10428,6 +10467,9 @@ static void lm_bc_open(void)
     lbc.saved_dmod = ts.dmod_mode;
     lbc.saved_step = df.tuning_step;
     lbc.saved_agc_mode = agc_wdsp_conf.mode;
+    lbc.saved_band_mode = (ts.band != NULL) ? ts.band->band_mode : 0;
+    lbc.saved_vfo = (uint8_t)get_active_vfo();
+    lbc.saved_aux = UiDriver_IsAuxTuning();
     lbc.saved_valid = 1;
     lbc.exit_pending = 0;
     if (!RadioManagement_IsTxDisabledBy(TX_DISABLE_USER)) {
@@ -10462,10 +10504,14 @@ static void lm_bc_close(void)
     }
     lbc.sel = 0xFF;
     lbc.exit_pending = 0;
-    lm_bc_restore_ham(true);
     lbc.saved_valid = 0;
     lm_bc_sigs_reset();
-    lm_return_to_menu();
+    /* BACK goes straight to the main screen, staying on the broadcast band / frequency chosen
+       here (AM/SAM listening continues on the main screen). The main VFO now holds a broadcast
+       tuning: mark it as auxiliary so a band change / VFO toggle / power-off never saves it
+       into the HAM band memories. */
+    UiDriver_SetAuxTuning(1);
+    lm_menu_close();
 }
 
 /* =====================================================================================

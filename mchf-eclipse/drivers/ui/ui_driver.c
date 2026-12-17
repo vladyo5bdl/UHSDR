@@ -4216,6 +4216,13 @@ void UiDriver_SelectBandMemory(uint16_t vfo_sel, uint8_t new_band_index)
  *        doing the same "save the old band values, then switch" sequence as the BAND+/- buttons.
  * @param new_band_index band memory index (band_mode 0..MAX_BANDS-1)
  */
+/* auxiliary tuning flag: set while the main VFO carries the frequency/mode of the BROADCAST page
+   (listening to a broadcast frequency on the main screen) so the HAM band memories are never
+   overwritten with broadcast/decoder frequencies */
+static uint8_t ui_aux_tuning;
+void UiDriver_SetAuxTuning(uint8_t on) { ui_aux_tuning = on ? 1u : 0u; }
+uint8_t UiDriver_IsAuxTuning(void) { return ui_aux_tuning; }
+
 void UiDriver_SelectBand(uint8_t new_band_index)
 {
 	// Do not allow band change during TX
@@ -4225,14 +4232,22 @@ void UiDriver_SelectBand(uint8_t new_band_index)
 	vfo_name_t vfo_sel = get_active_vfo();
 	uint8_t curr_band_index = ts.band->band_mode;
 
-	if (new_band_index == curr_band_index) return;		// already there
+	if (new_band_index == curr_band_index) {
+		/* re-selecting the same band while the VFO holds an auxiliary (broadcast) tuning:
+		   reload the HAM memory of that band instead of doing nothing */
+		if (ui_aux_tuning) {
+			ui_aux_tuning = 0;
+			UiDriver_SelectBandMemory(vfo_sel, new_band_index);
+		}
+		return;		// already there
+	}
 
 #ifndef USE_MEMORY_MODE
 	if (!band_enabled[new_band_index]) return;			// disabled band memory
 #endif
 
-	// Save old band values (same as UiDriver_ChangeBand)
-	if (curr_band_index < MAX_BANDS && ts.cat_band_index == 255) {
+	// Save old band values (same as UiDriver_ChangeBand), not while an auxiliary tuning is shown
+	if (curr_band_index < MAX_BANDS && ts.cat_band_index == 255 && !ui_aux_tuning) {
 		vfo[vfo_sel].band[curr_band_index].dial_value = df.tune_new;
 		vfo[vfo_sel].band[curr_band_index].decod_mode = ts.dmod_mode;
 		vfo[vfo_sel].band[curr_band_index].digital_mode = ts.digital_mode;
@@ -4240,6 +4255,7 @@ void UiDriver_SelectBand(uint8_t new_band_index)
 	} else {
 		ts.cat_band_index = 255;
 	}
+	ui_aux_tuning = 0;
 
 	UiDriver_SelectBandMemory(vfo_sel, new_band_index);
 }
@@ -4264,8 +4280,8 @@ static void UiDriver_ChangeBand(bool is_up)
 		uint8_t curr_band_index = ts.band->band_mode; // index in band table of currently selected band
 
 
-		// Save old band values
-		if(curr_band_index < (MAX_BANDS) && ts.cat_band_index == 255)
+		// Save old band values (not while an auxiliary/broadcast tuning is shown)
+		if(curr_band_index < (MAX_BANDS) && ts.cat_band_index == 255 && !ui_aux_tuning)
 		{
 			// Save dial, but only if we are not in "CAT mode"
 			vfo[vfo_sel].band[curr_band_index].dial_value = df.tune_new;
@@ -4277,6 +4293,7 @@ static void UiDriver_ChangeBand(bool is_up)
 		{
 			ts.cat_band_index = 255;
 		}
+		ui_aux_tuning = 0;
 
 		uint8_t   new_band_index = curr_band_index;     // index of the new selected band
 		// in case of no other band enabled, we stay in this band

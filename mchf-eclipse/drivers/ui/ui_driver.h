@@ -217,6 +217,10 @@ void UiDriver_TriggerSnap(void);      /* same as F2: CW/PSK zero-beat snap */
 void UiDriver_ToggleTuneMode(void);   /* same as F5: tune carrier on/off */
 void UiDriver_ToggleTxDisable(void);   /* same as F5 long press: TX disable / practice mode */
 void UiDriver_RebuildClassicDesktop(void);   /* repaint the whole classic desktop (renderer switched off) */
+/* auxiliary tuning (BROADCAST page / decoder pages): while set, the current frequency/mode is NOT
+   saved into the HAM band memories (band change, VFO A/B toggle, power-off) */
+void UiDriver_SetAuxTuning(uint8_t on);
+uint8_t UiDriver_IsAuxTuning(void);
 
 /* encoder helpers for the modern landscape screen encoder boxes */
 void UiDriver_PressEncoderButton(uint8_t enc);   /* short press: next encoder function */
