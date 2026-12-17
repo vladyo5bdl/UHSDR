@@ -197,6 +197,7 @@ void    UiDriver_SpectrumChangeLayoutParameters(void);
 void UiDriver_DebugInfo_DisplayEnable(bool enable);
 
 void UiDriver_ChangeTuningStep(uchar is_up);
+void UiDriver_SetTuningStepValue(uint32_t step);
 void UiDriver_UpdateDisplayAfterParamChange(void);
 void UiDriver_UpdateDemodSpecificDisplayAfterParamChange(void);
 void UiDriver_SetDemodMode(uint8_t new_mode);
@@ -206,7 +207,22 @@ void UiDriver_StartUpScreenFinish();
 
 void UiDriver_DoCrossCheck(int16_t cross[]);
 void UiAction_ToggleVfoAB(void);
+/* true while the classic filter-change mode is active (after a long press of the BW / G4 button) */
+extern bool filter_path_change;
 void UiDriver_SetSplitMode(bool mode_active);
+
+/* actions used by the modern landscape main screen touch buttons (ui_handheld.c) */
+void UiDriver_ToggleMenuMode(void);   /* same as F1: classic menu on/off */
+void UiDriver_TriggerSnap(void);      /* same as F2: CW/PSK zero-beat snap */
+void UiDriver_ToggleTuneMode(void);   /* same as F5: tune carrier on/off */
+void UiDriver_ToggleTxDisable(void);   /* same as F5 long press: TX disable / practice mode */
+void UiDriver_RebuildClassicDesktop(void);   /* repaint the whole classic desktop (renderer switched off) */
+
+/* encoder helpers for the modern landscape screen encoder boxes */
+void UiDriver_PressEncoderButton(uint8_t enc);   /* short press: next encoder function */
+void UiDriver_HoldEncoderButton(uint8_t enc);    /* long press: tune/assign state (encoder knob selects the function) */
+void UiDriver_GetEncoderDisplay(uint8_t enc, char* label, size_t nl, char* value, size_t nv, uint8_t* style);
+void UiDriver_ModernEncoderDefaults(void);       /* modern screen: third encoder starts as WPM (once per boot) */
 
 void UiDriver_StartupScreen_LogIfProblem(bool isError, const char* txt);
 
@@ -216,6 +232,8 @@ void UiDriver_TextMsgPutChar(char ch);
 void UiDriver_TextMsgPutSign(const char *s);
 void UiDriver_TextMsgDisplay(void);
 void UiDriver_TextMsgClear(void);
+const char* UiDriver_TextMsgGet(void);
+uint32_t UiDriver_TextMsgGetGen(void);
 void UiDriver_DisplayFButton_F1MenuExit(void);
 
 void UiDriver_SetSpectrumMode(SpectrumMode_t mode);
@@ -253,6 +271,7 @@ uint8_t UiDriver_GetModeCode();
 
 void UiDriver_InitBandSet(void);
 void UiDriver_SelectBandMemory(uint16_t vfo_sel, uint8_t new_band_index);
+void UiDriver_SelectBand(uint8_t new_band_index);
 
 
 void UiDriver_Callback_AudioISR(void);

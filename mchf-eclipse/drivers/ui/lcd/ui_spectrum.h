@@ -32,6 +32,7 @@ typedef struct
 
 
 void UiSpectrum_Init(void);
+void UiSpectrum_InitHandheld(void);
 void UiSpectrum_Clear(void);
 void UiSpectrum_Redraw(void);
 void UiSpectrum_WaterfallClearData(void);

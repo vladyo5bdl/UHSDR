@@ -519,29 +519,31 @@ static void UiVk_BndSelVKeyCallBackShort(uint8_t KeyNum, uint32_t param)
 {
 	if(param==255)
 	{
-		UiVk_BndFreqSetVirtualKeys();		//direct frequency set pressed
+		UiVk_BndFreqSetVirtualKeys();		//direct frequency set pressed: switch to that keypad, keep it open
+		return;
 	}
-	else
+	if(param < MAX_BAND_NUM && band_enabled[param])
 	{
-		if(band_enabled[param])
-		{
-			UiDriver_SelectBandMemory(get_active_vfo(), param);
-		}
+		UiDriver_SelectBand((uint8_t)param);		// save current band values, then switch (also closes nothing by itself)
 	}
-    ts.VirtualKeysShown_flag=false;
-    UiSpectrum_Init();
+	/* band selected (or EXIT/BACK touched): close the keypad and restore the spectrum */
+	ts.VirtualKeysShown_flag=false;
+	UiSpectrum_Init();
 }
 
 static uint8_t UiVk_BndSelVKeyInitTypeDraw(uint8_t KeyNum, uint32_t param)
 {
 	uint8_t Keystate=Vbtn_State_Normal;
-	if((!band_enabled[param]) && (param!=255))
+	if(param < MAX_BAND_NUM)			// band keys; EXIT / Frequency Set keys (param >= MAX_BAND_NUM) stay enabled
 	{
-		Keystate=Vbtn_State_Disabled;
-	}
-	else if(param==ts.band->band_mode)
-	{
-		Keystate=Vbtn_State_Pressed;
+		if(!band_enabled[param])
+		{
+			Keystate=Vbtn_State_Disabled;
+		}
+		else if(param==ts.band->band_mode)
+		{
+			Keystate=Vbtn_State_Pressed;
+		}
 	}
 
 	return Keystate;
@@ -597,7 +599,7 @@ const VKey Keys_BndSel320x240[]={
 		{.ShortFnc=UiVk_BndSelVKeyCallBackShort, .ShortPar=7, .KeyText="12m", .TextColor=col_Keys_BndSel_npr, .PressedTextColor=col_Keys_BndSel_pr},
 		{.ShortFnc=UiVk_BndSelVKeyCallBackShort, .ShortPar=8, .KeyText="10m", .TextColor=col_Keys_BndSel_npr, .PressedTextColor=col_Keys_BndSel_pr},
         {.ShortFnc=UiVk_BndSelVKeyCallBackShort, .ShortPar=9, .KeyText="6m", .TextColor=col_Keys_BndSel_npr, .PressedTextColor=col_Keys_BndSel_pr},
-        {.ShortFnc=UiVk_BndSelVKeyCallBackShort, .ShortPar=EscChar, .KeyText="NOP", .TextColor=col_Keys_BndSel_npr, .PressedTextColor=col_Keys_BndSel_pr}
+        {.ShortFnc=UiVk_BndSelVKeyCallBackShort, .ShortPar=EscChar, .KeyText="BACK", .TextColor=col_Keys_BndSel_npr, .PressedTextColor=col_Keys_BndSel_pr}
 };
 
 const VKeypad Keypad_BndSel320x240={

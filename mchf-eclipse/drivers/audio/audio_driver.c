@@ -31,10 +31,16 @@
 #include "audio_nr.h"
 #include "audio_agc.h"
 #include "audio_management.h"
+#include "navtex.h"
 #include "audio_reverb.h"
 #include "radio_management.h"
 #include "usbd_audio_if.h"
 #include "ui_spectrum.h"
+#include "ui_handheld.h"
+#include "ft8_rx.h"
+#include "sstv_rx.h"
+#include "wspr_rx.h"
+#include "rtty_dwd.h"
 #include "filters.h"
 #include "uhsdr_hw_i2s.h"
 #include "rtty.h"
@@ -1127,6 +1133,21 @@ void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr)
 
     ts.filter_path = AudioFilter_NextApplicableFilterPath(PATH_ALL_APPLICABLE|PATH_LAST_USED_IN_MODE,AudioFilter_GetFilterModeFromDemodMode(dmod_mode),ts.filter_path);
     const FilterPathDescriptor* filters_p  = ts.filters_p = &FilterPathInfo[ts.filter_path];
+
+    /* safety: spectral NR and the LMS auto-notch are unstable on the STM32F4 mcHF with AM/SAM
+       and with wide filters (upstream UHSDR issue #1465: "hangs when mode is SAM and DSP is
+       activated", AM + DSP freezes reported on RS-918/mcHF). Never leave them active on such
+       a filter path: switch the DSP mode off before the unsafe processing would start. */
+    if (ts.dsp.active & (DSP_NR_ENABLE | DSP_ANR_ENABLE | DSP_NOTCH_ENABLE)) {
+        const bool unsafe = (dmod_mode == DEMOD_AM) || (dmod_mode == DEMOD_SAM) ||
+                            (filters_p->sample_rate_dec != RX_DECIMATION_RATE_12KHZ) ||
+                            (FilterInfo[filters_p->id].width > 3600u);
+        if (unsafe) {
+            ts.dsp.active &= (uint8_t)~(DSP_NR_ENABLE | DSP_ANR_ENABLE | DSP_NOTCH_ENABLE);
+            ts.dsp.active_toggle = ts.dsp.active;
+            ts.dsp.mode = DSP_SWITCH_OFF;
+        }
+    }
 
     // Adjust decimation rate based on selected filter
     ads.decimation_rate = filters_p->sample_rate_dec;
@@ -2585,6 +2606,31 @@ static void RxProcessor_DemodAudioPostprocessing(float32_t (*a_buffer)[AUDIO_BLO
             // switch to use TUNE HELPER in AM/SAM
         {
             CwDecode_RxProcessor(a_buffer[0], blockSizeDecim);
+        }
+        /* FT8 decoder page: tap the 12 kHz demodulated audio (independent of the speaker volume) */
+        if (UiModern_Ft8Active() && ts.txrx_mode == TRX_MODE_RX)
+        {
+            Ft8Audio_Push(a_buffer[0], blockSizeDecim);
+        }
+        /* SSTV decoder page: same 12 kHz tap (the decoder decimates it to 6 kHz itself) */
+        if (UiModern_SstvActive() && ts.txrx_mode == TRX_MODE_RX)
+        {
+            SstvAudio_Push(a_buffer[0], blockSizeDecim);
+        }
+        /* WSPR receiver page: same 12 kHz tap (front end decimates it to 187.5 Hz complex) */
+        if (UiModern_WsprRxActive() && ts.txrx_mode == TRX_MODE_RX)
+        {
+            WsprRxAudio_Push(a_buffer[0], blockSizeDecim);
+        }
+        /* RTTY DWD weather page: same 12 kHz tap (ripple ring -> RttyDwd_Task) */
+        if (UiModern_RttyActive() && ts.txrx_mode == TRX_MODE_RX)
+        {
+            RttyDwd_AudioPush(a_buffer[0], blockSizeDecim);
+        }
+        /* NAVTEX page: same 12 kHz tap (ring -> Navtex_Task) */
+        if (UiModern_NavtexActive() && ts.txrx_mode == TRX_MODE_RX)
+        {
+            Navtex_AudioPush(a_buffer[0], blockSizeDecim);
         }
     }
 

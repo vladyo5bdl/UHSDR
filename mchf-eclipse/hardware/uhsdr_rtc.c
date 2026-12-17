@@ -36,6 +36,23 @@
 #define RTC_PRESENCE_OK_VAL                0x0002       // then we set this value to rembember a clock is present
 //#define RTC_PRESENCE_ACK_VAL               0x0003       // if we find this value after power on, we assume user enabled RTC
 //#define RTC_PRESENCE_NACK_VAL              0x0004       // if we find this value after power on, we assume user decided against using RTC
+/* The application never calls MX_RTC_Init(): initialise just the HAL handle (hrtc.Instance)
+   so the backup register / RTC access does not dereference a NULL instance. This does NOT
+   touch the RTC registers (the running calendar lives in the VBAT backup domain). */
+static void Rtc_HandleInit(void)
+{
+    if (hrtc.Instance == NULL)
+    {
+        hrtc.Instance = RTC;
+        hrtc.Init.HourFormat = RTC_HOURFORMAT_24;
+        hrtc.Init.AsynchPrediv = 127;
+        hrtc.Init.SynchPrediv = 255;
+        hrtc.Init.OutPut = RTC_OUTPUT_DISABLE;
+        hrtc.Init.OutPutPolarity = RTC_OUTPUT_POLARITY_HIGH;
+        hrtc.Init.OutPutType = RTC_OUTPUT_TYPE_OPENDRAIN;
+    }
+}
+
 #ifdef USE_RTC_LSE
 
 static void RTC_LSE_Config(void) {
@@ -94,7 +111,7 @@ static void RTC_LSI_Config(void) {
 
 static void Rtc_StartInternal(bool doClock)
 {
-
+    Rtc_HandleInit();       /* must be valid before RTC_LSE_Config() writes the backup register */
 
     if (doClock)
     {
@@ -124,6 +141,7 @@ bool Rtc_isEnabled()
 {
     bool retval = false;
 #ifdef USE_RTC_LSE
+    Rtc_HandleInit();
 
     // FIXME: H7 Port
 #ifndef STM32H7
@@ -168,6 +186,11 @@ bool Rtc_isEnabled()
 bool Rtc_SetPpm(int16_t ppm)
 {
     bool retval = false;
+    if (!ts.rtc_present)
+    {
+        return false;
+    }
+    Rtc_HandleInit();
     if (ppm >= RTC_CALIB_PPM_MIN && ppm <= RTC_CALIB_PPM_MAX)
     {
         uint32_t calm;
@@ -251,4 +274,112 @@ void Rtc_GetTime(RTC_HandleTypeDef *hrtc, RTC_TimeTypeDef *sTime, uint32_t Forma
     sTime->Minutes = (uint8_t)RTC_Bcd2ToByte(sTime->Minutes);
     sTime->Seconds = (uint8_t)RTC_Bcd2ToByte(sTime->Seconds);
   }
+}
+
+/* ---------------------------------------------------------------- calendar (UTC) access
+   The hardware RTC is kept as UTC and runs from VBAT when the radio is powered off, so the
+   software UTC clock (handheld/QSO logger/FT8/FT4/WSPR) can be restored from it at boot.
+   Only usable when ts.rtc_present is set (LSE crystal + backup battery, RTC started once). */
+
+static uint32_t Rtc_DaysSince2000(uint16_t year, uint8_t month, uint8_t day)
+{
+    static const uint8_t dm[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    uint32_t days = 0;
+    for (uint16_t y = 2000u; y < year; y++)
+    {
+        days += (((y % 4u) == 0u) ? 366u : 365u);
+    }
+    for (uint8_t m = 1u; m < month; m++)
+    {
+        uint8_t d = dm[(m - 1u) % 12u];
+        if (m == 2u && ((year % 4u) == 0u)) d = 29u;
+        days += d;
+    }
+    days += (uint32_t)(day - 1u);
+    return days;
+}
+
+bool Rtc_GetDateTime(uint16_t* year, uint8_t* month, uint8_t* day,
+                     uint8_t* hour, uint8_t* minute, uint8_t* second)
+{
+#if defined(USE_RTC_LSE) && defined(STM32F4)
+    if (!ts.rtc_present)
+    {
+        return false;
+    }
+    Rtc_HandleInit();
+    RTC_TimeTypeDef t;
+    RTC_DateTypeDef d;
+    Rtc_GetTime(&hrtc, &t, RTC_FORMAT_BIN);
+    if (HAL_RTC_GetDate(&hrtc, &d, RTC_FORMAT_BIN) != HAL_OK)
+    {
+        return false;
+    }
+    if (t.Hours > 23u || t.Minutes > 59u || t.Seconds > 59u)
+    {
+        return false;
+    }
+    if (d.Month < 1u || d.Month > 12u || d.Date < 1u || d.Date > 31u)
+    {
+        return false;
+    }
+    const uint16_t y = (uint16_t)(2000u + d.Year);
+    if (y < 2020u)
+    {
+        return false;           /* calendar was never set to a real date (default 2000-01-01) */
+    }
+    if (year != 0) *year = y;
+    if (month != 0) *month = d.Month;
+    if (day != 0) *day = d.Date;
+    if (hour != 0) *hour = t.Hours;
+    if (minute != 0) *minute = t.Minutes;
+    if (second != 0) *second = t.Seconds;
+    return true;
+#else
+    (void)year; (void)month; (void)day; (void)hour; (void)minute; (void)second;
+    return false;
+#endif
+}
+
+bool Rtc_SetDateTime(uint16_t year, uint8_t month, uint8_t day,
+                     uint8_t hour, uint8_t minute, uint8_t second)
+{
+#if defined(USE_RTC_LSE) && defined(STM32F4)
+    if (!ts.rtc_present)
+    {
+        return false;
+    }
+    if (year < 2000u || year > 2099u || month < 1u || month > 12u || day < 1u || day > 31u ||
+        hour > 23u || minute > 59u || second > 59u)
+    {
+        return false;
+    }
+    Rtc_HandleInit();
+    RTC_TimeTypeDef t;
+    t.Hours = hour;
+    t.Minutes = minute;
+    t.Seconds = second;
+    t.TimeFormat = RTC_HOURFORMAT12_AM;         /* ignored in 24 h mode */
+    t.DayLightSaving = RTC_DAYLIGHTSAVING_NONE;
+    t.StoreOperation = RTC_STOREOPERATION_SET;
+    if (HAL_RTC_SetTime(&hrtc, &t, RTC_FORMAT_BIN) != HAL_OK)
+    {
+        return false;
+    }
+    const uint32_t days = Rtc_DaysSince2000(year, month, day);
+    RTC_DateTypeDef d;
+    d.Year = (uint8_t)(year - 2000u);
+    d.Month = month;
+    d.Date = day;
+    /* 2000-01-01 was a Saturday (HAL: Monday=1 ... Saturday=6, Sunday=7) */
+    d.WeekDay = (uint8_t)(((days + 5u) % 7u) + 1u);
+    if (HAL_RTC_SetDate(&hrtc, &d, RTC_FORMAT_BIN) != HAL_OK)
+    {
+        return false;
+    }
+    return true;
+#else
+    (void)year; (void)month; (void)day; (void)hour; (void)minute; (void)second;
+    return false;
+#endif
 }

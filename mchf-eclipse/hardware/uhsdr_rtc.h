@@ -23,5 +23,10 @@ void Rtc_FullReset(void);
 void Rtc_Start(void);
 bool Rtc_SetPpm(int16_t ppm);
 void Rtc_GetTime(RTC_HandleTypeDef *hrtc, RTC_TimeTypeDef *sTime, uint32_t Format);
+/* hardware RTC calendar (UTC); both return false when no RTC is present (ts.rtc_present == false) */
+bool Rtc_GetDateTime(uint16_t* year, uint8_t* month, uint8_t* day,
+                     uint8_t* hour, uint8_t* minute, uint8_t* second);
+bool Rtc_SetDateTime(uint16_t year, uint8_t month, uint8_t day,
+                     uint8_t hour, uint8_t minute, uint8_t second);
 
 #endif /* HARDWARE_MCHF_RTC_H_ */

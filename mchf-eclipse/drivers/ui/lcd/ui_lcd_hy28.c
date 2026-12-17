@@ -22,6 +22,15 @@
 #include "ui_lcd_hy28_fonts.h"
 #include "ui_lcd_hy28.h"
 
+/* Handheld portrait screen (ui_handheld.c): while it owns the display the classic UHSDR drawing
+   primitives are swallowed here (the handheld renderer lifts the block for its own drawing). */
+#ifndef BOOTLOADER_BUILD
+#include "ui_handheld.h"
+#define UI_HH_BLOCKED() (UiHandheld_ClassicDrawBlocked())
+#else
+#define UI_HH_BLOCKED() (false)
+#endif
+
 #define hspiDisplay hspi2
 #define SPI_DISPLAY SPI2
 
@@ -1294,12 +1303,14 @@ static inline void UiLcdHy28_BulkPixel_BufferInit(void)
 
 inline void UiLcdHy28_BulkPixel_BufferFlush()
 {
+    if (UI_HH_BLOCKED()) return;
     UiLcdHy28_BulkWrite(pixelbuffer[pixelbufidx],pixelcount);
     UiLcdHy28_BulkPixel_BufferInit();
 }
 
 inline void UiLcdHy28_BulkPixel_Put(uint16_t pixel)
 {
+    if (UI_HH_BLOCKED()) return;
     pixelbuffer[pixelbufidx][pixelcount++] = pixel;
     if (pixelcount == PIXELBUFFERSIZE)
     {
@@ -1312,6 +1323,7 @@ inline void UiLcdHy28_BulkPixel_Put(uint16_t pixel)
 
 inline void UiLcdHy28_BulkPixel_PutBuffer(uint16_t* pixel_buffer, uint32_t len)
 {
+    if (UI_HH_BLOCKED()) return;
     // We bypass the buffering if in parallel mode
     // since as for now, it will not benefit from it.
     // this can be changed if someone write DMA code for the parallel
@@ -1331,12 +1343,14 @@ inline void UiLcdHy28_BulkPixel_PutBuffer(uint16_t* pixel_buffer, uint32_t len)
 
 inline void UiLcdHy28_BulkPixel_OpenWrite(ushort x, ushort width, ushort y, ushort height)
 {
+    if (UI_HH_BLOCKED()) return;
     UiLcdHy28_OpenBulkWrite(x, width,y,height);
     UiLcdHy28_BulkPixel_BufferInit();
 }
 
 inline void UiLcdHy28_BulkPixel_CloseWrite()
 {
+    if (UI_HH_BLOCKED()) return;
     UiLcdHy28_BulkPixel_BufferFlush();
     UiLcdHy28_CloseBulkWrite();
 }
@@ -1344,6 +1358,7 @@ inline void UiLcdHy28_BulkPixel_CloseWrite()
 
 void UiLcdHy28_LcdClear(ushort Color)
 {
+	if (UI_HH_BLOCKED()) return;
 	uint32_t MAX_X=mchf_display.MAX_X; uint32_t MAX_Y=mchf_display.MAX_Y;
     UiLcdHy28_OpenBulkWrite(0,MAX_X,0,MAX_Y);
 #ifdef USE_SPI_DMA
@@ -1371,6 +1386,7 @@ void UiLcdHy28_LcdClear(ushort Color)
 
 void UiLcdHy28_DrawColorPoint(uint16_t Xpos,uint16_t Ypos,uint16_t point)
 {
+    if (UI_HH_BLOCKED()) return;
 	mchf_display.DrawColorPoint(Xpos,Ypos,point);
 }
 
@@ -1389,6 +1405,7 @@ void UiLcdHy28_DrawColorPoint_ILI(uint16_t Xpos,uint16_t Ypos,uint16_t point)
 
 void UiLcdHy28_DrawFullRect(uint16_t Xpos, uint16_t Ypos, uint16_t Height, uint16_t Width ,uint16_t color)
 {
+    if (UI_HH_BLOCKED()) return;
 	mchf_display.DrawFullRect(Xpos,Ypos,Height,Width,color);
 }
 
@@ -1588,6 +1605,7 @@ void UiLcdHy28_DrawStraightLineWidth(ushort x, ushort y, ushort Length, uint16_t
 }
 void UiLcdHy28_DrawStraightLine(uint16_t x, uint16_t y, uint16_t Length, uint8_t Direction,uint16_t color)
 {
+    if (UI_HH_BLOCKED()) return;
 	mchf_display.DrawStraightLine(x,y,Length,Direction,color);
 }
 void UiLcdHy28_DrawStraightLine_ILI(uint16_t x, uint16_t y, uint16_t Length, uint8_t Direction,uint16_t color)
@@ -1598,17 +1616,20 @@ void UiLcdHy28_DrawStraightLine_ILI(uint16_t x, uint16_t y, uint16_t Length, uin
 
 void UiLcdHy28_DrawStraightLineDouble(ushort x, ushort y, ushort Length, uchar Direction,ushort color)
 {
+    if (UI_HH_BLOCKED()) return;
     UiLcdHy28_DrawStraightLineWidth(x, y, Length, 2, Direction, color);
 }
 
 void UiLcdHy28_DrawStraightLineTriple(ushort x, ushort y, ushort Length, uchar Direction,ushort color)
 {
+    if (UI_HH_BLOCKED()) return;
     UiLcdHy28_DrawStraightLineWidth(x, y, Length, 3, Direction, color);
 }
 
 
 void UiLcdHy28_DrawHorizLineWithGrad(ushort x, ushort y, ushort Length,ushort gradient_start)
 {
+    if (UI_HH_BLOCKED()) return;
     uint32_t i = 0,j = 0;
     ushort     k = gradient_start;
 
@@ -1922,6 +1943,7 @@ static void UiLcdHy28_DrawHorizChar_1bit(ushort x, ushort y, char symb,ushort Co
 //void UiLcdHy28_DrawChar(ushort x, ushort y, char symb,ushort Color, ushort bkColor,const sFONT *cf)
 void UiLcdHy28_DrawChar(ushort x, ushort y, char symb,ushort Color, ushort bkColor,const sFONT *cf, bool HorizDraw)
 {
+    if (UI_HH_BLOCKED()) return;
 #ifdef USE_8bit_FONT
 	switch(cf->BitCount)
 	{

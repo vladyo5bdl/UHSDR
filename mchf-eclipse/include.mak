@@ -14,6 +14,11 @@ drivers/audio/softdds \
 misc \
 drivers/audio/cw \
 drivers/ui/menu \
+drivers/ft8 \
+drivers/sstv \
+drivers/wspr \
+drivers/rttydwd \
+drivers/navtex \
  \
 drivers/cat \
 drivers/audio/filters \

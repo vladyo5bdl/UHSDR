@@ -714,9 +714,51 @@ void		UiConfiguration_UpdateMacroCap(void);
 #define EEPROM_AMBER_INPUT                           519
 #define EEPROM_LCD_DIMMING_BRIGHT                    520
 
-#define EEPROM_FIRST_UNUSED                          521  // change this if new value ids are introduced, must be correct at any time
+#define EEPROM_SWCLOCK_YEAR                          521  // software UTC clock for the handheld QSO logger (year - 2000)
+#define EEPROM_SWCLOCK_MONTH                         522
+#define EEPROM_SWCLOCK_DAY                           523
+#define EEPROM_SWCLOCK_HOUR                          524
+#define EEPROM_SWCLOCK_MIN                           525
 
-#define MAX_VAR_ADDR (EEPROM_FIRST_UNUSED - 1) // Max 511
+#define EEPROM_MODERN_UI                             317  // 1 = photo-style modern landscape main screen (unused id region 316..326, does not collide with the handheld logger flash area 526..766)
+#define EEPROM_MODERN_COL0                           316  // custom colours: 0 trace dim (RGB565)
+#define EEPROM_MODERN_PAL                            318  // modern scope/waterfall colour preset 0..5
+#define EEPROM_MODERN_COL1                           319  // 1 trace bright
+#define EEPROM_MODERN_COL2                           320  // 2 scope grid
+#define EEPROM_MODERN_COL3                           321  // 3 centre/marker line
+#define EEPROM_MODERN_COL4                           322  // 4 waterfall stop 0 (noise/low)
+#define EEPROM_MODERN_COL5                           323  // 5 waterfall stop 1
+#define EEPROM_MODERN_COL6                           324  // 6 waterfall stop 2
+#define EEPROM_MODERN_COL7                           325  // 7 waterfall stop 3 (peak)
+#define EEPROM_MODERN_BLUE                           326  // modern main screen style: 1 = classic navy-blue look (default), 0 = dark grey/amber look
+
+/* FT8/FT4 MY INFO record (call + grid, 24 bytes): 12 fresh config variables going through the
+   normal config save path like every other setting.
+   Flash: vars 779..790 (NB_OF_VAR 791; logger flash fallback stays at 526..766, old direct
+   record at 767..778 remains readable as fallback).
+   Serial EEPROM: bytes 779*2..790*2+1 = 1558..1581 (0x616..0x62D), free gap before the logger
+   area at 0x800. */
+#define EEPROM_MYINFO_0                              779
+#define EEPROM_MYINFO_1                              780
+#define EEPROM_MYINFO_2                              781
+#define EEPROM_MYINFO_3                              782
+#define EEPROM_MYINFO_4                              783
+#define EEPROM_MYINFO_5                              784
+#define EEPROM_MYINFO_6                              785
+#define EEPROM_MYINFO_7                              786
+#define EEPROM_MYINFO_8                              787
+#define EEPROM_MYINFO_9                              788
+#define EEPROM_MYINFO_10                             789
+#define EEPROM_MYINFO_11                             790
+
+/* CW keyer messages of the modern touch UI ("CW MESSAGES" page): 6 slots x 40 chars = 120 x 16-bit
+   config words, ids 791..910 (flash vars 791..910; serial EEPROM bytes 1582..1821). */
+#define EEPROM_CWMSG_0                               791
+/* ids 791..910 are the 120 CW message words (EEPROM_CWMSG_0 + 0..119) */
+
+#define EEPROM_FIRST_UNUSED                          911  // change this if new value ids are introduced, must be correct at any time
+
+#define MAX_VAR_ADDR (EEPROM_FIRST_UNUSED - 1)
 
 // Note: EEPROM addresses up to 383 are currently defined. If this value is passed you
 // need to modify virtual EEPROM routines otherwise system may crash

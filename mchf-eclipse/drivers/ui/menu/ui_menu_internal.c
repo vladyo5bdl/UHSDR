@@ -708,6 +708,32 @@ void UiMenu_RenderMenu(MenuProcessingMode_t mode)
     }
 }
 
+/* live refresh of the selected clock (UTC) entry: the classic menu is only redrawn on encoder
+   events, so the running seconds of the clock settings would otherwise stay frozen while the
+   operator waits for the right moment to press/set them. Called periodically by the UI driver. */
+void UiMenu_RefreshSelectedClock(void)
+{
+    if (init_done == false || ts.Layout == NULL) return;
+    const int n = (int)ts.Layout->MENUSIZE;
+    if (n <= 0) return;
+    int item = (int)ts.menu_item % n;
+    if (item < 0) item += n;
+    const MenuDescriptor* e = menu[item].entryItem;
+    if (e == NULL) return;
+    switch (e->number) {
+    case MENU_CLOCK_SEC:
+    case MENU_CLOCK_MIN:
+    case MENU_CLOCK_HOUR:
+    case MENU_CLOCK_DAY:
+    case MENU_CLOCK_MONTH:
+    case MENU_CLOCK_YEAR:
+        UiMenu_UpdateMenuEntry(e, MENU_RENDER_ONLY, (uint8_t)item);
+        break;
+    default:
+        break;
+    }
+}
+
 void UiMenu_RenderChangeItemValue(int16_t pot_diff)
 {
     if(pot_diff < 0)

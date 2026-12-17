@@ -42,6 +42,11 @@ struct mchf_waterfall
 #define TRX_MODE_RX				0
 #define TRX_MODE_TX				1
 
+/* CW keyer messages of the modern touch UI ("CW MESSAGES" page): CW_MSG_COUNT slots of
+   CW_MSG_LEN bytes (39 chars + NUL), stored as 16-bit config words (EEPROM ids 791..) */
+#define CW_MSG_COUNT            6
+#define CW_MSG_LEN              40
+
 typedef enum {
     DEMOD_USB       =   0,
     DEMOD_LSB       =   1,
@@ -600,9 +605,9 @@ typedef struct TransceiverState
 #define EXPFLAGS2_ENC2_REVERSE            0x400   // 1 - encoder2 are reversed
 #define EXPFLAGS2_ENC3_REVERSE            0x800   // 1 - encoder3 are reversed
 #define EXPFLAGS2_ENC_CAROUSEL            0x1000  // 1 - encoder mode carousel
-//#define EXPFLAGS2_BLABLABLA             0x2000  // reserved
-//#define EXPFLAGS2_BLABLABLA             0x4000  // reserved
-//#define EXPFLAGS2_BLABLABLA             0x8000  // reserved
+#define EXPFLAGS2_HANDHELD_MODE           0x2000  // 1 - handheld portrait screen (240x320, touch) instead of the classic desktop
+#define EXPFLAGS2_HANDHELD_FLIP           0x4000  // 1 - handheld screen rotated 180 degrees (use when it shows upside down)
+#define EXPFLAGS2_WFALL3D                 0x8000  // 1 - 3D waterfall view (waterfall only, BAND+ & BAND- cycle), classic and handheld
 #define EXPFLAGS2_CONFIG_DEFAULT        0x0000  // Default flags state
 
 #ifdef UI_BRD_MCHF
@@ -764,6 +769,17 @@ typedef struct TransceiverState
     bool rtc_present; // a supported rtc was found and is active
     int16_t rtc_calib; // ppm variation value, unit 1 ppm
     bool vbat_present; // we detected a working vbat mod
+    uint8_t sw_year;   // software UTC clock (handheld QSO logger): year - 2000
+    uint8_t sw_month;  // 1..12
+    uint8_t sw_day;    // 1..31
+    uint8_t sw_hour;   // 0..23 UTC
+    uint8_t sw_min;    // 0..59 UTC
+    uint8_t modern_main_ui; // 1 = photo-style modern landscape main screen (Display menu "Modern main screen"), EEPROM id 317
+    uint8_t modern_col_preset; // modern scope/waterfall colour preset 0..5 (EEPROM id 318: 0 default, 1 X6100, 2 green, 3 amber, 4 violet, 5 custom)
+    uint16_t modern_col_custom[8]; // custom RGB565 colours (EEPROM ids 316, 319..325): 0 trace dim, 1 trace bright, 2 grid, 3 marker, 4..7 waterfall stops
+    uint16_t modern_myinfo[12]; // FT8/FT4 MY INFO record (24 bytes as 12 x 16-bit config vars, EEPROM ids 779..790)
+    uint8_t modern_ui_style; // modern main screen style: 1 = classic navy-blue look (photo/v12 style, default), 0 = dark grey/amber look (EEPROM id 326)
+    uint16_t cw_msg_w[CW_MSG_COUNT * CW_MSG_LEN / 2]; // CW keyer messages of the modern UI (CW_MSG_COUNT x CW_MSG_LEN chars, 2 chars per word), EEPROM ids 791..910
     bool codec_present; // we detected a working codec
     bool codecWM8731_Audio_present; // we detected a working codec
     bool codecCS4270_present; // we detected a working codec

@@ -59,6 +59,8 @@ static uint16_t number_of_entries_cur_fw; // we need this to be able to read con
 // from eeprom, we read -1 from the new location and leave it there. Unless -1 is the default value or the range of the int configuration parameter does not include -1
 // we will not automatically set the default value, which can be a problem.
 
+#define CWMSG_CFG(i) { ConfigEntry_UInt16, (uint16_t)(EEPROM_CWMSG_0 + (i)), &ts.cw_msg_w[i], 0, 0, 0xFFFF}
+
 const ConfigEntryDescriptor ConfigEntryInfo[] =
 {
     // { ConfigEntry_UInt16, EEPROM_ZERO_LOC,&dummy_value16,0xffff,0,0xffff},
@@ -356,6 +358,52 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     { ConfigEntry_Int32_16, EEPROM_IQ_FREQ_DELTA, &ts.iq_freq_delta, 1000, -18000, 18000},
     { ConfigEntry_UInt8, EEPROM_RTTY_SHIFT, &rtty_ctrl_config.shift_idx, RTTY_SHIFT_170, RTTY_SHIFT_85, RTTY_SHIFT_850},
     { ConfigEntry_UInt8, EEPROM_RTTY_SPEED, &rtty_ctrl_config.speed_idx, RTTY_SPEED_45, RTTY_SPEED_45, RTTY_SPEED_50},
+    { ConfigEntry_UInt8, EEPROM_SWCLOCK_YEAR, &ts.sw_year, 26, 0, 99},
+    { ConfigEntry_UInt8, EEPROM_SWCLOCK_MONTH, &ts.sw_month, 1, 1, 12},
+    { ConfigEntry_UInt8, EEPROM_SWCLOCK_DAY, &ts.sw_day, 1, 1, 31},
+    { ConfigEntry_UInt8, EEPROM_SWCLOCK_HOUR, &ts.sw_hour, 0, 0, 23},
+    { ConfigEntry_UInt8, EEPROM_SWCLOCK_MIN, &ts.sw_min, 0, 0, 59},
+    { ConfigEntry_UInt8, EEPROM_MODERN_UI, &ts.modern_main_ui, 0, 0, 1},
+    { ConfigEntry_UInt8, EEPROM_MODERN_BLUE, &ts.modern_ui_style, 1, 0, 1},   /* main screen style: 1 classic navy-blue (default), 0 dark grey/amber */
+    /* modern scope/waterfall colours: preset + editable custom palette (RGB565 values) */
+    { ConfigEntry_UInt8, EEPROM_MODERN_PAL, &ts.modern_col_preset, 0, 0, 5},
+    { ConfigEntry_UInt16, EEPROM_MODERN_COL0, &ts.modern_col_custom[0], 0x11AC, 0, 0xFFFF},   /* trace dim  (16,54,100) */
+    { ConfigEntry_UInt16, EEPROM_MODERN_COL1, &ts.modern_col_custom[1], 0xCF5F, 0, 0xFFFF},   /* trace bright (200,235,248) */
+    { ConfigEntry_UInt16, EEPROM_MODERN_COL2, &ts.modern_col_custom[2], 0x2145, 0, 0xFFFF},   /* grid (38,40,46) */
+    { ConfigEntry_UInt16, EEPROM_MODERN_COL3, &ts.modern_col_custom[3], 0xFBC7, 0, 0xFFFF},   /* marker (255,120,60) */
+    { ConfigEntry_UInt16, EEPROM_MODERN_COL4, &ts.modern_col_custom[4], 0x0021, 0, 0xFFFF},   /* wf stop 0 (4,4,8) */
+    { ConfigEntry_UInt16, EEPROM_MODERN_COL5, &ts.modern_col_custom[5], 0x114C, 0, 0xFFFF},   /* wf stop 1 (16,42,96) */
+    { ConfigEntry_UInt16, EEPROM_MODERN_COL6, &ts.modern_col_custom[6], 0x2C19, 0, 0xFFFF},   /* wf stop 2 (40,128,200) */
+    { ConfigEntry_UInt16, EEPROM_MODERN_COL7, &ts.modern_col_custom[7], 0xCF5F, 0, 0xFFFF},   /* wf stop 3 (200,235,250) */
+    /* FT8/FT4 MY INFO record (call + grid, 24 bytes little-endian as 12 x 16-bit) */
+    { ConfigEntry_UInt16, EEPROM_MYINFO_0, &ts.modern_myinfo[0], 0xFFFF, 0, 0xFFFF},
+    { ConfigEntry_UInt16, EEPROM_MYINFO_1, &ts.modern_myinfo[1], 0xFFFF, 0, 0xFFFF},
+    { ConfigEntry_UInt16, EEPROM_MYINFO_2, &ts.modern_myinfo[2], 0xFFFF, 0, 0xFFFF},
+    { ConfigEntry_UInt16, EEPROM_MYINFO_3, &ts.modern_myinfo[3], 0xFFFF, 0, 0xFFFF},
+    { ConfigEntry_UInt16, EEPROM_MYINFO_4, &ts.modern_myinfo[4], 0xFFFF, 0, 0xFFFF},
+    { ConfigEntry_UInt16, EEPROM_MYINFO_5, &ts.modern_myinfo[5], 0xFFFF, 0, 0xFFFF},
+    { ConfigEntry_UInt16, EEPROM_MYINFO_6, &ts.modern_myinfo[6], 0xFFFF, 0, 0xFFFF},
+    { ConfigEntry_UInt16, EEPROM_MYINFO_7, &ts.modern_myinfo[7], 0xFFFF, 0, 0xFFFF},
+    { ConfigEntry_UInt16, EEPROM_MYINFO_8, &ts.modern_myinfo[8], 0xFFFF, 0, 0xFFFF},
+    { ConfigEntry_UInt16, EEPROM_MYINFO_9, &ts.modern_myinfo[9], 0xFFFF, 0, 0xFFFF},
+    { ConfigEntry_UInt16, EEPROM_MYINFO_10, &ts.modern_myinfo[10], 0xFFFF, 0, 0xFFFF},
+    { ConfigEntry_UInt16, EEPROM_MYINFO_11, &ts.modern_myinfo[11], 0xFFFF, 0, 0xFFFF},
+    /* CW keyer messages of the modern touch UI (“CW MESSAGES” page): 6 slots x 40 chars = 120 words (ids 791..910) */
+    CWMSG_CFG(0), CWMSG_CFG(1), CWMSG_CFG(2), CWMSG_CFG(3), CWMSG_CFG(4), CWMSG_CFG(5), CWMSG_CFG(6), CWMSG_CFG(7),
+    CWMSG_CFG(8), CWMSG_CFG(9), CWMSG_CFG(10), CWMSG_CFG(11), CWMSG_CFG(12), CWMSG_CFG(13), CWMSG_CFG(14), CWMSG_CFG(15),
+    CWMSG_CFG(16), CWMSG_CFG(17), CWMSG_CFG(18), CWMSG_CFG(19), CWMSG_CFG(20), CWMSG_CFG(21), CWMSG_CFG(22), CWMSG_CFG(23),
+    CWMSG_CFG(24), CWMSG_CFG(25), CWMSG_CFG(26), CWMSG_CFG(27), CWMSG_CFG(28), CWMSG_CFG(29), CWMSG_CFG(30), CWMSG_CFG(31),
+    CWMSG_CFG(32), CWMSG_CFG(33), CWMSG_CFG(34), CWMSG_CFG(35), CWMSG_CFG(36), CWMSG_CFG(37), CWMSG_CFG(38), CWMSG_CFG(39),
+    CWMSG_CFG(40), CWMSG_CFG(41), CWMSG_CFG(42), CWMSG_CFG(43), CWMSG_CFG(44), CWMSG_CFG(45), CWMSG_CFG(46), CWMSG_CFG(47),
+    CWMSG_CFG(48), CWMSG_CFG(49), CWMSG_CFG(50), CWMSG_CFG(51), CWMSG_CFG(52), CWMSG_CFG(53), CWMSG_CFG(54), CWMSG_CFG(55),
+    CWMSG_CFG(56), CWMSG_CFG(57), CWMSG_CFG(58), CWMSG_CFG(59), CWMSG_CFG(60), CWMSG_CFG(61), CWMSG_CFG(62), CWMSG_CFG(63),
+    CWMSG_CFG(64), CWMSG_CFG(65), CWMSG_CFG(66), CWMSG_CFG(67), CWMSG_CFG(68), CWMSG_CFG(69), CWMSG_CFG(70), CWMSG_CFG(71),
+    CWMSG_CFG(72), CWMSG_CFG(73), CWMSG_CFG(74), CWMSG_CFG(75), CWMSG_CFG(76), CWMSG_CFG(77), CWMSG_CFG(78), CWMSG_CFG(79),
+    CWMSG_CFG(80), CWMSG_CFG(81), CWMSG_CFG(82), CWMSG_CFG(83), CWMSG_CFG(84), CWMSG_CFG(85), CWMSG_CFG(86), CWMSG_CFG(87),
+    CWMSG_CFG(88), CWMSG_CFG(89), CWMSG_CFG(90), CWMSG_CFG(91), CWMSG_CFG(92), CWMSG_CFG(93), CWMSG_CFG(94), CWMSG_CFG(95),
+    CWMSG_CFG(96), CWMSG_CFG(97), CWMSG_CFG(98), CWMSG_CFG(99), CWMSG_CFG(100), CWMSG_CFG(101), CWMSG_CFG(102), CWMSG_CFG(103),
+    CWMSG_CFG(104), CWMSG_CFG(105), CWMSG_CFG(106), CWMSG_CFG(107), CWMSG_CFG(108), CWMSG_CFG(109), CWMSG_CFG(110), CWMSG_CFG(111),
+    CWMSG_CFG(112), CWMSG_CFG(113), CWMSG_CFG(114), CWMSG_CFG(115), CWMSG_CFG(116), CWMSG_CFG(117), CWMSG_CFG(118), CWMSG_CFG(119),
     // the entry below MUST be the last entry, and only at the last position Stop is allowed
     {
         ConfigEntry_Stop

@@ -23,6 +23,7 @@
 #include "freedv_uhsdr.h"
 #include "freq_shift.h"
 #include "cw_gen.h"
+#include "wspr_tx.h"
 
 #include "usbd_audio_if.h"
 
@@ -353,6 +354,14 @@ static void TxProcessor_AudioBufferFill(audio_block_t a_block, AudioSample_t * c
 {
     const uint8_t tx_audio_source = ts.tx_audio_source;
 
+    /* WSPR transmitter: software generated 4-FSK audio replaces the microphone / line input while
+       the WSPR page holds the PTT (tones during the 110.6 s frame, silence before/after it) */
+    if (WsprTx_AudioActive())
+    {
+        WsprTx_FillAudio(a_block, (uint16_t)blockSize);
+        ads.peak_audio = Math_absmax(a_block, blockSize);
+        return;
+    }
 
     if(ts.tune)     // TUNE mode?  If so, generate tone so we can adjust TX IQ phase and gain
     {
@@ -458,11 +467,12 @@ static void TxProcessor_PrepareVoice(audio_block_t a_buffer, AudioSample_t* src,
 
     if (!ts.tune)
     {
-        if (ts.reverb_gain > 0 && ts.tx_audio_source == TX_AUDIO_MIC)
+        const bool mic_voice = (ts.tx_audio_source == TX_AUDIO_MIC) && !WsprTx_AudioActive();
+        if (ts.reverb_gain > 0 && mic_voice)
             for (int i = 0; i < blockSize; i++)
                 a_buffer[i] = AudioReverb_Calc(a_buffer[i]);
 
-        TxProcessor_FilterAudio(runFilter, ts.tx_audio_source == TX_AUDIO_MIC, a_buffer, a_buffer, blockSize);
+        TxProcessor_FilterAudio(runFilter, mic_voice, a_buffer, a_buffer, blockSize);
     }
 
     TxProcessor_VoiceCompressor(a_buffer, blockSize, gain);  // Do the TX ALC and speech compression/processing

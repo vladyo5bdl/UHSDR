@@ -1,0 +1,114 @@
+/*  -*-  mode: c; tab-width: 4; indent-tabs-mode: t; c-basic-offset: 4; coding: utf-8  -*- */
+/************************************************************************************
+ **                                                                                **
+ **   RadioPulse handheld screen for the mcHF (portrait 240x320 on an ILI932x     **
+ **   320x240 landscape panel). Simple touch UI: battery, PWR/SWR bars, and       **
+ **   on-screen controls for volume, RF gain, CW speed and the CW filter.         **
+ **   Enabled from Display menu -> "Handheld mode" (EEPROM flag), flipped with     **
+ **   "Handheld rotated 180".                                                     **
+ **                                                                                **
+ ************************************************************************************/
+#ifndef UI_HANDHELD_H_
+#define UI_HANDHELD_H_
+
+/* NOTE: no <stdbool.h> here! UHSDR defines its own "bool" in uhsdr_types.h and including
+   the C library header later in a file changes bool to _Bool -> conflicting prototypes. */
+
+/* middle area of the portrait screen (y 98..231): scope + frequency ruler + waterfall, laid out
+   like the classic main screen (scope above, frequency scale bar, waterfall below). The view mode
+   is the classic one (BAND+ and BAND- held together cycles DUAL -> waterfall -> scope -> 3D
+   waterfall): in dual view the scope is HH_SPEC_SCOPE_H high with the ruler between scope and
+   waterfall; in a single view (scope only, waterfall only or 3D waterfall) the scope/waterfall
+   uses the whole area and the ruler sits at the bottom ("casuta" with the frequency scale).
+   UiSpectrum_InitHandheld() (ui_spectrum.c) sets the spectrum engine up with the matching sizes
+   so its scope heights (sd.Old_PosData), the waterfall ring buffer (sd.waterfall) and the grid
+   arrays can be drawn in portrait by ui_handheld.c. */
+#define HH_SPEC_W           240
+#define HH_SPEC_Y           98      /* top of the spectrum area */
+#define HH_SPEC_BOTTOM      232     /* end (exclusive) of the spectrum area */
+#define HH_SPEC_RULER_H     16      /* frequency scale bar height */
+#define HH_SPEC_SCOPE_H     46      /* dual view: scope height (y 98..143) */
+#define HH_SPEC_WFALL_H     70      /* dual view: waterfall height (y 162..231) */
+#define HH_SPEC_DUAL_RULER_Y (HH_SPEC_Y + HH_SPEC_SCOPE_H + 1)                  /* 145..160 */
+#define HH_SPEC_DUAL_WFALL_Y (HH_SPEC_DUAL_RULER_Y + HH_SPEC_RULER_H + 1)       /* 162..231 */
+#define HH_SPEC_BIG_H       (HH_SPEC_BOTTOM - HH_SPEC_Y - 1 - HH_SPEC_RULER_H)  /* 117: single view display height */
+#define HH_SPEC_SINGLE_RULER_Y (HH_SPEC_BOTTOM - HH_SPEC_RULER_H)               /* 216..231 */
+#define HH_SPEC_WFALL_ENGINE_H 80   /* engine ring size in handheld waterfall-only view: <= (WATERFALL_HEIGHT+10) = 80 entries of waterfall_frequencies[] and 80*240 = 19200 <= 20480 bytes */
+#define HH_DEC_Y            236     /* decoder text line (CW decoder / RTTY / PSK): 236 .. 251 */
+#define HH_DEC_H            16
+
+/* Config flag set = handheld screen enabled (stored in ts.expflags2, EEPROM). */
+bool UiHandheld_ConfigEnabled(void);
+/* True when the detected display controller is one the portrait renderer supports. */
+bool UiHandheld_DisplaySupported(void);
+/* True while the handheld screen owns the display (enabled, supported, not in a classic mode). */
+bool UiHandheld_IsActive(void);
+/* Called by the LCD driver before every classic drawing primitive: blocks the classic UI drawing
+   while the handheld screen is up (the handheld renderer switches the block off for its own draws). */
+bool UiHandheld_ClassicDrawBlocked(void);
+
+/* Called from UiDriver_TaskHandler_MainTasks on every pass. */
+void UiHandheld_Tick(void);
+/* Called from UiDriver_HandleTouchScreen with the calibrated display coordinates. */
+void UiHandheld_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press);
+/* Called from UiDriver_RotateEncoder() (ENC1/ENC2/ENC3): while a handheld control is selected on
+   screen the encoder turns it. Returns true when the turn was consumed. */
+bool UiHandheld_EncoderStep(int8_t pot_diff);
+/* Called when the classic menu mode is left: re-takes the screen if handheld mode is on. */
+void UiHandheld_OnMenuExit(void);
+
+/* 3D waterfall (EXPFLAGS2_WFALL3D): active when the view is waterfall-only + the 3D flag. */
+bool UiHandheld_3DModeActive(void);
+/* Classic (landscape) screen: draw the 3D waterfall into the classic waterfall area
+   (sd.Slayout->wfall). Called from UiSpectrum_DrawWaterfall() instead of the 2D drawing;
+   returns true when it drew (false = not possible now, caller falls back to the 2D drawing). */
+bool UiHandheld_Draw3DClassic(void);
+/* Handheld screen: the view mode was changed from the keys (BAND+/BAND- together): re-init and redraw. */
+void UiHandheld_OnSpecModeChanged(void);
+
+/* ---------------------------------------------------------------------------------------------
+   Modern (photo-style) landscape main screen, 320x240, enabled by ts.modern_main_ui (Display
+   menu "Modern main screen", EEPROM id 317). Drawn by the same file (ui_handheld.c) on the
+   classic landscape layout while the classic UI logic keeps running underneath; its drawing is
+   swallowed through UiHandheld_ClassicDrawBlocked() as well. The portrait handheld mode has
+   priority when both are enabled. Classic main screen stays available (turn this flag off). */
+bool UiModern_ConfigEnabled(void);
+bool UiModern_IsActive(void);
+/* Called from UiDriver_TaskHandler_MainTasks (after UiHandheld_Tick). */
+void UiModern_Tick(void);
+/* Called from UiDriver_HandleTouchScreen with the calibrated landscape display coordinates. */
+void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press);
+/* Called when the classic menu is left while the modern screen is still enabled. */
+void UiModern_OnMenuExit(void);
+/* Called when the view mode was changed from the keys (BAND+/BAND- together). */
+void UiModern_OnSpecModeChanged(void);
+
+/* Tile menu (IC-7300 / FT-710 style) of the modern screen: opened with the MENU touch button or
+   the physical F1 key; walks the classic menu tree (UiMenu_Tile* API in ui_menu.c). */
+bool UiModern_TileMenuActive(void);
+void UiModern_ToggleTileMenu(void);
+/* Encoder rotation hook (called from UiDriver_RotateEncoder): adjusts the value in the open
+   tile menu detail card; returns true when the turn was consumed. */
+bool UiModern_EncoderStep(int8_t pot_diff);
+bool UiModern_EncoderPress(bool long_press);
+
+/* FT8 decoder page (LM_SCREEN_FT8, opened from the tile menu): active flag used by the audio
+   path tap (audio_driver.c, 12 kHz audio -> Ft8Audio_Push) and by UiSpectrum_Redraw() to skip
+   the spectrum work while the FT8 page owns the screen. */
+bool UiModern_Ft8Active(void);
+/* SSTV decoder page (LM_SCREEN_SSTV): active flag used by the 12 kHz audio tap (SstvAudio_Push)
+   and by UiSpectrum_Redraw() to skip the spectrum work while the SSTV page owns the screen. */
+bool UiModern_SstvActive(void);
+/* WSPR receiver page (LM_SCREEN_WSPRRX): active flag used by the 12 kHz audio tap (WsprRxAudio_Push) */
+bool UiModern_WsprRxActive(void);
+/* RTTY DWD weather page (LM_SCREEN_RTTY): active flag used by the 12 kHz audio tap (RttyDwd_AudioPush) */
+bool UiModern_RttyActive(void);
+/* RTTY DWD page (weather mode): the frequency encoder steps through the DWD weather frequencies */
+bool UiModern_RttyDwdEncoderStep(int8_t dir);
+/* NAVTEX page: active flag used by the 12 kHz audio tap; frequency encoder steps the NAVTEX frequencies */
+bool UiModern_NavtexActive(void);
+bool UiModern_NavtexEncoderStep(int8_t dir);
+/* broadcast bands: confine df.tune_new to the allocated band (BROADCAST page and AM/SAM listening) */
+void UiModern_ClampBroadcastFreq(void);
+
+#endif /* UI_HANDHELD_H_ */

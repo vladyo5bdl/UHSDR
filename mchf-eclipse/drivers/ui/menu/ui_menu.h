@@ -31,6 +31,8 @@ typedef enum
 } MenuProcessingMode_t;
 
 void UiMenu_RenderMenu(MenuProcessingMode_t mode);
+/* periodic live redraw of the selected clock (UTC) item while the classic menu is open */
+void UiMenu_RefreshSelectedClock(void);
 
 void UiMenu_RenderChangeItemValue(int16_t pot_diff);
 void UiMenu_RenderChangeItem(int16_t pot_diff);
@@ -69,6 +71,19 @@ enum MENU_INFO_ITEM
 };
 
 const char* UiMenu_GetSystemInfo(uint32_t* m_clr_ptr, int info_item);
+
+/* ---- tile menu API (modern landscape UI): read-only access to the classic menu tree and
+   the classic item handlers, so the tile menu shows the same settings/values ---- */
+uint16_t UiMenu_TileGroupCount(void);
+const char* UiMenu_TileGroupLabel(uint16_t gi);
+uint16_t UiMenu_TileGroupId(uint16_t gi);
+uint16_t UiMenu_TileChildCount(uint16_t groupId);
+uint8_t  UiMenu_TileChildKind(uint16_t groupId, uint16_t idx);
+uint16_t UiMenu_TileChildNumber(uint16_t groupId, uint16_t idx);
+const char* UiMenu_TileChildLabel(uint16_t groupId, uint16_t idx);
+void     UiMenu_TileChildValue(uint16_t groupId, uint16_t idx, char* out, size_t n);
+void     UiMenu_TileChildChange(uint16_t groupId, uint16_t idx, int dir);
+void     UiMenu_TileChildDefault(uint16_t groupId, uint16_t idx);
 #define MAX_MENUSIZE 14		//memory allocation of displayed menuitems at once, must be higher or equal to highest ts.Layout->MENUSIZE
 /*
 #ifdef USE_DISP_480_320

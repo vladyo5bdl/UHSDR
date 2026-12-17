@@ -50,6 +50,7 @@
 #include "uhsdr_digi_buffer.h"
 
 #include "audio_nr.h"
+#include "wspr_tx.h"
 
 #define SWR_SAMPLES_SKP             1   //5000
 #define SWR_SAMPLES_CNT             5//10
@@ -1844,7 +1845,7 @@ void RadioManagement_HandlePttOnOff()
             ts.tx_stop_req = true;
         }
 #endif
-        else if (CatDriver_CatPttActive() == false)
+        else if (CatDriver_CatPttActive() == false && WsprTx_Holding() == false)
         {
             // When CAT driver "pressed" PTT skip auto return to RX
         	if (ts.tx_stop_req == true && is_demod_psk() && Psk_Modulator_GetState() == PSK_MOD_ACTIVE)

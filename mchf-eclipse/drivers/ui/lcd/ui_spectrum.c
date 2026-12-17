@@ -27,6 +27,7 @@
 #include "audio_nr.h"
 #include "psk.h"
 #include "uhsdr_math.h"
+#include "ui_handheld.h"
 /*
 #if defined(USE_DISP_480_320) || defined(USE_EXPERIMENTAL_MULTIRES)
 #define USE_DISP_480_320_SPEC
@@ -1161,6 +1162,12 @@ static void UiSpectrum_DrawWaterfall(void)
 
     if(!sd.wfall_line_update)                               // if it's count is zero, it's time to move the waterfall up
     {
+        if (UiHandheld_3DModeActive() && !UiHandheld_IsActive() && !UiModern_IsActive() && UiHandheld_Draw3DClassic())
+        {
+            /* classic screen with the 3D waterfall view: the new line is in the ring buffer now,
+               the waterfall area was drawn as a 3D surface instead of the 2D colour rows */
+            return;
+        }
     	    // can't use modulo here, doesn't work if we use uint16_t,
     	    // since it 0-1 == 65536 and not -1 (it is an unsigned integer after all)
     	    lptr = lptr?lptr-1 : sd.wfall_size-1;
@@ -1354,6 +1361,35 @@ static void UiSpectrum_ScaleFFT2SpectrumWidth(float32_t samples[], uint16_t from
     while(idx_new < to_len);
 }
 
+/* Nyquist seam guard: the UHSDR IQ spectrum shows a raised wall at both extreme edges (the bins
+ * around +/− Fs/2 of the 48 kHz IQ stream, with a skirt a few pixels wide; very visible on 40 m),
+ * which looks ugly in the scope and in the 2D/3D waterfall and hides the 3D panorama side grids.
+ * Once the FFT heights have been scaled to the display width, replace the outermost columns with
+ * a mirror of the columns just inside them, so every display (handheld + classic, scope, 2D and
+ * 3D waterfall) gets clean, natural-looking edges without moving any frequency on screen. */
+static void UiSpectrum_MaskNyquistEdges(float32_t samples[], uint16_t width)
+{
+    if (width < 64)
+    {
+        return;
+    }
+    uint16_t guard = width / 20u;               /* ~5 % of the span at each side: 12 px at 240, 16 px at 320 */
+    if (guard < 6u)
+    {
+        guard = 6u;
+    }
+    if (guard > width / 8u)
+    {
+        guard = width / 8u;
+    }
+    for (uint16_t i = 0; i < guard; i++)
+    {
+        const uint16_t src = (uint16_t)(2u * guard - 1u - i);
+        samples[i] = samples[src];
+        samples[width - 1u - i] = samples[width - 1u - src];
+    }
+}
+
 // Spectrum Display code rewritten by C. Turner, KA7OEI, September 2014, May 2015
 // Waterfall Display code written by C. Turner, KA7OEI, May 2015 entirely from "scratch"
 // - which is to say that I did not borrow any of it
@@ -1498,6 +1534,9 @@ static void UiSpectrum_RedrawSpectrum(void)
     			UiSpectrum_ScaleFFT2SpectrumWidth(sd.FFT_Samples,sd.spec_len, slayout.scope.w);
     		}
 
+    		// hide the raised Nyquist seam wall at the extreme left/right of the spectrum
+    		UiSpectrum_MaskNyquistEdges(sd.FFT_Samples, slayout.scope.w);
+
     		// Adjust the sliding window so that the lowest signal is always black
     		sd.display_offset -= sd.agc_rate*min1/5;
     	}
@@ -1539,10 +1578,71 @@ static void UiSpectrum_RedrawSpectrum(void)
 }
 
 /**
+ * @brief Handheld portrait screen: set the engine up for the portrait scope (240 x HH_SPEC_SCOPE_H)
+ *        and waterfall (240 x HH_SPEC_WFALL_H). The engine keeps computing the FFT, the scope
+ *        heights (sd.Old_PosData) and the waterfall ring buffer (sd.waterfall); ui_handheld.c
+ *        renders them rotated on the portrait screen. The engine's own drawing goes through the
+ *        swallowed LCD primitives, so only the geometry and the data matter here.
+ */
+void UiSpectrum_InitHandheld(void)
+{
+    /* geometry follows the selected view (same idea as UiSpectrum_ResetSpectrum() for the classic
+       screen): dual = scope + waterfall, single view (scope only / waterfall only / 3D waterfall)
+       = the shown display gets the whole area and the frequency ruler moves to the bottom */
+    const bool sc = is_scopemode() != 0;
+    const bool wf = is_waterfallmode() != 0;
+    uint16_t scope_h = 0, wfall_h = 0;
+    if (sc && wf) {
+        scope_h = HH_SPEC_SCOPE_H;
+        wfall_h = HH_SPEC_WFALL_H;
+    } else if (sc) {
+        scope_h = HH_SPEC_BIG_H;
+    } else if (wf) {
+        wfall_h = HH_SPEC_WFALL_ENGINE_H;   /* stored ring lines; the renderer stretches them to HH_SPEC_BIG_H px */
+    }
+
+    slayout.full.x = 0;
+    slayout.full.y = 0;
+    slayout.full.w = HH_SPEC_W;
+    slayout.full.h = (uint16_t)(scope_h + wfall_h);
+    slayout.draw = slayout.full;
+    slayout.title = slayout.full;
+    slayout.title.h = 0;
+    slayout.graticule.x = 0;
+    slayout.graticule.y = scope_h;
+    slayout.graticule.w = HH_SPEC_W;
+    slayout.graticule.h = 0;
+    slayout.scope.x = 0;
+    slayout.scope.y = 0;
+    slayout.scope.w = HH_SPEC_W;
+    slayout.scope.h = scope_h;
+    slayout.wfall.x = 0;
+    slayout.wfall.y = 0;
+    slayout.wfall.w = HH_SPEC_W;
+    slayout.wfall.h = wfall_h;
+    sd.Slayout = &slayout;
+
+    /* start with a clean waterfall ring buffer (row stride changed to HH_SPEC_W) */
+    memset(sd.waterfall, 0, sizeof(sd.waterfall));
+    memset(sd.waterfall_frequencies, 0, sizeof(sd.waterfall_frequencies));
+    sd.wfall_line = 0;
+
+    UiSpectrum_InitSpectrumDisplayData();
+    UiSpectrum_Clear();
+    UiSpectrum_CreateDrawArea();
+    UiSpectrum_DisplayFilterBW();
+}
+
+/**
  * @brief Initialize data and display for spectrum display
  */
 void UiSpectrum_Init()
 {
+    if (UiHandheld_IsActive()) {
+        /* handheld portrait screen owns the display: keep the engine on the portrait geometry */
+        UiSpectrum_InitHandheld();
+        return;
+    }
 
 #ifdef USE_EXPERIMENTAL_MULTIRES
     if (disp_resolution == RESOLUTION_480_320)
@@ -1726,6 +1826,8 @@ static void UiSpectrum_DrawFrequencyBar() {
 
 void UiSpectrum_Redraw()
 {
+    /* modern UI FT8/SSTV decoder pages own the screen: skip the spectrum engine work (CPU for the decoder) */
+    if (UiModern_Ft8Active() || UiModern_SstvActive() || UiModern_WsprRxActive() || UiModern_RttyActive() || UiModern_NavtexActive()) return;
     // Only in RX mode and NOT while powering down or in menu mode or if displaying memory information
     if (
             (ts.txrx_mode == TRX_MODE_RX)

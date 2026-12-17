@@ -385,15 +385,25 @@ static void CW_Decode_exe(void)
 void CwDecode_RxProcessor(float32_t * const src, int16_t blockSize)
 {
 	static uint16_t sample_counter = 0;
-	for (uint16_t idx = 0; idx < blockSize; idx++)
+	uint16_t bs = cw_decoder_config.blocksize;
+	if (bs > CW_DECODER_BLOCKSIZE_MAX) bs = CW_DECODER_BLOCKSIZE_MAX;
+	if (bs < 1) bs = CW_DECODER_BLOCKSIZE_DEFAULT;
+	int idx = 0;
+	while (idx < blockSize)
 	{
-		raw_signal_buffer[sample_counter] = src[idx];
-		sample_counter++;
-	}
-	if (sample_counter >= cw_decoder_config.blocksize)
-	{
-		CW_Decode_exe();
-		sample_counter = 0;
+		uint16_t take = (uint16_t)(bs - sample_counter);
+		if (take > (uint16_t)(blockSize - idx)) take = (uint16_t)(blockSize - idx);
+		for (uint16_t k = 0; k < take; k++)
+		{
+			raw_signal_buffer[sample_counter + k] = src[idx + k];
+		}
+		sample_counter = (uint16_t)(sample_counter + take);
+		idx += take;
+		if (sample_counter >= bs)
+		{
+			CW_Decode_exe();
+			sample_counter = 0;
+		}
 	}
 }
 
@@ -434,7 +444,7 @@ static void InitializationFunc(void)
 	// Determine number of states waiting to be processed
 	processed = ring_distanceFromTo(startpos,progress);
 
-	if (processed >= 98)
+	if (processed >= 40)
 	{
 		b.initialized = TRUE;                  // Indicate we're done and return
 		initializing = FALSE;          // Allow for correct setup of progress if
@@ -1069,11 +1079,10 @@ void CW_Decode(void)
 			}
 			else if (decoded == 0xff)                // Attempt Error Correction
 			{
-				// If Error Correction function cannot resolve, then reinitialize speed
-				if (ErrorCorrectionFunc() == FALSE)
-				{
-					b.initialized = FALSE;
-				}
+				// An unresolved character must not drop the decoder back into the long
+				// re-initialisation (it looked "stuck" for many seconds after one bad char).
+				// The dot/dash/space averages keep adapting in DataRecognitionFunc anyway.
+				ErrorCorrectionFunc();
 			}
 		}
 	}

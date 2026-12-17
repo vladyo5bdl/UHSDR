@@ -94,6 +94,7 @@ void float2fixedstr(char* buf, int maxchar, float32_t f, uint16_t digitsBefore, 
 
 #include "uhsdr_hw_i2c.h"
 #include "uhsdr_rtc.h"
+#include "ui_swclock.h"
 
 // Codec control
 #include "codec.h"
@@ -1282,6 +1283,69 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
              UiMenu_RenderMenu(MENU_RENDER_ONLY);
          }
 //         break;
+	}
+	else if(select==MENU_HANDHELD_MODE)
+	{
+         var_change = UiDriverMenuItemChangeEnableOnOffFlag(var, mode, &ts.expflags2,0,options,&clr, EXPFLAGS2_HANDHELD_MODE);
+         clr = White;
+	}
+	else if(select==MENU_HANDHELD_FLIP)
+	{
+         var_change = UiDriverMenuItemChangeEnableOnOffFlag(var, mode, &ts.expflags2,0,options,&clr, EXPFLAGS2_HANDHELD_FLIP);
+         clr = White;
+	}
+	else if(select==MENU_MODERN_UI)
+	{
+         var_change = UiDriverMenuItemChangeEnableOnOff(var, mode, &ts.modern_main_ui, 0, options, &clr);
+         clr = White;
+	}
+	else if(select==MENU_MODERN_BLUE)
+	{
+         var_change = UiDriverMenuItemChangeEnableOnOff(var, mode, &ts.modern_ui_style, 1, options, &clr);
+         clr = White;
+	}
+	else if(select==MENU_CLOCK_YEAR || select==MENU_CLOCK_MONTH || select==MENU_CLOCK_DAY || select==MENU_CLOCK_HOUR || select==MENU_CLOCK_MIN || select==MENU_CLOCK_SEC)
+	{
+        uint16_t year; uint8_t month, day, hour, minute, second;
+        UiSwClock_GetUtc(&year, &month, &day, &hour, &minute, &second);
+        uint8_t yy = (uint8_t)(year % 100u);
+        if(select==MENU_CLOCK_YEAR)
+        {
+            var_change = UiDriverMenuItemChangeUInt8(var, mode, &yy, 0, 99, 26, 1);
+            if(var_change) { year = (uint16_t)(2000u + yy); UiSwClock_SetUtcFull(year, month, day, hour, minute, second); }
+            snprintf(options, 32, "  %04u", (unsigned)year);
+        }
+        else if(select==MENU_CLOCK_MONTH)
+        {
+            var_change = UiDriverMenuItemChangeUInt8(var, mode, &month, 1, 12, 1, 1);
+            if(var_change) { UiSwClock_SetUtcFull(year, month, day, hour, minute, second); }
+            snprintf(options, 32, "   %02u", (unsigned)month);
+        }
+        else if(select==MENU_CLOCK_DAY)
+        {
+            var_change = UiDriverMenuItemChangeUInt8(var, mode, &day, 1, 31, 1, 1);
+            if(var_change) { UiSwClock_SetUtcFull(year, month, day, hour, minute, second); }
+            snprintf(options, 32, "   %02u", (unsigned)day);
+        }
+        else if(select==MENU_CLOCK_HOUR)
+        {
+            var_change = UiDriverMenuItemChangeUInt8(var, mode, &hour, 0, 23, 0, 1);
+            if(var_change) { UiSwClock_SetUtcFull(year, month, day, hour, minute, second); }
+            snprintf(options, 32, "   %02u", (unsigned)hour);
+        }
+        else if(select==MENU_CLOCK_MIN)
+        {
+            var_change = UiDriverMenuItemChangeUInt8(var, mode, &minute, 0, 59, 0, 1);
+            if(var_change) { UiSwClock_SetUtcFull(year, month, day, hour, minute, second); }
+            snprintf(options, 32, "   %02u", (unsigned)minute);
+        }
+        else
+        {
+            var_change = UiDriverMenuItemChangeUInt8(var, mode, &second, 0, 59, 0, 1);
+            if(var_change) { UiSwClock_SetUtcFull(year, month, day, hour, minute, second); }
+            snprintf(options, 32, "   %02u", (unsigned)second);
+        }
+        clr = White;
 	}
 //    case MENU_AGC_WDSP_HANG_TIME:      //
 	else if(select==MENU_AGC_WDSP_HANG_TIME)
@@ -6012,4 +6076,164 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
 
     *txt_ptr_ptr = txt_ptr;
     *clr_ptr = clr;
+}
+
+/* =====================================================================================
+ **   Tile menu API for the modern landscape UI: walks the classic menu tree (groups[],
+ **   MenuDescriptor) and calls the classic item handlers (UiMenu_UpdateItem) so the tile
+ **   menu shows and changes exactly the same settings as the classic list menu.
+ ** ===================================================================================== */
+extern const uint16_t ui_menu_group_count;
+
+static const MenuDescriptor* tile_find(uint16_t groupId, uint16_t idx)
+{
+    if (groupId >= ui_menu_group_count) return NULL;
+    const MenuDescriptor* e = groups[groupId].entries;
+    if (e == NULL) return NULL;
+    uint16_t n = 0;
+    for (; e->kind != MENU_STOP; e++) {
+        if (!(e->enabled == NULL || *e->enabled)) continue;
+        if (e->kind == MENU_SEP || e->kind == MENU_BLANK) continue;
+        if (n == idx) return e;
+        n++;
+    }
+    return NULL;
+}
+
+uint16_t UiMenu_TileGroupCount(void)
+{
+    const MenuDescriptor* e = groups[0].entries;
+    uint16_t n = 0;
+    if (e == NULL) return 0;
+    for (; e->kind != MENU_STOP; e++) {
+        if (e->kind == MENU_GROUP && (e->enabled == NULL || *e->enabled)) n++;
+    }
+    return n;
+}
+
+const char* UiMenu_TileGroupLabel(uint16_t gi)
+{
+    const MenuDescriptor* e = groups[0].entries;
+    uint16_t n = 0;
+    if (e == NULL) return "";
+    for (; e->kind != MENU_STOP; e++) {
+        if (e->kind == MENU_GROUP && (e->enabled == NULL || *e->enabled)) {
+            if (n == gi) return (e->label != NULL) ? e->label : "";
+            n++;
+        }
+    }
+    return "";
+}
+
+uint16_t UiMenu_TileGroupId(uint16_t gi)
+{
+    const MenuDescriptor* e = groups[0].entries;
+    uint16_t n = 0;
+    if (e == NULL) return 0;
+    for (; e->kind != MENU_STOP; e++) {
+        if (e->kind == MENU_GROUP && (e->enabled == NULL || *e->enabled)) {
+            if (n == gi) return e->number;
+            n++;
+        }
+    }
+    return 0;
+}
+
+uint16_t UiMenu_TileChildCount(uint16_t groupId)
+{
+    if (groupId >= ui_menu_group_count) return 0;
+    const MenuDescriptor* e = groups[groupId].entries;
+    uint16_t n = 0;
+    if (e == NULL) return 0;
+    for (; e->kind != MENU_STOP; e++) {
+        if (!(e->enabled == NULL || *e->enabled)) continue;
+        if (e->kind == MENU_SEP || e->kind == MENU_BLANK) continue;
+        n++;
+    }
+    return n;
+}
+
+uint8_t UiMenu_TileChildKind(uint16_t groupId, uint16_t idx)
+{
+    const MenuDescriptor* e = tile_find(groupId, idx);
+    return (e != NULL) ? (uint8_t)e->kind : (uint8_t)MENU_STOP;
+}
+
+uint16_t UiMenu_TileChildNumber(uint16_t groupId, uint16_t idx)
+{
+    const MenuDescriptor* e = tile_find(groupId, idx);
+    return (e != NULL) ? e->number : 0;
+}
+
+const char* UiMenu_TileChildLabel(uint16_t groupId, uint16_t idx)
+{
+    const MenuDescriptor* e = tile_find(groupId, idx);
+    return (e != NULL && e->label != NULL) ? e->label : "";
+}
+
+static void tile_trim_copy(char* out, size_t n, const char* src)
+{
+    if (n == 0) return;
+    out[0] = 0;
+    if (src == NULL) return;
+    while (*src == ' ') src++;
+    size_t l = strlen(src);
+    while (l > 0 && src[l - 1] == ' ') l--;
+    if (l >= n) l = n - 1;
+    memcpy(out, src, l);
+    out[l] = 0;
+}
+
+void UiMenu_TileChildValue(uint16_t groupId, uint16_t idx, char* out, size_t n)
+{
+    if (n == 0) return;
+    out[0] = 0;
+    const MenuDescriptor* e = tile_find(groupId, idx);
+    if (e == NULL) return;
+    if (e->kind == MENU_GROUP) {
+        snprintf(out, n, "> %u", (unsigned)UiMenu_TileChildCount(e->number));
+        return;
+    }
+    if (e->kind == MENU_TEXT) {
+        out[0] = 0;
+        return;
+    }
+    if (e->kind == MENU_INFO) {
+        uint32_t clr = White;
+        const char* s = UiMenu_GetSystemInfo(&clr, e->number);
+        snprintf(out, n, "%s", (s != NULL) ? s : "");
+        return;
+    }
+    if (e->kind == MENU_ITEM) {
+        char options[32];
+        const char* txt = NULL;
+        uint32_t clr = White;
+        options[0] = 0;
+        UiMenu_UpdateItem(e->number, MENU_RENDER_ONLY, 0, 0, options, &txt, &clr);
+        tile_trim_copy(out, n, (txt != NULL) ? txt : options);
+    }
+}
+
+void UiMenu_TileChildChange(uint16_t groupId, uint16_t idx, int dir)
+{
+    const MenuDescriptor* e = tile_find(groupId, idx);
+    if (e == NULL || e->kind != MENU_ITEM) return;
+    char options[32];
+    const char* txt = NULL;
+    uint32_t clr = White;
+    options[0] = 0;
+    ts.menu_var = 0;
+    UiMenu_UpdateItem(e->number, MENU_PROCESS_VALUE_CHANGE, 0, dir, options, &txt, &clr);
+    ts.menu_var = 0;
+}
+
+void UiMenu_TileChildDefault(uint16_t groupId, uint16_t idx)
+{
+    const MenuDescriptor* e = tile_find(groupId, idx);
+    if (e == NULL || e->kind != MENU_ITEM) return;
+    char options[32];
+    const char* txt = NULL;
+    uint32_t clr = White;
+    options[0] = 0;
+    UiMenu_UpdateItem(e->number, MENU_PROCESS_VALUE_SETDEFAULT, 0, 0, options, &txt, &clr);
 }

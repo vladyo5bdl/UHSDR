@@ -199,6 +199,12 @@ const MenuDescriptor confGroup[] =
 
 const MenuDescriptor displayGroup[] =
 {
+    { MENU_DISPLAY, MENU_ITEM, MENU_CLOCK_HOUR, NULL, "Clock Hour (UTC)", UiMenuDesc("Hour (0..23 UTC) of the software UTC clock used by the handheld QSO logger and FT8/FT4/WSPR slots.") },
+    { MENU_DISPLAY, MENU_ITEM, MENU_CLOCK_MIN, NULL, "Clock Minute (UTC)", UiMenuDesc("Minute (0..59) of the software UTC clock used by the handheld QSO logger and FT8/FT4/WSPR slots.") },
+    { MENU_DISPLAY, MENU_ITEM, MENU_CLOCK_SEC, NULL, "Clock Second (UTC)", UiMenuDesc("Seconds (0..59) of the software UTC clock. Set Hour, Minute and Second to the exact UTC time (phone/PC) right before using FT8/FT4/WSPR: the slots fall on 15 s / 7.5 s UTC boundaries and the FT8 decoder fine-tunes the clock from decoded signals.") },
+    { MENU_DISPLAY, MENU_ITEM, MENU_CLOCK_DAY, NULL, "Clock Day (UTC)", UiMenuDesc("Day of month (1..31) of the software UTC clock used by the handheld QSO logger.") },
+    { MENU_DISPLAY, MENU_ITEM, MENU_CLOCK_MONTH, NULL, "Clock Month (UTC)", UiMenuDesc("Month (1..12) of the software UTC clock used by the handheld QSO logger.") },
+    { MENU_DISPLAY, MENU_ITEM, MENU_CLOCK_YEAR, NULL, "Clock Year (UTC)", UiMenuDesc("Year of the software clock used for the handheld screen and the QSO log timestamps. Set the date and time here (the radio has no battery RTC): Hour, Minute, Second, Day, Month, Year. Saved in EEPROM at power off (or hold F1 to save now).") },
 	{ MENU_DISPLAY, MENU_ITEM, CONFIG_LCD_AUTO_DIMM_TIME, NULL, "Dimming time", UiMenuDesc("After x seconds LCD dimming. So power consumption is decreased and RX hum is decreased, too. LCD operation starts when using any button or the touchscreen.") },
     { MENU_DISPLAY, MENU_ITEM, CONFIG_LCD_AUTO_DIMM_BRIGHT, NULL, "Dimming level", UiMenuDesc("") },
     { MENU_DISPLAY, MENU_ITEM, MENU_CW_DECODER_SNAP_ENABLE, NULL,"Show Tune Helper", UiMenuDesc("graphical tune helper: adjust frequency until yellow vertical line is in centre of green box --> right on CW carrier frequency") },
@@ -250,6 +256,10 @@ const MenuDescriptor displayGroup[] =
 	{ MENU_DISPLAY, MENU_ITEM, MENU_FREQ_FONT, NULL, "Freq display font", UiMenuDesc("Font selection for frequency display. Allows selection of old/modern fonts")},
 #endif
     { MENU_DISPLAY, MENU_ITEM, MENU_UI_INVERSE_SCROLLING, NULL, "Menu Inverse Scrolling", UiMenuDesc("Inverts Enc2/Enc3 behavior in menu up/down and show/hide UI scrolling actions, used for side-mounted encoder dials.")},
+    { MENU_DISPLAY, MENU_ITEM, MENU_HANDHELD_MODE, NULL, "Handheld mode", UiMenuDesc("Portrait handheld screen (240x320) with touch controls: battery, PWR/SWR, volume, RF gain, CW speed and CW filter. Leave the menu to see it; return to the menu (F1) in landscape to turn it off.") },
+    { MENU_DISPLAY, MENU_ITEM, MENU_HANDHELD_FLIP, NULL, "Handheld rotated 180", UiMenuDesc("Shows the handheld screen upside down - use it when the portrait screen reads upside down for the way you hold the radio.") },
+    { MENU_DISPLAY, MENU_ITEM, MENU_MODERN_UI, NULL, "Modern main screen", UiMenuDesc("Photo-style landscape main screen: dark cards with VOL/RFG/WPM and SWR/ALC/VFO, big frequency with band/BW/STEP/AGC/DSP chips, S-meter bar, spectrum, frequency ruler, waterfall and six touch buttons (MENU, SNAP, SPLIT, VFO A/B, TUNE, DSP/FLT). Leave the menu to see it; turn it OFF here to go back to the classic main screen. If Handheld mode is also ON, the portrait handheld screen wins.") },
+    { MENU_DISPLAY, MENU_ITEM, MENU_MODERN_BLUE, NULL, "IC-7300 style main screen", UiMenuDesc("Classic IC-7300-like main screen: AFG/RFG/WPM card left, SWR/ALC/PWR card right (numbers), big frequency with VFO letter, mode pill and BW/STEP/AGC/DSP chips, full-width S-meter scale, blue scope/waterfall and six small touch buttons (MENU, CW TUNE/SNAP, SPLIT, VFO A/B, TUNE, DSP/FLT). The tile menu also uses the FT-710-like style with encoder navigation. ON = IC-7300 style (default); OFF = the dark grey/amber main screen.") },
 	{ MENU_DISPLAY, MENU_STOP, 0, NULL, NULL, UiMenuDesc("") }
 };
 
@@ -646,3 +656,6 @@ const MenuGroupDescriptor groups[] =
     { debugGroup, &debugGroupState, topGroup },  // Group 9
     { hall_of_fameGroup, &hall_of_fameGroupState, topGroup },  // Group 10
 };
+
+
+const uint16_t ui_menu_group_count = (uint16_t)(sizeof(groups) / sizeof(groups[0]));

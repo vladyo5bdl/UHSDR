@@ -46,6 +46,7 @@
 #include "codec.h"
 
 #include "audio_management.h"
+#include "audio_filter.h"
 #include "ui_driver.h"
 
 #include "ui_configuration.h"
@@ -63,6 +64,8 @@
 
 #include "audio_convolution.h"
 #include "audio_agc.h"
+#include "ui_handheld.h"
+#include "ui_swclock.h"
 
 #define SPLIT_ACTIVE_COLOUR         		Yellow      // colour of "SPLIT" indicator when active
 #define SPLIT_INACTIVE_COLOUR           	Grey        // colour of "SPLIT" indicator when NOT active
@@ -120,6 +123,7 @@ static void     UiDriver_DisplayZoom(uint8_t enc, uint8_t style);
 static void     UiDriver_DisplayPre(uint8_t enc, uint8_t style);
 #endif
 static void     UiDriver_DisplayDSPMode(void);
+static bool     UiDriver_IsDspModePermitted(dsp_mode_t dsp_mode);
 static void 	UiDriver_DisplayPowerLevel(void);
 static void     UiDriver_DisplayTemperature(int temp);
 static void     UiDriver_DisplayVoltage(void);
@@ -598,6 +602,18 @@ static char ui_txt_msg_buffer[MSG_BUFFER_SIZE];
 
 static int ui_txt_msg_idx= 0;
 static bool ui_txt_msg_update = false;
+static uint32_t ui_txt_msg_gen = 0;     /* bumped on every decoded character: lets the handheld screen redraw */
+
+/* handheld screen access to the decoder text line (CW decoder, RTTY, PSK, FreeDV) */
+const char* UiDriver_TextMsgGet(void)
+{
+    return ui_txt_msg_buffer;
+}
+
+uint32_t UiDriver_TextMsgGetGen(void)
+{
+    return ui_txt_msg_gen;
+}
 
 void UiDriver_RIT_Reset() {
 	ts.rit_value = 0;
@@ -623,6 +639,7 @@ void UiDriver_TextMsgClear() {
 
     ui_txt_msg_idx = 0;
     ui_txt_msg_update = true;
+    ui_txt_msg_gen++;
 }
 
 void UiDriver_TextMsgDisplay() {
@@ -670,6 +687,7 @@ void UiDriver_TextMsgPutChar(char ch)
         ui_txt_msg_buffer[ts.Layout->TextMsg_buffer_max-1]=ch;
     }
     ui_txt_msg_update = true;
+    ui_txt_msg_gen++;
 }
 
 void UiDriver_TextMsgPutSign(const char *s)
@@ -1005,9 +1023,26 @@ void UiDriver_Init()
 	osc->setPPM((float)ts.freq_cal/10.0);
 
 	df.tune_new = vfo[get_active_vfo()].band[ts.band->band_mode].dial_value;		// init "tuning dial" frequency based on restored settings
+	/* power-on station of this radio: always start on the 20m CW calling frequency (14.060 MHz,
+	   CW-U) instead of the mode/frequency saved at the last power off (e.g. AM left from the
+	   broadcast page) */
+	ts.band = RadioManagement_GetBandInfo(BAND_MODE_20);
+	ts.dmod_mode = DEMOD_CW;
+	df.tune_new = 14060000u;
+	vfo[get_active_vfo()].band[BAND_MODE_20].dial_value = 14060000u;
+	vfo[get_active_vfo()].band[BAND_MODE_20].decod_mode = DEMOD_CW;
 	df.tune_old = 0; // with this we force a frequency change once the main loop becomes active
 
 	ts.cw_lsb = RadioManagement_CalculateCWSidebandMode();			// determine CW sideband mode from the restored frequency
+	/* CW offset mode RX: the display shows the signal frequency while the VFO sits one sidetone
+	   below/above it - offset the boot VFO so the screen reads exactly 14.060.000 (CW-U), not
+	   14.060.+sidetone */
+	if (ts.cw_offset_mode == CW_OFFSET_LSB_RX || ts.cw_offset_mode == CW_OFFSET_USB_RX ||
+	    ts.cw_offset_mode == CW_OFFSET_AUTO_RX) {
+		if (ts.cw_lsb) df.tune_new += (uint32_t)ts.cw_sidetone_freq;
+		else df.tune_new -= (uint32_t)ts.cw_sidetone_freq;
+	}
+	vfo[get_active_vfo()].band[BAND_MODE_20].dial_value = df.tune_new;
 
 	UiDriver_DspModeMaskInit();
 
@@ -2159,6 +2194,12 @@ static void UiDriver_MapColors() {
 void UiDriver_UpdateDisplayAfterParamChange() {
     // TODO Maybe we should split this, so that we clear BEFORE doing the general stuff
     // and prepare after, but for now it should work this way
+
+    /* a DSP mode that became invalid (mode/filter change, e.g. NR selected in SSB then
+       switching to AM broadcast) must not stay active: switch it off safely */
+    if (ts.dsp.mode != DSP_SWITCH_OFF && !UiDriver_IsDspModePermitted((dsp_mode_t)ts.dsp.mode)) {
+        UiDriver_UpdateDSPmode(DSP_SWITCH_OFF);
+    }
 
     UiDriver_MapColors();
 
@@ -3621,6 +3662,25 @@ void UiDriver_ChangeTuningStep(uchar is_up) {
 	UiDriver_DisplayFreqStepSize();
 }
 
+/* Handheld screen: tap on a frequency digit -> step becomes that digit's weight (1 Hz, 10 Hz, 100 Hz, 1 kHz ...) */
+void UiDriver_SetTuningStepValue(uint32_t step)
+{
+	uint8_t mode = UiDriver_GetModeCode();
+	int8_t idx_limit = T_STEP_MAX_STEPS;
+
+	if ((!ts.xvtr_adjust_flag) && (!ts.xverter_mode)) {
+		idx_limit = T_STEP_1MHZ_IDX;
+	}
+	for (int idx = 0; idx < idx_limit; idx++) {
+		if ((uint32_t)tune_steps[idx] == step) {
+			df.tuning_step = tune_steps[idx];
+			df.selected_idx[mode] = idx;
+			UiDriver_DisplayFreqStepSize();
+			return;
+		}
+	}
+}
+
 static void UiDriver_ShowTxErrorMessages(void) {
     // if there is no power factor ( == no output power)
     // or effective bias is 0 (== no or very distorted output)
@@ -3888,6 +3948,17 @@ static void UiDriver_TimeScheduler()
 	static enum TRX_States_t last_state = TRX_STATE_RX; // we assume everything is
 	enum TRX_States_t state;
 
+	/* classic menu: keep the selected clock item alive (seconds tick) while it is displayed */
+	if (ts.menu_mode)
+	{
+		static uint32_t last_clock_refresh = 0;
+		if ((uint32_t)(ts.sysclock - last_clock_refresh) >= 25u)		// 4 x per second
+		{
+			last_clock_refresh = ts.sysclock;
+			UiMenu_RefreshSelectedClock();
+		}
+	}
+
 
 
 	// let us figure out if we are in a stable state or if this
@@ -4141,6 +4212,39 @@ void UiDriver_SelectBandMemory(uint16_t vfo_sel, uint8_t new_band_index)
 }
 
 /**
+ * @brief select a specific band memory directly (band picker in handheld / classic touch screens),
+ *        doing the same "save the old band values, then switch" sequence as the BAND+/- buttons.
+ * @param new_band_index band memory index (band_mode 0..MAX_BANDS-1)
+ */
+void UiDriver_SelectBand(uint8_t new_band_index)
+{
+	// Do not allow band change during TX
+	if (ts.txrx_mode == TRX_MODE_TX) return;
+	if (new_band_index >= MAX_BANDS) return;
+
+	vfo_name_t vfo_sel = get_active_vfo();
+	uint8_t curr_band_index = ts.band->band_mode;
+
+	if (new_band_index == curr_band_index) return;		// already there
+
+#ifndef USE_MEMORY_MODE
+	if (!band_enabled[new_band_index]) return;			// disabled band memory
+#endif
+
+	// Save old band values (same as UiDriver_ChangeBand)
+	if (curr_band_index < MAX_BANDS && ts.cat_band_index == 255) {
+		vfo[vfo_sel].band[curr_band_index].dial_value = df.tune_new;
+		vfo[vfo_sel].band[curr_band_index].decod_mode = ts.dmod_mode;
+		vfo[vfo_sel].band[curr_band_index].digital_mode = ts.digital_mode;
+		vfo[vfo_sel].band[curr_band_index].dial_delta = ts.iq_freq_delta;
+	} else {
+		ts.cat_band_index = 255;
+	}
+
+	UiDriver_SelectBandMemory(vfo_sel, new_band_index);
+}
+
+/**
  * @brief initiate band change.
  * @param is_up select the next higher band, otherwise go to the next lower band
  */
@@ -4220,6 +4324,13 @@ static bool UiDriver_CheckFrequencyEncoder()
 		UiDriver_LcdDimmingStartTimer();	// calculate/process LCD blanking timing
 
 	}
+	/* RTTY DWD page (weather mode): the frequency encoder selects the DWD weather frequencies
+	   (steps through the list) instead of free tuning */
+	if (pot_diff != 0 && ts.txrx_mode == TRX_MODE_RX && ts.frequency_lock == false &&
+	    (UiModern_RttyDwdEncoderStep(pot_diff > 0 ? 1 : -1) ||
+	     UiModern_NavtexEncoderStep(pot_diff > 0 ? 1 : -1))) {
+		return true;
+	}
 	if (pot_diff != 0 &&
 			ts.txrx_mode == TRX_MODE_RX
 			&& ks.button_just_pressed == false
@@ -4252,7 +4363,7 @@ static bool UiDriver_CheckFrequencyEncoder()
 
 		enc_multiplier = 1; //set standard speed
 
-		if (ts.flags1 & FLAGS1_DYN_TUNE_ENABLE)   // check if dynamic tuning has been activated by touchscreen
+		if ((ts.flags1 & FLAGS1_DYN_TUNE_ENABLE) || UiHandheld_IsActive() || UiModern_IsActive())   // dynamic tuning: classic flag or the handheld/modern screen (always)
 		{
 		    if (!(ts.expflags1 & EXPFLAGS1_SMOOTH_DYNAMIC_TUNE))        // Smooth dynamic tune is OFF
 			{
@@ -4392,6 +4503,19 @@ static void UiDriver_RotateNormalEncoder(int8_t pot_diff, uint8_t enc) {
         MAX_FREQ = 10000.0;
     } else if (ts.filters_p->sample_rate_dec == RX_DECIMATION_RATE_12KHZ) {
         MAX_FREQ = 5000.0;
+    }
+
+    /* modern screen: while DSP PEAK FILTER or NOTCH is selected the second encoder (normally
+       RFG) automatically becomes the peak / notch frequency control - its chip label is
+       swapped to PEAK / NTCH there too (see UiDriver_GetEncoderDisplay) */
+    if (enc == ENC2 && UiModern_IsActive() &&
+        (ts.dsp.mode == DSP_SWITCH_PEAK_FILTER || ts.dsp.mode == DSP_SWITCH_NOTCH_MANUAL)) {
+        float32_t* pf = (ts.dsp.mode == DSP_SWITCH_PEAK_FILTER) ? &ts.dsp.peak_frequency : &ts.dsp.notch_frequency;
+        *pf += 5.0f * pot_diff_step;
+        if (*pf > MAX_FREQ) *pf = MAX_FREQ;
+        if (*pf < MIN_PEAK_NOTCH_FREQ) *pf = MIN_PEAK_NOTCH_FREQ;
+        AudioDriver_SetProcessingChain(ts.dmod_mode, false);
+        return;
     }
 
     if (filter_path_change && enc == ENC3) {
@@ -4657,6 +4781,14 @@ static void UiDriver_RotateCarouselEncoder(int8_t pot_diff, uint8_t enc) {
 }
 
 static void UiDriver_RotateEncoder(int8_t pot_diff, uint8_t enc) {
+    if (UiHandheld_EncoderStep(pot_diff)) {
+        return;     /* handheld screen: a control selected on screen (VOL/RFG/WPM/FLT) consumes the turn */
+    }
+    if (UiModern_EncoderStep(pot_diff)) {
+        return;     /* modern tile menu detail card: the turn adjusts the selected setting */
+    }
+    /* modern landscape screen: the encoders keep their classic functions (AFG/RFG/WPM/...), the
+       classic rotation code below handles them, including the filter_path_change filter cycling */
     uint8_t style = ts.enc_state[enc] >> ENC_STATE_BITS;
 
     switch (style) {
@@ -4823,6 +4955,7 @@ static void UiDriver_DisplayEncoderMode(uint8_t enc) {
 }
 
 static void UiDriver_PressEncoder(uint8_t enc) {
+    if (UiModern_EncoderPress(false)) return;      /* tile menu: confirm the encoder cursor tile */
     if (ts.menu_mode) return;
 
     uint8_t state = ts.enc_state[enc] >> ENC_STATE_BITS;
@@ -5613,6 +5746,12 @@ static bool UiDriver_SaveConfiguration()
 {
 	bool savedConfiguration = true;
 
+	/* software UTC clock: refresh ts.sw_* with the running time right before the EEPROM write, so
+	   the saved time is the time of power off / save (not the last time the logger was opened) */
+	UiSwClock_GetUtc(NULL, NULL, NULL, NULL, NULL, NULL);
+	/* and copy it into the hardware RTC (if present) so the clock keeps running while off */
+	UiSwClock_SyncRtc();
+
 	const uint16_t scope_middle_y = sd.Slayout->full.h/2+sd.Slayout->full.y;
 
 	const char* txp;
@@ -5661,6 +5800,10 @@ static void UiDriver_PowerDownCleanup(bool saveConfiguration)
 	// Power off all - high to disable main regulator
 
 	ts.powering_down = 1;   // indicate that we should be powering down
+
+	/* hand the running UTC clock over to the hardware RTC (if the radio has one) so it keeps
+	   counting on the backup battery while the radio is off - also when settings are not saved */
+	UiSwClock_SyncRtc();
 
 	UiSpectrum_Clear();   // clear display under spectrum scope
 
@@ -6849,6 +6992,21 @@ static bool UiDriver_IsDspModePermitted(dsp_mode_t dsp_mode) {
     // prevent NR AND NOTCH, when in AM and decimation rate equals 2 --> high CPU load)
     neg_retval |= (dsp_mode == DSP_SWITCH_NR_AND_NOTCH) && (ts.dmod_mode == DEMOD_AM) && (ads.decimated_freq >= 24000);
 
+    /* Spectral noise reduction (and the LMS auto-notch) are known to overload / lock up the
+       STM32F4 mcHF with WIDE filters: upstream UHSDR issue #1465 "hangs when mode is SAM and
+       DSP is activated" and the RSS reports of AM + DSP NR freezes. Broadcast AM/SAM always
+       uses wide filters (4.6..7.5 kHz), so NR / A-NR / NR+NOTCH / A-NOTCH are not offered in
+       AM/SAM and with any filter wider than 2.7 kHz (manual notch and peak filter stay
+       available - they are plain biquads and safe). */
+    if (dsp_mode == DSP_SWITCH_NR || dsp_mode == DSP_SWITCH_ANR ||
+        dsp_mode == DSP_SWITCH_NR_AND_NOTCH || dsp_mode == DSP_SWITCH_NOTCH) {
+        const bool wide = (ts.filters_p != NULL) &&
+                          ((ts.filters_p->sample_rate_dec != RX_DECIMATION_RATE_12KHZ) ||
+                           (FilterInfo[ts.filters_p->id].width > 3600u));
+        neg_retval |= (ts.dmod_mode == DEMOD_AM) || (ts.dmod_mode == DEMOD_SAM) || wide ||
+                      (ads.decimated_freq >= 24000);
+    }
+
     // prevent using a mode not enabled in the dsp mode selection (i.e. user configured it to be not used, although available)
     //neg_retval |= (ts.dsp.mode_mask & (1<<dsp_mode)) == 0;
 
@@ -6965,19 +7123,42 @@ void UiAction_ChangeFrequencyToNextKhz() {
 }
 
 void UiAction_ToggleWaterfallScopeDisplay() {
-    SpectrumMode_t temp = UiDriver_GetSpectrumMode();
+    /* BAND+ and BAND- held together: cycle the spectrum view
+       dual (scope + waterfall) -> waterfall only -> scope only -> 3D waterfall -> dual
+       (the 3D state is the waterfall-only mode with EXPFLAGS2_WFALL3D set; works on the classic
+       screen and on the handheld screen) */
+    const SpectrumMode_t mode = UiDriver_GetSpectrumMode();
+    const bool w3d = (ts.expflags2 & EXPFLAGS2_WFALL3D) != 0;
 
-    if (temp != SPECTRUM_BLANK) {
-        // we want range 0 - 2 instead of the normal 1 - 3
-        temp--;
+    SpectrumMode_t next;
+    bool next3d = false;
+    if (mode == SPECTRUM_WATERFALL && w3d) {
+        next = SPECTRUM_DUAL;
+    } else if (mode == SPECTRUM_SCOPE) {
+        next = SPECTRUM_WATERFALL;
+        next3d = true;
+    } else if (mode == SPECTRUM_WATERFALL) {
+        next = SPECTRUM_SCOPE;
+    } else {
+        next = SPECTRUM_WATERFALL;      /* from DUAL (or BLANK) to waterfall only */
     }
 
-    temp++;
-    temp%=3;
-    temp++;
-    UiDriver_SetSpectrumMode(temp);
+    if (next3d) {
+        ts.expflags2 |= EXPFLAGS2_WFALL3D;
+        ts.menu_var_changed = 1;
+    } else if (w3d) {
+        ts.expflags2 &= (uint16_t)~EXPFLAGS2_WFALL3D;
+        ts.menu_var_changed = 1;
+    }
+    UiDriver_SetSpectrumMode(next);
     UiSpectrum_ResetSpectrum();
     UiSpectrum_Init();   // init spectrum display
+    if (UiHandheld_IsActive()) {
+        UiHandheld_OnSpecModeChanged();     // handheld screen: re-init geometry and redraw the middle area
+    }
+    if (UiModern_IsActive()) {
+        UiModern_OnSpecModeChanged();       // modern landscape screen: redraw the middle area
+    }
 }
 
 void UiAction_ChangeDemodMode() {
@@ -7559,14 +7740,30 @@ static void UiAction_ToggleSplitModeOrToggleMemMode(void)
 	}
 }
 
+static bool menu_from_handheld = false;   /* the classic menu was opened over the handheld screen */
+
 static void UiAction_ToggleMenuMode(void) {
+	if (UiModern_IsActive()) {		/* modern landscape screen: tile menu (IC-7300 / FT-710 style) */
+		UiModern_ToggleTileMenu();
+		return;
+	}
 	if (!ts.mem_disp)	 			// allow only if NOT in memory display mode
 	{
 		if(ts.menu_mode == false)	 	// go into menu mode if NOT already in menu mode and not to halt on startup
 		{
+			bool wasHandheld = UiHandheld_IsActive() || UiModern_IsActive();
 			ts.menu_mode = true;
 			ts.encoder3state = filter_path_change;
 			filter_path_change = false;			// deactivate while in menu mode
+			if (wasHandheld) {
+				/* handheld screen was up: paint the classic landscape desktop under the menu.
+				   UiDriver_CreateDesktop() clears ts.dsp.active - keep the DSP state as it was. */
+				menu_from_handheld = true;
+				uint8_t dsp_active_bak = ts.dsp.active;
+				UiDriver_CreateDesktop();
+				ts.dsp.active = dsp_active_bak;
+				UiDriver_DisplayDSPMode();
+			}
 			UiDriver_DisplayFilter();
 			UiSpectrum_Clear();
 
@@ -7587,6 +7784,22 @@ static void UiAction_ToggleMenuMode(void) {
 		{
 			ts.menu_mode = false;
 			filter_path_change = ts.encoder3state;
+			if (menu_from_handheld) {
+				menu_from_handheld = false;
+				if (UiHandheld_ConfigEnabled() && UiHandheld_DisplaySupported()) {
+					/* handheld mode still on: re-take the screen right away (the classic redraws below are swallowed then) */
+					UiHandheld_OnMenuExit();
+				} else if (UiModern_ConfigEnabled() && UiHandheld_DisplaySupported()) {
+					/* modern landscape screen on: re-take the screen right away as well */
+					UiModern_OnMenuExit();
+				} else {
+					/* handheld was switched off in the menu: rebuild the classic desktop */
+					uint8_t dsp_active_bak = ts.dsp.active;
+					UiDriver_CreateDesktop();
+					ts.dsp.active = dsp_active_bak;
+					UiDriver_DisplayDSPMode();
+				}
+			}
 			UiDriver_DisplayFilter();
 			UiSpectrum_Init();			// init spectrum scope
 
@@ -7598,7 +7811,45 @@ static void UiAction_ToggleMenuMode(void) {
 	}
 }
 
+/* full rebuild of the classic UHSDR desktop (used when the modern/handheld renderers are
+   switched off at runtime: otherwise only partial classic updates are drawn over the old screen) */
+void UiDriver_RebuildClassicDesktop(void)
+{
+	uint8_t dsp_active_bak = ts.dsp.active;
+	UiDriver_CreateDesktop();               /* clears ts.dsp.active - keep the DSP state */
+	ts.dsp.active = dsp_active_bak;
+	UiDriver_DisplayDSPMode();
+	UiDriver_RefreshEncoderDisplay();
+	UiDriver_DisplayFilter();
+	UiSpectrum_Init();
+	UiDriver_CreateFunctionButtons(false);
+}
+
+/* public wrappers of the classic key actions, used by the modern landscape screen touch buttons */
+void UiDriver_ToggleMenuMode(void)
+{
+	UiAction_ToggleMenuMode();
+}
+
+void UiDriver_TriggerSnap(void)
+{
+	UiAction_ChangeSnap();
+}
+
+void UiDriver_ToggleTuneMode(void)
+{
+	UiAction_ToggleTuneMode();
+}
+
+/* same as holding the F5 (TUNE) key: toggle TX disable (practice mode) - used by the touch
+   TUNE button long press too */
+void UiDriver_ToggleTxDisable(void)
+{
+	UiAction_ToggleTxDisable();
+}
+
 static void UiAction_EncoderHold(uint8_t enc) {
+    if (UiModern_EncoderPress(true)) return;       /* tile menu: long press = back / exit */
     if (ts.menu_mode) return;
 
     uint8_t state = ts.enc_state[enc] >> ENC_STATE_BITS;
@@ -7639,6 +7890,230 @@ static void UiAction_EncoderTwoHold(void) {
 
 static void UiAction_EncoderThreeHold(void) {
     UiAction_EncoderHold(ENC3);
+}
+
+/* public encoder helpers used by the modern landscape screen (touch on the encoder boxes):
+   short press of an encoder button = cycle the encoder function, long press = tune/assign state */
+void UiDriver_PressEncoderButton(uint8_t enc)
+{
+    if (enc < 3) UiDriver_PressEncoder(enc);
+}
+
+void UiDriver_HoldEncoderButton(uint8_t enc)
+{
+    if (enc < 3) UiAction_EncoderHold(enc);
+}
+
+/* modern landscape screen defaults (once per power-on, at the first activation of the modern
+   screen): the three encoder rows always start as AFG / RFG / WPM with slot 0 selected. The
+   encoder function table is stored in EEPROM by the classic UI and may hold older custom
+   assignments, so slot 0 of each encoder is set explicitly here regardless of the stored
+   table; the other slots (cycled with short presses) keep whatever the classic UI saved.
+   During the session the buttons work as in classic; a change is kept until the next boot. */
+void UiDriver_ModernEncoderDefaults(void)
+{
+    static bool done = false;
+    if (done) return;
+    done = true;
+    ts.enc_mode[ENC1][0] = ENC_MODE_AUDIO_GAIN;
+    ts.enc_mode[ENC2][0] = ENC_MODE_RF_GAIN;
+    ts.enc_mode[ENC3][0] = ENC_MODE_CW_SPEED;
+    ts.enc_state[ENC1] = 0;
+    ts.enc_state[ENC2] = 0;
+    ts.enc_state[ENC3] = 0;
+}
+
+/* label + value text + style of one encoder as shown in the classic encoder boxes
+   (same labels and number formats as the UiDriver_Display... functions of the classic UI).
+   Used by the modern landscape screen to draw the three encoder boxes the classic way. */
+void UiDriver_GetEncoderDisplay(uint8_t enc, char* label, size_t nl, char* value, size_t nv, uint8_t* style_out)
+{
+    uint8_t style = ts.enc_state[enc] >> ENC_STATE_BITS;
+    uint8_t idx = ts.enc_state[enc] & ENC_MODE_MASK;
+    if (idx >= ENC_STATE_NUM) idx = 0;
+    const uint8_t enc_mode = ts.enc_mode[enc][idx];
+    char temp[8];
+    const char* lab = "???";
+    const char* val = "????";
+
+    switch (enc_mode) {
+    case ENC_MODE_AUDIO_GAIN:
+        lab = "AFG";
+        snprintf(temp, sizeof(temp), "%4d", (int)ts.rx_gain[RX_AUDIO_SPKR].value);
+        val = temp;
+        break;
+    case ENC_MODE_BASS_GAIN:
+        lab = "BAS";
+        snprintf(temp, sizeof(temp), "%4d", (int)ts.dsp.bass_gain);
+        val = temp;
+        break;
+    case ENC_MODE_TREBLE_GAIN:
+        lab = "TRB";
+        snprintf(temp, sizeof(temp), "%4d", (int)ts.dsp.treble_gain);
+        val = temp;
+        break;
+    case ENC_MODE_CMP_LEVEL:
+        lab = "CMP";
+        if (ts.tx_comp_level == TX_AUDIO_COMPRESSION_MIN) {
+            val = " OFF";
+        } else if (ts.tx_comp_level < TX_AUDIO_COMPRESSION_MAX) {
+            snprintf(temp, sizeof(temp), "  %02d", ts.tx_comp_level);
+            val = temp;
+        } else {
+            val = " CUS";
+        }
+        break;
+    case ENC_MODE_PWR_GAIN:
+        lab = "PWR";
+        if (ts.band_index != 17) {
+            const BandInfo* band = RadioManagement_GetBand(df.tune_old);
+            snprintf(temp, sizeof(temp), "%4d", (int)ts.pwr_adj[ts.power_level == PA_LEVEL_FULL ? ADJ_FULL_POWER : ADJ_REF_PWR][band->band_mode]);
+        } else {
+            snprintf(temp, sizeof(temp), "%4d", (int)((ts.power_level == PA_LEVEL_FULL && RadioManagement_CBFullPwrEnabled()) ? ts.power_scale_gen_full : ts.power_scale_gen));
+        }
+        val = temp;
+        break;
+    case ENC_MODE_ST_GAIN:
+        lab = "STG";
+        snprintf(temp, sizeof(temp), "%4d", (int)ts.cw_sidetone_gain);
+        val = temp;
+        break;
+    case ENC_MODE_RF_GAIN:
+        lab = "RFG";
+        snprintf(temp, sizeof(temp), "%4d", (int)agc_wdsp_conf.thresh);
+        val = temp;
+        break;
+    case ENC_MODE_RIT:
+        lab = "RIT";
+        snprintf(temp, sizeof(temp), ts.rit_value ? "%+4i" : "%4i", (int)ts.rit_value);
+        val = temp;
+        break;
+    case ENC_MODE_CW_SPEED:
+        lab = "WPM";
+        snprintf(temp, sizeof(temp), "%4d", (int)ts.cw_keyer_speed);
+        val = temp;
+        break;
+    case ENC_MODE_PSK_SPEED:
+        lab = "PSK";
+        val = psk_speeds[psk_ctrl_config.speed_idx].label;
+        break;
+    case ENC_MODE_RTTY_SPEED:
+        lab = "BD";
+        val = rtty_speeds[rtty_ctrl_config.speed_idx].label;
+        break;
+    case ENC_MODE_RTTY_SHIFT:
+        lab = "SFT";
+        val = rtty_shifts[rtty_ctrl_config.shift_idx].label;
+        break;
+    case ENC_MODE_NB:
+        lab = "NB";
+        if (ts.dsp.nb_setting) {
+            snprintf(temp, sizeof(temp), "%4ld", (long)ts.dsp.nb_setting);
+            val = temp;
+        } else {
+            val = " OFF";
+        }
+        break;
+    case ENC_MODE_NOTCH_F:
+        lab = "NTCH";
+        snprintf(temp, sizeof(temp), "%4lu", (unsigned long)ts.dsp.notch_frequency);
+        val = temp;
+        break;
+    case ENC_MODE_NR:
+        lab = "NR";
+        snprintf(temp, sizeof(temp), "%4d", (int)ts.dsp.nr_strength);
+        val = temp;
+        break;
+    case ENC_MODE_AGC:
+        lab = "AGC";
+        switch (agc_wdsp_conf.mode) {
+        case 0: val = " vLO"; break;
+        case 1: val = " LON"; break;
+        case 2: val = " SLO"; break;
+        case 3: val = " MED"; break;
+        case 4: val = " FAS"; break;
+        case 5: val = " OFF"; break;
+        default: val = " ???"; break;
+        }
+        break;
+    case ENC_MODE_SQL:
+        lab = "SQL";
+        snprintf(temp, sizeof(temp), "%4d", (int)ts.fm_sql_threshold);
+        val = temp;
+        break;
+    case ENC_MODE_PEAK_F:
+        lab = "PEAK";
+        snprintf(temp, sizeof(temp), "%4lu", (unsigned long)ts.dsp.peak_frequency);
+        val = temp;
+        break;
+    case ENC_MODE_INPUT_GAIN: {
+        const char* src;
+        bool gain_external_control = false;
+        switch (ts.tx_audio_source) {
+        case TX_AUDIO_MIC: src = "MIC"; break;
+        case TX_AUDIO_LINEIN_L: src = "L>L"; break;
+        case TX_AUDIO_LINEIN_R: src = "L>R"; break;
+        case TX_AUDIO_DIG: src = "DIG"; gain_external_control = true; break;
+        case TX_AUDIO_DIGIQ: src = "DIQ"; gain_external_control = true; break;
+        default: src = "???"; break;
+        }
+        lab = src;
+        if (gain_external_control) val = " EXT";
+        else { snprintf(temp, sizeof(temp), "%4d", (int)ts.tx_gain[ts.tx_audio_source]); val = temp; }
+        break;
+    }
+    case ENC_MODE_INPUT:
+        lab = "IN";
+        switch (ts.tx_audio_source) {
+        case TX_AUDIO_MIC: val = "MIC"; break;
+        case TX_AUDIO_LINEIN_L: val = "L>L"; break;
+        case TX_AUDIO_LINEIN_R: val = "L>R"; break;
+        case TX_AUDIO_DIG: val = "DIG"; break;
+        case TX_AUDIO_DIGIQ: val = "DIQ"; break;
+        default: val = "???"; break;
+        }
+        break;
+    case ENC_MODE_METER:
+        lab = "MTR";
+        switch (ts.tx_meter_mode) {
+        case METER_SWR: val = "SWR"; break;
+        case METER_AUDIO: val = "AUD"; break;
+        case METER_ALC: val = "ALC"; break;
+        case METER_PWR: val = "PWR"; break;
+        default: val = "???"; break;
+        }
+        break;
+    case ENC_MODE_ZOOM:
+        lab = "ZOOM";
+        switch (sd.magnify) {
+        case 1: val = " x2"; break;
+        case 2: val = " x4"; break;
+        case 3: val = " x8"; break;
+        case 4: val = "x16"; break;
+        case 5: val = "x32"; break;
+        default: val = " x1"; break;
+        }
+        break;
+    default:
+        break;
+    }
+    /* modern screen: DSP PEAK FILTER / NOTCH turns the RFG chip into the peak / notch frequency
+       control (highlighted like a selected chip); nothing to assign by hand */
+    if (enc == ENC2 && UiModern_IsActive() &&
+        (ts.dsp.mode == DSP_SWITCH_PEAK_FILTER || ts.dsp.mode == DSP_SWITCH_NOTCH_MANUAL)) {
+        if (ts.dsp.mode == DSP_SWITCH_PEAK_FILTER) {
+            lab = "PEAK";
+            snprintf(temp, sizeof(temp), "%4d", (int)ts.dsp.peak_frequency);
+        } else {
+            lab = "NTCH";
+            snprintf(temp, sizeof(temp), "%4d", (int)ts.dsp.notch_frequency);
+        }
+        val = temp;
+        style = ENC_STATE_TUNE_NORM;
+    }
+    snprintf(label, nl, "%s", lab);
+    snprintf(value, nv, "%s", val);
+    if (style_out != NULL) *style_out = style;
 }
 
 static void UiAction_ToggleKeyerMode(void)
@@ -7869,6 +8344,22 @@ static void UiAction_ToggleIllumButt(void)
 #endif
 
 static void UiDriver_HandleTouchScreen(bool is_long_press) {
+	if (UiHandheld_IsActive()) {
+		/* handheld portrait screen: its own touch regions (buttons, -/+/OK panel) */
+		if (is_touchscreen_pressed()) {
+			UiHandheld_HandleTouch(ts.tp->hr_x, ts.tp->hr_y, is_long_press);
+			ts.tp->state = TP_DATASETS_PROCESSED;
+		}
+		return;
+	}
+	if (UiModern_IsActive()) {
+		/* modern landscape main screen: its own touch regions (cards, chips, buttons) in display coordinates */
+		if (is_touchscreen_pressed()) {
+			UiModern_HandleTouch(ts.tp->hr_x, ts.tp->hr_y, is_long_press);
+			ts.tp->state = TP_DATASETS_PROCESSED;
+		}
+		return;
+	}
 	if (!(ts.disabled_tp) && is_touchscreen_pressed()) {
 		uint32_t touchaction_idx = ts.menu_mode ? 1 : 0;
 
@@ -7898,6 +8389,26 @@ static void UiDriver_HandleTouchScreen(bool is_long_press) {
 			TouchProcessed = UiVk_Process_VirtualKeypad(is_long_press);
 		}
 
+		/* classic (landscape) main screen: touching the frequency display opens the band selection
+		   keypad (short press) or the direct frequency entry keypad (long press), like the original
+		   UHSDR touch layout did. The rest of the classic touch actions stay disabled. */
+		if (!TouchProcessed && !ts.menu_mode && !ts.mem_disp && !ts.xvtr_disp
+				&& ts.txrx_mode == TRX_MODE_RX) {
+			UiArea_t freq_area;
+			freq_area.x = ts.Layout->TUNE_FREQ.x;
+			freq_area.y = ts.Layout->TUNE_FREQ.y;
+			freq_area.w = (uint16_t)(7 * LARGE_FONT_WIDTH);		// first 7 digits: band part of the frequency
+			freq_area.h = 24;
+			if (UiDriver_CheckTouchRegion(&freq_area)) {
+				if (is_long_press) {
+					UiVk_BndFreqSetVirtualKeys();
+				} else {
+					UiVk_BndSelVirtualKeys();
+				}
+				TouchProcessed = true;
+			}
+		}
+
 #if 0
 		// Temporarily disabled
 
@@ -7925,7 +8436,7 @@ static const keyaction_descr_t keyactions_normal[] =
 		{ BUTTON_F2_PRESSED, 	UiAction_ChangeSnap, 		KEYACTION_NOP },
 		{ BUTTON_F3_PRESSED, 	UiAction_ToggleSplitModeOrToggleMemMode, 	UiAction_ToggleVfoMem },
 		{ BUTTON_F4_PRESSED, 	UiAction_ToggleVfoAB, 						UiAction_CopyVfoAB },
-		{ BUTTON_F5_PRESSED, 	UiAction_ToggleTuneMode,					UiAction_ToggleTxDisable },
+		{ BUTTON_F5_PRESSED, 	UiAction_ToggleTuneMode,					UiAction_ToggleTxDisable },  // short = tune, long = TX disable (practice mode)
 		{ BUTTON_G1_PRESSED, 	UiAction_ChangeDemodMode,					UiAction_ChangeDemodModeToAlternativeMode },
 		{ BUTTON_G2_PRESSED, 	UiAction_ChangeToNextDspMode,				KEYACTION_NOP },
 		{ BUTTON_G3_PRESSED, 	UiAction_ChangePowerLevel,					UiAction_ChangePowerLevelToFull },
@@ -8439,6 +8950,10 @@ void UiDriver_TaskHandler_MainTasks()
 	}
 
 	UiSpectrum_Redraw();
+	/* handheld portrait screen: redraws itself when it owns the display (no-op otherwise) */
+	UiHandheld_Tick();
+	/* modern landscape main screen: redraws itself when it owns the display (no-op otherwise) */
+	UiModern_Tick();
 
 	// Expect the code below to be executed around every 40 - 80ms.
 	// The exact time between two calls is unknown and varies with different
@@ -8528,6 +9043,8 @@ void UiDriver_TaskHandler_MainTasks()
 			// Handles live update of Calibrate between TX/RX and volume control
 			break;
 		case STATE_UPDATE_FREQUENCY:
+			/* broadcast bands: tuning stops at the band edges (before the LO is retuned) */
+			UiModern_ClampBroadcastFreq();
 			/* at this point we handle request for changing the frequency
 			 * either from a difference in dial freq or a temp change
 			 *  */
