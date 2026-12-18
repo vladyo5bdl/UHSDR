@@ -2970,6 +2970,27 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
 
         strcpy(options, labels[ts.lcd_backlight_dimm_brightness]);
     }
+    else if (select==MENU_LCD_BRIGHTNESS) {
+        /* normal backlight brightness (12-step ladder of the modern BRT pill, 100% .. OFF) */
+        var_change = UiDriverMenuItemChangeUInt8(var, mode, &ts.lcd_backlight_brightness,
+                                    LCD_DIMMING_LEVEL_MIN,
+                                    LCD_BRIGHTNESS_LEVEL_MAX,
+                                    0,
+                                    1
+                                    );
+        snprintf(options, 32, "%s", UiDriver_BacklightBrightnessLabel());
+    }
+    else if (select==MENU_LCD_CONTRAST) {
+        /* LCD gamma/contrast preset (ILI9325/9328 only): STD / HIGH / LOW */
+        var_change = UiDriverMenuItemChangeUInt8(var, mode, &ts.lcd_gamma_preset,
+                                    0,
+                                    2,
+                                    0,
+                                    1
+                                    );
+        if (var_change) UiLcdHy28_SetGammaPreset(ts.lcd_gamma_preset);
+        snprintf(options, 32, "%s", UiDriver_ContrastLabel());
+    }
 //    case CONFIG_VOLTMETER_CALIBRATION:      // Voltmeter calibration
 	else if(select==CONFIG_VOLTMETER_CALIBRATION)
 	{
