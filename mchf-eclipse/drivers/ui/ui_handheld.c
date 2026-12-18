@@ -6703,6 +6703,10 @@ static struct {
     uint8_t len;
     char    msg[40];
     uint8_t msg_err;
+    uint8_t cur_on;         /* encoder cursor visible on a keypad key */
+    uint8_t key;            /* key under the cursor (row-major 0..11) */
+    uint8_t dirty;          /* encoder moved in ISR: redraw in main loop */
+    int16_t pend_steps;     /* accumulated encoder detents */
 } lmfq;
 
 static uint32_t lm_freq_value(void)
@@ -6743,10 +6747,34 @@ static void lm_freq_key_draw(int r, int c)
     const uint16_t y = (uint16_t)(LMFQ_Y0 + r * LMFQ_YS);
     const char* lab = lm_freq_key_label(r, c);
     uint16_t fill = LM_COL_BTN, brd = LM_COL_BTNBRD, fg = LM_COL_BTNTXT;
-    if (r == 3 && c == 2) { fill = LM_COL_OK; brd = LM_COL_GREEN; fg = LM_COL_TEXT; }
+    if (lmfq.cur_on && lmfq.key == (uint8_t)(r * 3 + c)) {
+        /* encoder cursor on this key: amber outline, dark row (same style as the list cursor) */
+        fill = LM_COL_TRACK; brd = LM_COL_VALUE; fg = LM_COL_VALUE;
+    } else if (r == 3 && c == 2) { fill = LM_COL_OK; brd = LM_COL_GREEN; fg = LM_COL_TEXT; }
     else if (r == 3 && c == 0) { fg = LM_COL_ORANGE; }
     lm_round_panel(x, y, LMFQ_W, LMFQ_H, 5, brd, fill, LM_COL_BG);
     lm_text_c(x, (uint16_t)(y + (LMFQ_H - 12) / 2), LMFQ_W, lab, fg, fill, HH_F_SMALL);
+}
+
+/* encoder cursor: first turn shows it on the current key; further turns move it through the
+   12 keys (row-major, wraps), redrawing only the old and the new key */
+static void lm_freq_cursor_move(int steps)
+{
+    if (!lmfq.cur_on) {
+        lmfq.cur_on = 1;
+        lm_freq_key_draw(lmfq.key / 3, lmfq.key % 3);
+        return;
+    }
+    if (steps == 0) return;
+    int k = ((int)lmfq.key + steps) % 12;
+    if (k < 0) k += 12;
+    if ((uint8_t)k == lmfq.key) return;
+    const uint8_t old = lmfq.key;
+    lmfq.cur_on = 0;
+    lm_freq_key_draw(old / 3, old % 3);
+    lmfq.key = (uint8_t)k;
+    lmfq.cur_on = 1;
+    lm_freq_key_draw(lmfq.key / 3, lmfq.key % 3);
 }
 
 static void lm_freq_draw(void)
@@ -6775,18 +6803,9 @@ static void lm_freq_open(void)
     lm_freq_draw();
 }
 
-static void lm_freq_touch(int px, int py, bool long_press)
+/* activate one keypad key (shared by touch and the encoder cursor) */
+static void lm_freq_activate(int r, int c, bool long_press, bool flash)
 {
-    if (py < 31) { lm_band_close(); return; }       /* tap the header = cancel back to the main screen */
-    if (py < LMFQ_Y0 || py >= LMFQ_Y0 + 4 * LMFQ_YS) return;
-    {
-        const int c0 = (px - LMFQ_X0) / LMFQ_XS;
-        if (px < LMFQ_X0 || c0 < 0 || c0 > 2) return;
-        if ((px - LMFQ_X0) % LMFQ_XS >= LMFQ_W) return;
-    }
-    const int r = (py - LMFQ_Y0) / LMFQ_YS;
-    const int c = (px - LMFQ_X0) / LMFQ_XS;
-    if ((py - LMFQ_Y0) % LMFQ_YS >= LMFQ_H) return;
     const uint16_t kx = (uint16_t)(LMFQ_X0 + c * LMFQ_XS);
     const uint16_t ky = (uint16_t)(LMFQ_Y0 + r * LMFQ_YS);
     const char* lab = lm_freq_key_label(r, c);
@@ -6796,7 +6815,7 @@ static void lm_freq_touch(int px, int py, bool long_press)
         else if (lmfq.len > 0) lmfq.len--;
         snprintf(lmfq.msg, sizeof(lmfq.msg), "%s", "Enter frequency in Hz (e.g. 14074000)");
         lm_freq_draw_display();
-        lm_tap_flash(kx, ky, LMFQ_W, LMFQ_H, lab, HH_F_SMALL);
+        if (flash) lm_tap_flash(kx, ky, LMFQ_W, LMFQ_H, lab, HH_F_SMALL);
         return;
     }
     if (r == 3 && c == 2) {                         /* OK */
@@ -6805,7 +6824,7 @@ static void lm_freq_touch(int px, int py, bool long_press)
             snprintf(lmfq.msg, sizeof(lmfq.msg), "%s", "OUT OF RANGE: 0.100 - 60.000 MHz");
             lmfq.msg_err = 1;
             lm_freq_draw_display();
-            lm_tap_flash(kx, ky, LMFQ_W, LMFQ_H, lab, HH_F_SMALL);
+            if (flash) lm_tap_flash(kx, ky, LMFQ_W, LMFQ_H, lab, HH_F_SMALL);
             return;
         }
         const BandInfo* b = RadioManagement_GetBand(f);
@@ -6837,7 +6856,51 @@ static void lm_freq_touch(int px, int py, bool long_press)
         snprintf(lmfq.msg, sizeof(lmfq.msg), "%s", "Enter frequency in Hz (e.g. 14074000)");
         lm_freq_draw_display();
     }
-    lm_tap_flash(kx, ky, LMFQ_W, LMFQ_H, lab, HH_F_SMALL);
+    if (flash) lm_tap_flash(kx, ky, LMFQ_W, LMFQ_H, lab, HH_F_SMALL);
+}
+
+static void lm_freq_touch(int px, int py, bool long_press)
+{
+    if (py < 31) { lm_band_close(); return; }       /* tap the header = cancel back to the main screen */
+    if (py < LMFQ_Y0 || py >= LMFQ_Y0 + 4 * LMFQ_YS) return;
+    {
+        const int c0 = (px - LMFQ_X0) / LMFQ_XS;
+        if (px < LMFQ_X0 || c0 < 0 || c0 > 2) return;
+        if ((px - LMFQ_X0) % LMFQ_XS >= LMFQ_W) return;
+    }
+    const int r = (py - LMFQ_Y0) / LMFQ_YS;
+    const int c = (px - LMFQ_X0) / LMFQ_XS;
+    if ((py - LMFQ_Y0) % LMFQ_YS >= LMFQ_H) return;
+    lm_freq_activate(r, c, long_press, true);
+}
+
+/* main-loop service for encoder detents collected in the audio ISR */
+static void lm_freq_tick(void)
+{
+    if (!lmfq.dirty) return;
+    lmfq.dirty = 0;
+    const int steps = lmfq.pend_steps;
+    lmfq.pend_steps = 0;
+    if (steps != 0) lm_freq_cursor_move(steps);
+}
+
+/* encoder press: first press shows the cursor, short = activate the key under the cursor,
+   long on DEL = clear all, long elsewhere = cancel/back to the main screen */
+static bool lm_freq_encoder_press(bool long_press)
+{
+    if (!lmfq.cur_on) {
+        lmfq.cur_on = 1;
+        lm_freq_key_draw(lmfq.key / 3, lmfq.key % 3);
+        return true;
+    }
+    const int r = (int)lmfq.key / 3;
+    const int c = (int)lmfq.key % 3;
+    if (long_press && !(r == 3 && c == 0)) {
+        lm_band_close();
+        return true;
+    }
+    lm_freq_activate(r, c, long_press, true);
+    return true;
 }
 
 
@@ -10981,7 +11044,8 @@ static const char* const lm_wrx_log_btn_lab[LM_WRX_LOG_BTN_NUM] = { "PREV", "NEX
 
 static struct {
     uint32_t last_tick;
-    char     hdr_sig[96];
+    char     hdr_sig[24];
+    char     sub_sig[64];
     char     f_sig[24];
     char     mode_sig[16];
     char     next_sig[24];
@@ -11040,19 +11104,13 @@ static void lm_wrx_draw_hdr(bool force)
     const BandInfo* b = (ts.band_effective != NULL) ? ts.band_effective : ts.band;
     char bname[12];
     snprintf(bname, sizeof(bname), "%s", (b != NULL && b->name != NULL) ? b->name : "---");
-    uint32_t wf = lm_wspr_dial_freq();
-    if (wf == 0) wf = hh_display_freq();
-    char fs[16], sub[48], sig[64];
-    hh_fmt_freq_dots(wf, fs, sizeof(fs));
-    snprintf(sub, sizeof(sub), "%s Band (%s MHz)", bname, fs);
-    snprintf(sig, sizeof(sig), "%s|%s", bname, fs);
-    if (!force && strcmp(sig, wrxu.hdr_sig) == 0) return;
-    snprintf(wrxu.hdr_sig, sizeof(wrxu.hdr_sig), "%s", sig);
-    hh_begin();
-    lm_fill(226, LM_WRX_HDR_Y, LM_W - 226, 18, LM_COL_TITLE);
-    lm_fill(0, 31, LM_W, 12, LM_COL_BG);
-    hh_end();
-    {
+    /* the band pill (title bar right) is only redrawn when the band changes; the sub line
+       below the title is an opaque fixed field updated in place = no field refresh flicker */
+    if (force || strcmp(bname, wrxu.hdr_sig) != 0) {
+        snprintf(wrxu.hdr_sig, sizeof(wrxu.hdr_sig), "%s", bname);
+        hh_begin();
+        lm_fill(226, LM_WRX_HDR_Y, LM_W - 226, 18, LM_COL_TITLE);
+        hh_end();
         char pill[12];
         snprintf(pill, sizeof(pill), "%s", bname);
         uint16_t pw = (uint16_t)(lm_text_w(pill, HH_F_TINY) + 14);
@@ -11063,9 +11121,18 @@ static void lm_wrx_draw_hdr(bool force)
         lm_text_c(px, 18, pw, pill, LM_COL_CYAN, LM_COL_CARD, HH_F_TINY);
     }
     {
-        char fld[56];
-        lm_wrx_center(fld, sizeof(fld), 44, sub);
-        lm_text(6, 33, fld, LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
+        uint32_t wf = lm_wspr_dial_freq();
+        if (wf == 0) wf = hh_display_freq();
+        char fs[16], sub[48], sig[64];
+        hh_fmt_freq_dots(wf, fs, sizeof(fs));
+        snprintf(sub, sizeof(sub), "%s Band (%s MHz)", bname, fs);
+        snprintf(sig, sizeof(sig), "%s|%s", bname, fs);
+        if (force || strcmp(sig, wrxu.sub_sig) != 0) {
+            snprintf(wrxu.sub_sig, sizeof(wrxu.sub_sig), "%s", sig);
+            char fld[56];
+            lm_wrx_center(fld, sizeof(fld), 44, sub);
+            lm_text(6, 33, fld, LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
+        }
     }
 }
 
@@ -11231,13 +11298,23 @@ static void lm_wrx_draw_log(void)
     snprintf(sig, sizeof(sig), "%d|%u", n, (unsigned)wrxu.logpage);
     if (strcmp(sig, wrxu.lv_sig) != 0) {
         snprintf(wrxu.lv_sig, sizeof(wrxu.lv_sig), "%s", sig);
+        /* log page background streamed in ONE bulk window (no black clear flash when opening
+           the log from the WSPR RX page) */
+        const int h = LM_H - 13;
         hh_begin();
-        lm_fill(0, 13, LM_W, LM_H - 13, LM_COL_BG);
-        lm_fill(0, 13, LM_W, 18, LM_COL_TITLE);
-        lm_fill(0, 13, LM_W, 1, LM_COL_CARDBRD);
-        lm_fill(0, 30, LM_W, 1, LM_COL_RULBRD);
-        lm_round_rect(4, 32, 312, 146, 4, LM_COL_CARDBRD);
-        lm_round_rect(5, 33, 310, 144, 3, LM_COL_SPECBG);
+        UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, 13, (uint16_t)h);
+        for (int j = 0; j < h; j++) {
+            const int y = 13 + j;
+            uint16_t base = LM_COL_BG;
+            if (y == 13) base = LM_COL_CARDBRD;
+            else if (y < 30) base = LM_COL_TITLE;
+            else if (y == 30) base = LM_COL_RULBRD;
+            uint16_t* row = lm_rowbuf;
+            for (int k = 0; k < LM_W; k++) row[k] = base;
+            lm_row_pill(row, LM_W, 4, 32, 312, 146, 4, y, LM_COL_CARDBRD, LM_COL_SPECBG, LM_COL_BG);
+            UiLcdHy28_BulkPixel_PutBuffer(row, LM_W);
+        }
+        UiLcdHy28_BulkPixel_CloseWrite();
         hh_end();
         lm_text(6, 16, "WSPR RX LOG", LM_COL_TEXT, LM_COL_TITLE, HH_F_SMALL);
         {
@@ -11285,16 +11362,30 @@ static void lm_wrx_draw_settings(void)
     lm_text(30, 168, "Tap outside to close", LM_COL_DIMTXT, LM_COL_CARD, HH_F_TINY);
 }
 
+/* static background of the WSPR RX page streamed row by row in ONE bulk LCD window (title bar,
+   1 px rule, frequency card and decode list panels). Replaces the old whole-screen black clear
+   followed by separate panel fills: coming back from LOG / SETTINGS or opening the page writes
+   the final colours directly over the old content, so the screen does not flash black. */
 static void lm_wrx_static(void)
 {
+    const int h = LM_H - LM_WRX_HDR_Y;
     hh_begin();
-    lm_fill(0, LM_WRX_HDR_Y, LM_W, 18, LM_COL_TITLE);
-    lm_fill(0, LM_WRX_HDR_Y, LM_W, 1, LM_COL_CARDBRD);
-    lm_fill(0, 30, LM_W, 1, LM_COL_RULBRD);
-    lm_round_rect(4, LM_WRX_CARD_Y, 312, LM_WRX_CARD_H, 5, LM_COL_CARDBRD);
-    lm_round_rect(5, (uint16_t)(LM_WRX_CARD_Y + 1), 310, (uint16_t)(LM_WRX_CARD_H - 2), 4, LM_COL_CARD);
-    lm_round_rect(4, LM_WRX_LIST_Y, 312, LM_WRX_LIST_H, 4, LM_COL_CARDBRD);
-    lm_round_rect(5, (uint16_t)(LM_WRX_LIST_Y + 1), 310, (uint16_t)(LM_WRX_LIST_H - 2), 3, LM_COL_SPECBG);
+    UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, LM_WRX_HDR_Y, (uint16_t)h);
+    for (int j = 0; j < h; j++) {
+        const int y = LM_WRX_HDR_Y + j;
+        uint16_t base = LM_COL_BG;
+        if (y == LM_WRX_HDR_Y) base = LM_COL_CARDBRD;
+        else if (y < 30) base = LM_COL_TITLE;
+        else if (y == 30) base = LM_COL_RULBRD;
+        uint16_t* row = lm_rowbuf;
+        for (int k = 0; k < LM_W; k++) row[k] = base;
+        lm_row_pill(row, LM_W, 4, LM_WRX_CARD_Y, 312, LM_WRX_CARD_H, 5, y,
+                    LM_COL_CARDBRD, LM_COL_CARD, LM_COL_BG);
+        lm_row_pill(row, LM_W, 4, LM_WRX_LIST_Y, 312, LM_WRX_LIST_H, 4, y,
+                    LM_COL_CARDBRD, LM_COL_SPECBG, LM_COL_BG);
+        UiLcdHy28_BulkPixel_PutBuffer(row, LM_W);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
     hh_end();
     lm_text(6, 16, "WSPR RX", LM_COL_TEXT, LM_COL_TITLE, HH_F_SMALL);
     lm_text(174, 56, "MHz", LM_COL_LABEL, LM_COL_CARD, HH_F_TINY);
@@ -11306,10 +11397,11 @@ static void lm_wrx_static(void)
     lm_wrx_draw_card(true);
 }
 
-static void lm_wrx_redraw_all(void)
+static void lm_wrx_redraw_all_ex(bool top_force)
 {
     wrxu.last_tick = ts.sysclock;
     wrxu.hdr_sig[0] = 0;
+    wrxu.sub_sig[0] = 0;
     wrxu.f_sig[0] = 0;
     wrxu.mode_sig[0] = 0;
     wrxu.next_sig[0] = 0;
@@ -11317,17 +11409,30 @@ static void lm_wrx_redraw_all(void)
     wrxu.prog_sig[0] = 0;
     wrxu.msg_hash = 0;
     wrxu.lv_sig[0] = 0;
-    lm.top_sig[0] = 0;
-    lm.dbm_sig[0] = 0;
-    lm.clock_sig[0] = 0;
-    hh_begin();
-    lm_fill(0, 0, LM_W, LM_H, LM_COL_BG);
-    hh_end();
-    lm_draw_top(true);
+    if (top_force) {
+        lm.top_sig[0] = 0;
+        lm.dbm_sig[0] = 0;
+        lm.clock_sig[0] = 0;
+        lm_draw_top(true);
+    } else {
+        lm_draw_top(false);
+    }
     lm_wrx_static();
     lm_wrx_draw_info(true);
     lm_wrx_draw_msgs(true);
     lm_wrx_draw_progress(true);
+}
+
+static void lm_wrx_redraw_all(void)
+{
+    lm_wrx_redraw_all_ex(true);
+}
+
+/* back from the LOG view / SETTINGS popup: repaint the WSPR RX page without touching the top
+   bar or clearing the screen black first (no refresh flicker) */
+static void lm_wrx_restore_main(void)
+{
+    lm_wrx_redraw_all_ex(false);
 }
 
 static void lm_wrx_tick(void)
@@ -11400,7 +11505,7 @@ static void lm_wrx_touch(int px, int py, bool long_press)
                         lm_wrx_draw_log();
                     } else {
                         wrxu.logview = 0;
-                        lm_wrx_redraw_all();
+                        lm_wrx_restore_main();
                         lm_wrx_tick();
                     }
                     return;
@@ -11417,7 +11522,7 @@ static void lm_wrx_touch(int px, int py, bool long_press)
             lm_wrx_draw_settings();
         } else {
             wrxu.settings = 0;
-            lm_wrx_redraw_all();
+            lm_wrx_restore_main();
             lm_wrx_tick();
         }
         return;
@@ -11433,8 +11538,10 @@ static void lm_wrx_touch(int px, int py, bool long_press)
                     const uint32_t f = lm_wspr_dial_freq();
                     if (f != 0) df.tune_new = f;
                     lm_ft8_force_usb_12k();
-                    wrxu.hdr_sig[0] = 0; wrxu.f_sig[0] = 0; wrxu.mode_sig[0] = 0; wrxu.info_sig[0] = 0;
-                    lm_wrx_redraw_all();
+                    /* incremental redraw only (header sub line, big frequency, mode badge, info
+                       line): no full-screen refresh/flicker when TUNE is pressed */
+                    wrxu.sub_sig[0] = 0; wrxu.f_sig[0] = 0; wrxu.mode_sig[0] = 0; wrxu.info_sig[0] = 0;
+                    wrxu.last_tick = ts.sysclock - 10u;
                     lm_wrx_tick();
                     lm_tap_flash((uint16_t)x, LM_WRX_BTN_Y, lm_wrx_btn_w[i], LM_WRX_BTN_H, "TUNE", HH_F_TINY);
                     return;
@@ -14451,6 +14558,19 @@ bool UiModern_FselEncoderStep(int8_t dir)
     return true;
 }
 
+/* frequency (VFO) encoder rotation while the manual entry keypad is open: move the amber
+   cursor across the digit keys instead of tuning the radio underneath (same deferred pattern
+   as the chooser list: collected in the audio ISR, applied by lm_freq_tick) */
+bool UiModern_FreqEncoderStep(int8_t dir)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_FREQ) return false;
+    if (dir != 0) {
+        lmfq.pend_steps += dir;
+        lmfq.dirty = 1;
+    }
+    return true;
+}
+
 /* encoder rotation while a tile menu detail card is open adjusts the value (like the classic
    menu: UI encoders change the selected item); in the bare tile grid the encoder moves the
    amber cursor across the tiles (FT-710 style), and the tile selected for value editing
@@ -14461,6 +14581,13 @@ bool UiModern_EncoderStep(int8_t pot_diff)
     if (!lm.active) return false;
     if (fsel.active) {
         if (pot_diff != 0) lm_fsel_cursor_move(pot_diff > 0 ? 1 : -1);
+        return true;
+    }
+    if (lm.screen == LM_SCREEN_FREQ) {
+        if (pot_diff != 0) {
+            lmfq.pend_steps += (int16_t)((pot_diff > 0) ? 1 : -1);
+            lmfq.dirty = 1;
+        }
         return true;
     }
     if (lm.screen == LM_SCREEN_BCAST) {
@@ -14519,6 +14646,7 @@ bool UiModern_EncoderPress(bool long_press)
 {
     if (!lm.active) return false;
     if (fsel.active) return lm_fsel_encoder_press(long_press);
+    if (lm.screen == LM_SCREEN_FREQ) return lm_freq_encoder_press(long_press);
     if (lm.screen == LM_SCREEN_BCAST) {
         if (long_press) {                       /* long press = BACK to the main screen */
             lm_bc_close();
@@ -14690,6 +14818,10 @@ void UiModern_Tick(void)
     }
     if (lm.screen == LM_SCREEN_HFDL) {
         lm_hfdl_tick();
+        return;
+    }
+    if (lm.screen == LM_SCREEN_FREQ) {
+        lm_freq_tick();
         return;
     }
     if (lm.screen == LM_SCREEN_MENU) {
