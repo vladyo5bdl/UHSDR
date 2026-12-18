@@ -7303,6 +7303,8 @@ static struct {
     uint8_t  cursor_on;         /* encoder cursor visible on a row */
     uint8_t  need_clear;        /* overlay just opened: clear the content area once */
     uint8_t  btn_valid;         /* bottom buttons already drawn for this overlay */
+    uint8_t  dirty;             /* encoder moved cursor in ISR: redraw in main loop */
+    int16_t  pend_steps;        /* accumulated encoder detents from the audio ISR */
     uint16_t cursor;            /* row index under the encoder cursor */
     char     title[24];
     lm_fsel_get_t get;
@@ -7326,6 +7328,8 @@ static void lm_fsel_open(uint8_t screen, const char* title, int count, lm_fsel_g
     fsel.cursor_on = 0;
     fsel.need_clear = 1;
     fsel.btn_valid = 0;
+    fsel.dirty = 0;
+    fsel.pend_steps = 0;
     fsel.cursor = 0;
     fsel.count = (uint16_t)((count < 0) ? 0 : count);
     fsel.screen = screen;
@@ -7494,6 +7498,28 @@ static void lm_fsel_cursor_move(int dir)
         if (old_idx != ni) lm_fsel_draw_row(old_idx, old_idx - (int)old_page * LM_FSEL_ROWS, false);
         lm_fsel_draw_row(ni, ni - (int)fsel.page * LM_FSEL_ROWS, true);
     }
+}
+
+/* main-loop service for encoder detents collected in the audio ISR (UiModern_FselEncoderStep):
+   the first detent only places the cursor (like lm_fsel_cursor_move), the rest move it; the
+   list is redrawn ONCE here in main-loop context (never from the ISR) */
+static void lm_fsel_cursor_advance(int steps)
+{
+    if (!fsel.active) return;
+    if (!fsel.cursor_on) {
+        lm_fsel_cursor_init();
+        if (steps > 0) steps--;
+        else if (steps < 0) steps++;
+    }
+    if (steps != 0 && fsel.count != 0) {
+        int n = (int)fsel.cursor + steps;
+        const int c = (int)fsel.count;
+        n %= c;
+        if (n < 0) n += c;
+        fsel.cursor = (uint16_t)n;
+        fsel.page = (uint8_t)(fsel.cursor / LM_FSEL_ROWS);
+    }
+    lm_fsel_draw();
 }
 
 static void lm_fsel_draw(void)
@@ -10475,9 +10501,10 @@ static void lm_wspr_draw_button(int i, bool force)
     lm_wspr_btn_label(i, lab, sizeof(lab));
     wspr_tx_status_t st;
     WsprTx_Status(&st);
-    uint8_t style = 0;                      /* 0 normal, 1 green, 2 amber, 3 red outline */
-    if (i == 4) style = st.armed ? 3u : 1u;
-    else if (i == 5) style = 2u;
+    /* all WSPR TX buttons stay in the normal style (TUNE keeps its cyan accent); TX ON and
+       TX NOW are coloured amber only while pressed (lm_tap_flash), not permanently */
+    const uint8_t style = 0;
+    (void)st;
     char sig[24];
     snprintf(sig, sizeof(sig), "%s|%u", lab, (unsigned)style);
     if (!force && strcmp(sig, lmw.btn_sig[i]) == 0) return;
@@ -12478,6 +12505,8 @@ static struct {
     char     freq_sig[28];
     char     foot_sig[64];
     uint8_t  txt_valid;
+    uint8_t  pend;
+    int16_t  pend_steps;
 } lmr;
 
 static uint16_t lm_rtty_btn_x(int i)
@@ -12722,6 +12751,7 @@ static void lm_rtty_dwd_apply(uint32_t pick)
     lm_ft8_force_usb_12k();
     RttyDwd_Clear();
     lmr.txt_valid = 0;
+    lmr.last_tick = ts.sysclock - 10u;      /* redraw on the next main-loop tick */
 }
 
 /* frequency chooser: DWD weather broadcasts + amateur RTTY band frequencies */
@@ -12800,8 +12830,11 @@ bool UiModern_RttyDwdEncoderStep(int8_t dir)
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_RTTY || dir == 0) return false;
     if (lmr.mode != RTTY_DWD_MODE_DWD) return false;
     if (fsel.active) return false;
-    lm_rtty_dwd_step(dir > 0 ? +1 : -1);
-    lm_rtty_draw_freq(true);
+    /* audio ISR context: only collect the steps, lm_rtty_tick applies them and redraws the
+       frequency in main-loop context (drawing from the audio ISR corrupted LCD windows and
+       made the frequency digits trail/overlap) */
+    lmr.pend_steps += dir;
+    lmr.pend = 1;
     return true;
 }
 
@@ -12834,6 +12867,17 @@ static void lm_rtty_tune_next(void)
 
 static void lm_rtty_tick(void)
 {
+    if (lmr.pend) {
+        lmr.pend = 0;
+        int s = lmr.pend_steps;
+        lmr.pend_steps = 0;
+        if (s > 30) s = 30;
+        if (s < -30) s = -30;
+        const int dir = (s >= 0) ? 1 : -1;
+        const int n = (s >= 0) ? s : -s;
+        for (int k = 0; k < n; k++) lm_rtty_dwd_step(dir);
+        lmr.last_tick = ts.sysclock - 10u;
+    }
     RttyDwd_Task();
     const uint32_t now = ts.sysclock;
     if ((uint32_t)(now - lmr.last_tick) < 10U) return;      /* 100 ms refresh */
@@ -12947,6 +12991,8 @@ static struct {
     char     freq_sig[28];
     uint32_t txt_hash;
     uint8_t  txt_valid;
+    uint8_t  pend;
+    int16_t  pend_steps;
 } lmn;
 
 static uint16_t lm_nav_btn_x(int i)
@@ -13043,6 +13089,7 @@ static void lm_nav_apply(uint32_t pick)
     lm_ft8_force_usb_12k();
     Navtex_Clear();
     lmn.txt_valid = 0;
+    lmn.last_tick = ts.sysclock - 10u;      /* redraw on the next main-loop tick */
 }
 
 /* move to the next (dir > 0) or previous (dir < 0) NAVTEX frequency (ascending list, wrap) */
@@ -13074,8 +13121,9 @@ static void lm_nav_step(int dir)
 bool UiModern_NavtexEncoderStep(int8_t dir)
 {
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_NAVTEX || dir == 0) return false;
-    lm_nav_step(dir > 0 ? +1 : -1);
-    lm_nav_draw_freq(true);
+    /* audio ISR context: defer the step + redraw to lm_navtex_tick (main loop) */
+    lmn.pend_steps += dir;
+    lmn.pend = 1;
     return true;
 }
 
@@ -13130,6 +13178,17 @@ static void lm_nav_open_fsel(void)
 
 static void lm_navtex_tick(void)
 {
+    if (lmn.pend) {
+        lmn.pend = 0;
+        int s = lmn.pend_steps;
+        lmn.pend_steps = 0;
+        if (s > 15) s = 15;
+        if (s < -15) s = -15;
+        const int dir = (s >= 0) ? 1 : -1;
+        const int n = (s >= 0) ? s : -s;
+        for (int k = 0; k < n; k++) lm_nav_step(dir);
+        lmn.last_tick = ts.sysclock - 10u;
+    }
     Navtex_Task();
     const uint32_t now = ts.sysclock;
     if ((uint32_t)(now - lmn.last_tick) < 10U) return;      /* 100 ms refresh */
@@ -13885,6 +13944,8 @@ static struct {
     char     ac_sig[320];
     char     bar_sig[24];
     char     cyc_sig[24];
+    uint8_t  pend;
+    int16_t  pend_steps;
 } lmh;
 
 static uint16_t lm_hfdl_btn_x(int i)
@@ -14134,17 +14195,16 @@ static void lm_hfdl_tune_step(int dir)
     lm_ft8_force_usb_12k();
     Hfdl_Clear();
     lm_hfdl_reset_sigs();
-    lm_hfdl_draw_freq(true);
-    lm_hfdl_draw_status(true);
-    lm_hfdl_draw_sq(true);
-    lm_hfdl_draw_ac(true);
+    lmh.last_tick = ts.sysclock - 10u;      /* UI redraw happens in lm_hfdl_tick (main loop) */
 }
 
 bool UiModern_HfdlEncoderStep(int8_t dir)
 {
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_HFDL || dir == 0) return false;
     if (fsel.active) return false;
-    lm_hfdl_tune_step(dir > 0 ? +1 : -1);
+    /* audio ISR context: defer the channel step + redraw to lm_hfdl_tick */
+    lmh.pend_steps += dir;
+    lmh.pend = 1;
     return true;
 }
 
@@ -14187,6 +14247,17 @@ static void lm_hfdl_open_fsel(void)
 
 static void lm_hfdl_tick(void)
 {
+    if (lmh.pend) {
+        lmh.pend = 0;
+        int s = lmh.pend_steps;
+        lmh.pend_steps = 0;
+        if (s > 15) s = 15;
+        if (s < -15) s = -15;
+        const int dir = (s >= 0) ? 1 : -1;
+        const int n = (s >= 0) ? s : -s;
+        for (int k = 0; k < n; k++) lm_hfdl_tune_step(dir);
+        lmh.last_tick = ts.sysclock - 10u;
+    }
     Hfdl_Task();
     const uint32_t now = ts.sysclock;
     if ((uint32_t)(now - lmh.last_tick) < 10u) return;      /* 100 ms UI refresh */
@@ -14371,7 +14442,12 @@ static bool lm_fsel_encoder_press(bool long_press)
 bool UiModern_FselEncoderStep(int8_t dir)
 {
     if (!lm.active || !fsel.active) return false;
-    if (dir != 0) lm_fsel_cursor_move(dir > 0 ? 1 : -1);
+    /* called from the audio ISR context (UiDriver_CheckFrequencyEncoder): only collect the
+       detents, the main loop service (UiModern_Tick) moves the cursor and redraws the list */
+    if (dir != 0) {
+        fsel.pend_steps += dir;
+        fsel.dirty = 1;
+    }
     return true;
 }
 
@@ -14561,6 +14637,12 @@ void UiModern_Tick(void)
     /* CW beacon scheduler: runs on every active pass, whatever page is shown (the beacon keeps
        running in the background after its page is closed; BCN indicator in the status bar) */
     lm_cwb_service();
+    if (fsel.active && fsel.dirty) {
+        fsel.dirty = 0;
+        const int steps = fsel.pend_steps;
+        fsel.pend_steps = 0;
+        if (steps != 0) lm_fsel_cursor_advance(steps);
+    }
     if (lm.screen == LM_SCREEN_FT8) {
         lm_ft8_tick();
         return;
