@@ -11208,6 +11208,35 @@ static void lm_wrx_center(char* dst, size_t nd, int width, const char* src)
     dst[end] = 0;
 }
 
+/* frequency chooser: WSPR dial frequencies of every band (same overlay + same entries as the
+   WSPR TX page: lm_wspr_tab[]). Picking a row does exactly what the TUNE button does here
+   (switch band, tune to its WSPR dial frequency, USB + 12 kHz filter for the decoder tap);
+   the WSPR RX decoder / log is left untouched and keeps running while the list is open. */
+static void lm_wrx_fs_apply(uint8_t arg, uint8_t arg2)
+{
+    (void)arg2;
+    if (arg >= (uint8_t)LM_WSPR_TAB_N) return;
+    const char* bn = lm_wspr_tab[arg].name;
+    for (int i = 0; i < MAX_BANDS; i++) {
+        if (bandInfo[i] != NULL && bandInfo[i]->name != NULL && strcmp(bandInfo[i]->name, bn) == 0) {
+            if (ts.band != NULL && bandInfo[i]->band_mode != ts.band->band_mode) {
+                UiDriver_SelectBand((uint8_t)bandInfo[i]->band_mode);
+            }
+            break;
+        }
+    }
+    df.tune_new = lm_wspr_tab[arg].freq;
+    lm_ft8_force_usb_12k();
+    wrxu.hdr_sig[0] = 0; wrxu.sub_sig[0] = 0; wrxu.f_sig[0] = 0; wrxu.mode_sig[0] = 0; wrxu.info_sig[0] = 0;
+    wrxu.last_tick = ts.sysclock - 10u;
+}
+
+static void lm_wrx_open_fsel(void)
+{
+    lm_fsel_open(LM_SCREEN_WSPRRX, "WSPR FREQUENCIES", LM_WSPR_TAB_N, lm_wspr_fs_get, lm_wrx_fs_apply);
+    lm_fsel_draw();
+}
+
 static void lm_wrx_buttons_draw(void)
 {
     static const char* const lab[LM_WRX_BTN_NUM] = { "BACK", "TUNE", "CLEAR", "LOG", "SETTINGS" };
@@ -11586,6 +11615,7 @@ static void lm_wrx_tick(void)
     if ((uint32_t)(now - wrxu.last_tick) < 10U) return;      /* 100 ms refresh */
     wrxu.last_tick = now;
     lm_draw_top(false);
+    if (fsel.active) return;                /* frequency list overlay on top: keep the page frozen */
     if (wrxu.logview) { lm_wrx_draw_log(); return; }
     if (wrxu.settings) return;
     lm_wrx_draw_hdr(false);
@@ -11628,6 +11658,13 @@ static void lm_wrx_open(void)
 
 static void lm_wrx_touch(int px, int py, bool long_press)
 {
+    if (fsel.active) {
+        if (lm_fsel_touch(px, py)) {
+            wrxu.last_tick = ts.sysclock - 10u;
+            lm_wrx_redraw_all();
+        }
+        return;
+    }
     if (wrxu.logview) {
         if (py >= LM_WRX_LOG_BTN_Y && py < LM_WRX_LOG_BTN_Y + LM_WRX_LOG_BTN_H) {
             for (int i = 0; i < LM_WRX_LOG_BTN_NUM; i++) {
@@ -11672,6 +11709,13 @@ static void lm_wrx_touch(int px, int py, bool long_press)
         return;
     }
     if (long_press) return;
+    /* tap on the frequency (big frequency in the card, left of the NEXT SLOT side, or the
+       band + WSPR frequency line under the title): WSPR frequency list of every band */
+    if ((py >= LM_WRX_CARD_Y && py < LM_WRX_CARD_Y + LM_WRX_CARD_H && px < 204) ||
+        (py >= 31 && py < LM_WRX_CARD_Y)) {
+        lm_wrx_open_fsel();
+        return;
+    }
     if (py >= LM_WRX_BTN_Y && py < LM_WRX_BTN_Y + LM_WRX_BTN_H) {
         for (int i = 0; i < LM_WRX_BTN_NUM; i++) {
             const int x = (int)lm_wrx_btn_x(i);
@@ -14945,6 +14989,10 @@ static void lm_fsel_redraw_owner(void)
         break;
     case LM_SCREEN_WSPR:
         lm_wspr_draw_all();
+        break;
+    case LM_SCREEN_WSPRRX:
+        wrxu.last_tick = ts.sysclock - 10u;
+        lm_wrx_redraw_all();
         break;
     default:
         break;
