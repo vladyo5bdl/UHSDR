@@ -18,8 +18,9 @@
    ids 0..525 = classic config, 526..766 = flash fallback QSO logger (ui_handheld.c),
    767..778 = old direct FT8 MY INFO flash record (fallback read only),
    779..790 = FT8 MY INFO config variables (main storage, EEPROM_MYINFO_*),
-   791..910 = CW keyer messages of the modern UI (6 slots x 40 chars = 120 words) */
-#define NB_OF_VAR               (0x391)
+   791..910 = CW keyer messages of the modern UI (6 slots x 40 chars = 120 words),
+   911..912 = CW beacon slot/interval, 913 = backlight brightness, 914 = LCD gamma/contrast preset */
+#define NB_OF_VAR               (0x393)
 
 
 void ConfigStorage_Init(void);

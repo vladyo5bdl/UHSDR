@@ -3826,7 +3826,7 @@ typedef struct {
 
 /* chips that light up as a solid amber pill when selected/tapped */
 enum { LM_CHIP_NONE = 0, LM_CHIP_BW, LM_CHIP_AGC, LM_CHIP_DSP, LM_CHIP_STEP,
-       LM_CHIP_ENC0, LM_CHIP_ENC1, LM_CHIP_ENC2 };
+       LM_CHIP_ENC0, LM_CHIP_ENC1, LM_CHIP_ENC2, LM_CHIP_BRT, LM_CHIP_CON };
 
 static lm_state_t lm;
 
@@ -6244,6 +6244,75 @@ static void lm_draw_scope_dbm(bool force)
     lm_text((uint16_t)(LM_W - 3 - 10 * 7), (uint16_t)(LM_TITLE_Y + 2), field, C->label, C->title, HH_F_TINY);
 }
 
+/* ---- BRT / CON pills: left side of the "SPECTRUM SCOPE" title band (the 104 px that were
+   free left of the centred title). Same look as the chips: rounded framed pill, condensed
+   4x7 font, label cyan + value white; lit amber while just tapped (lm.chip_lit = LM_CHIP_BRT /
+   LM_CHIP_CON, auto-off after 2.5 s like BW/AGC/DSP). BRT = next backlight level of the
+   12-step ladder, CON = next LCD gamma/contrast preset. Both labels are 4 chars so the two
+   pills have a fixed width (43 px, x 4..46 and 49..91) and never touch the title text (x 104+). */
+#define LM_TP_Y      89
+#define LM_TP_H      10
+#define LM_TP_X0     4
+#define LM_TP_GAP    2
+#define LM_TP_CHARS  8               /* 4 label + 4 value */
+#define LM_TP_W      (LM_TP_CHARS * 5 + 3)
+
+static char lm_tp_sig[2][24];
+
+static void lm_title_pills_geom(uint16_t* bx, uint16_t* cx)
+{
+    *bx = LM_TP_X0;
+    *cx = (uint16_t)(LM_TP_X0 + LM_TP_W + LM_TP_GAP);
+}
+
+/* one pill composed row by row and written in ONE bulk window (like lm_bchip_draw) */
+static void lm_title_pill_draw(int which, const char* lab, const char* val, bool lit)
+{
+    const lm_cols_t* C = lm_cols_main();
+    uint16_t bx, cx;
+    lm_title_pills_geom(&bx, &cx);
+    const uint16_t x = (which == 0) ? bx : cx;
+    const uint16_t brd = lit ? C->value : C->cardbrd;
+    const uint16_t fil = lit ? C->value : C->card;
+    const uint16_t lfg = lit ? C->bg : C->label;
+    const uint16_t vfg = lit ? C->bg : C->text;
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite(x, LM_TP_W, LM_TP_Y, LM_TP_H);
+    for (int j = 0; j < LM_TP_H; j++) {
+        uint16_t* row = lm_rowbuf;
+        for (int k = 0; k < LM_TP_W; k++) row[k] = fil;
+        lm_row_pill(row, LM_TP_W, 0, 0, LM_TP_W, LM_TP_H, 3, j, brd, fil, C->title);
+        const int jr = j - 2;
+        if (jr >= 0 && jr < 7) {
+            lm_row_text_cf(row, LM_TP_W, 2, jr, lab, lfg, fil);
+            lm_row_text_cf(row, LM_TP_W, 2 + 4 * 5, jr, val, vfg, fil);
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(row, LM_TP_W);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+/* redraw only the pill(s) whose label/lit state changed (signature cached) */
+static void lm_title_pills(bool force)
+{
+    const char* bval = UiDriver_BacklightBrightnessLabel();
+    const char* cval = UiDriver_ContrastLabel();
+    const bool blit = (lm.chip_lit == LM_CHIP_BRT);
+    const bool clit = (lm.chip_lit == LM_CHIP_CON);
+    char s0[24], s1[24];
+    snprintf(s0, sizeof(s0), "%s|%d", bval, blit ? 1 : 0);
+    snprintf(s1, sizeof(s1), "%s|%d", cval, clit ? 1 : 0);
+    if (force || strcmp(s0, lm_tp_sig[0]) != 0) {
+        snprintf(lm_tp_sig[0], sizeof(lm_tp_sig[0]), "%s", s0);
+        lm_title_pill_draw(0, "BRT:", bval, blit);
+    }
+    if (force || strcmp(s1, lm_tp_sig[1]) != 0) {
+        snprintf(lm_tp_sig[1], sizeof(lm_tp_sig[1]), "%s", s1);
+        lm_title_pill_draw(1, "CON:", cval, clit);
+    }
+}
+
 /* delimiter band between the chips and the spectrum ("SPECTRUM SCOPE") */
 static void lm_draw_title(void)
 {
@@ -6255,6 +6324,10 @@ static void lm_draw_title(void)
     lm_text_c(0, LM_TITLE_Y, LM_W, "SPECTRUM SCOPE", C->btntxt, C->title, HH_F_SMALL);
     hh_end();
     lm_draw_scope_dbm(true);
+    /* the band was just cleared: repaint both pills */
+    lm_tp_sig[0][0] = 0;
+    lm_tp_sig[1][0] = 0;
+    lm_title_pills(true);
 }
 
 static void lm_draw_middle_force(void)
@@ -7074,6 +7147,8 @@ static void lm_draw_all(void)
     lm.pill_w_seen = 0xFFFF;
     lm.chip_lit = LM_CHIP_NONE;
     lm.chip_lit_tick = 0;
+    lm_tp_sig[0][0] = 0;
+    lm_tp_sig[1][0] = 0;
     lm.meter_tx_seen = 0xFF;
     lm.underline_x = 0xFFFF;
     lm.freq_chars[0] = 0;
@@ -7091,8 +7166,10 @@ static void lm_draw_all(void)
 static void lm_refresh_periodic(void)
 {
     if (lm.chip_lit != LM_CHIP_NONE && (uint32_t)(ts.sysclock - lm.chip_lit_tick) >= 250U) {
+        const uint8_t was = lm.chip_lit;
         lm.chip_lit = LM_CHIP_NONE;
         lm_draw_chips();
+        if (was == LM_CHIP_BRT || was == LM_CHIP_CON) lm_title_pills(false);
     }
     {
         if (filter_path_change && !hh.cflt) {
@@ -7116,6 +7193,7 @@ static void lm_refresh_periodic(void)
     }
     if (hh_touch_calibrated()) lm_draw_ruler(false);
     lm_draw_scope_dbm(false);
+    lm_title_pills(false);
 
     {
         bool dec_on = lm_decoder_active();
@@ -7267,6 +7345,28 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
     }
     /* S/Po panel: display only */
     if (py < LM_FREQ_Y) return;
+
+    /* title band: BRT / CON pills at the left - BRT = next backlight level, CON = next LCD
+       gamma/contrast preset; lit amber like a tapped chip for 2.5 s (lm.chip_lit). Checked
+       before the chip band below, which in the blue style also covers the title band rows. */
+    if (py >= LM_TP_Y && py < LM_TP_Y + LM_TP_H) {
+        if (!long_press) {
+            uint16_t bx, cx;
+            lm_title_pills_geom(&bx, &cx);
+            if (px >= (int)bx && px < (int)(bx + LM_TP_W)) {
+                UiDriver_BacklightBrightnessStep(+1);
+                lm_chip_flash(LM_CHIP_BRT);
+                lm_title_pills(false);
+                return;
+            }
+            if (px >= (int)cx && px < (int)(cx + LM_TP_W)) {
+                UiDriver_ContrastStep(+1);
+                lm_chip_flash(LM_CHIP_CON);
+                lm_title_pills(false);
+                return;
+            }
+        }
+    }
 
     /* frequency block: chips rows or frequency area (classic: the tap band of the 12 px chip
        row extends over the title band below it, so slightly offset fingers still hit the chip) */

@@ -760,7 +760,12 @@ void		UiConfiguration_UpdateMacroCap(void);
 #define EEPROM_CW_BEACON_SLOT                        911
 #define EEPROM_CW_BEACON_INT                         912
 
-#define EEPROM_FIRST_UNUSED                          913  // change this if new value ids are introduced, must be correct at any time
+/* modern main screen BRT / CON pills: normal backlight level (0..LCD_BRIGHTNESS_LEVEL_MAX) and
+   LCD gamma/contrast preset (0 = STD, 1 = HIGH, 2 = LOW) */
+#define EEPROM_MODERN_BRIGHT                         913
+#define EEPROM_MODERN_GAMMA                          914
+
+#define EEPROM_FIRST_UNUSED                          915  // change this if new value ids are introduced, must be correct at any time
 
 #define MAX_VAR_ADDR (EEPROM_FIRST_UNUSED - 1)
 

@@ -520,6 +520,9 @@ typedef struct TransceiverState
     uint8_t	lcd_backlight_brightness;	// LCD backlight dimming, 0-LCD_DIMMING_LEVEL_MAX:  0 = full, LCD_DIMMING_LEVEL_MAX = dimmest
 #define LCD_DIMMING_LEVEL_MAX 6
 #define LCD_DIMMING_LEVEL_MIN 0
+/* normal backlight ladder (modern BRT pill / PWR hold): 12 levels - 100 88 81 75 69 63 50 38 25 13 6 OFF,
+   duty 16..0 ON-slots of the 16-slot software PWM (UiDriver_BacklightDimHandler) */
+#define LCD_BRIGHTNESS_LEVEL_MAX 11
 
 #define LCD_BLANKING_ENABLE 0x80
 #define LCD_BLANKING_TIMEMASK 0x0f
@@ -782,6 +785,7 @@ typedef struct TransceiverState
     uint16_t cw_msg_w[CW_MSG_COUNT * CW_MSG_LEN / 2]; // CW keyer messages of the modern UI (CW_MSG_COUNT x CW_MSG_LEN chars, 2 chars per word), EEPROM ids 791..910
     uint8_t cw_beacon_slot; // CW beacon (modern UI CW BEACON page): CW MESSAGES slot 0..5 (EEPROM id 911)
     uint8_t cw_beacon_int_idx; // CW beacon interval index 0..4 = 1/3/5/10/15 minutes (EEPROM id 912)
+    uint8_t lcd_gamma_preset; // modern UI CON pill: LCD gamma/contrast preset 0 = STD, 1 = HIGH, 2 = LOW (EEPROM id 914)
     bool codec_present; // we detected a working codec
     bool codecWM8731_Audio_present; // we detected a working codec
     bool codecCS4270_present; // we detected a working codec

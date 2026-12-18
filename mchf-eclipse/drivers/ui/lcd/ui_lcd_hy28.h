@@ -241,6 +241,10 @@ uint8_t 	UiLcdHy28_Init(void);
 
 void    UiLcdHy28_BacklightEnable(bool on);
 
+/* CON pill: LCD gamma/contrast preset (0 = STD factory table, 1 = HIGH, 2 = LOW); ILI9325/9328 only,
+   no-op on the other controllers */
+void    UiLcdHy28_SetGammaPreset(uint8_t preset);
+
 typedef struct
 {
     uint8_t state;

@@ -1127,6 +1127,32 @@ void UiLcdHy28_WriteReg_ILI(unsigned short LCD_Reg, unsigned short LCD_RegValue)
     }
 }
 
+/* CON pill: LCD gamma/contrast presets of the ILI9325/9328 panel (HY28B). The gamma AMPLITUDE
+   fields VRP0 (0x36 bits 3:0) and VRN1/VRN0 (0x3D bits 12:8 / 3:0) set the grayscale voltage
+   swing (i.e. contrast); the gradient/fine gamma registers keep the factory ili932x[] values:
+     0 STD : factory init table                     (VRP0 = 8, VRN1 = 29, VRN0 = 4)
+     1 HIGH: amplitude raised                       (VRP0 = 11, VRN1 = 31, VRN0 = 6)
+     2 LOW : amplitude lowered                      (VRP0 = 5, VRN1 = 22, VRN0 = 2)
+   Written only on ILI9325/9328 (DeviceCode 0x9325/0x9328); other controllers are left alone.
+   Runtime registers only - a power cycle returns to the init table and the stored preset is
+   re-applied by UiDriver_Init() after the config load. */
+void UiLcdHy28_SetGammaPreset(uint8_t preset)
+{
+#ifdef USE_GFX_ILI932x
+    static const uint16_t gamma_lvl[3][2] = {
+        { 0x0008, 0x1D04 },     /* STD */
+        { 0x000B, 0x1F06 },     /* HIGH */
+        { 0x0005, 0x1602 },     /* LOW */
+    };
+    if (preset > 2u) preset = 0;
+    if (mchf_display.DeviceCode != 0x9325 && mchf_display.DeviceCode != 0x9328) return;
+    UiLcdHy28_WriteReg(0x36, gamma_lvl[preset][0]);     /* VRP1/VRP0: positive gamma amplitude */
+    UiLcdHy28_WriteReg(0x3D, gamma_lvl[preset][1]);     /* VRN1/VRN0: negative gamma amplitude */
+#else
+    (void)preset;
+#endif
+}
+
 uint16_t UiLcdHy28_ReadReg(uint16_t LCD_Reg)
 {
 	return mchf_display.ReadReg(LCD_Reg);

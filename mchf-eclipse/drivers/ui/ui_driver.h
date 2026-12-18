@@ -231,6 +231,10 @@ void UiDriver_ModernEncoderDefaults(void);       /* modern screen: third encoder
 void UiDriver_StartupScreen_LogIfProblem(bool isError, const char* txt);
 
 void UiDriver_BacklightDimHandler(void);
+void UiDriver_BacklightBrightnessStep(int8_t dir);   /* BRT pill: next/previous normal backlight level */
+const char* UiDriver_BacklightBrightnessLabel(void); /* "100%", " 88%", ..., " OFF" */
+void UiDriver_ContrastStep(int8_t dir);              /* CON pill: next/previous LCD gamma preset */
+const char* UiDriver_ContrastLabel(void);            /* "STD ", "HIGH", "LOW " */
 
 void UiDriver_TextMsgPutChar(char ch);
 void UiDriver_TextMsgPutSign(const char *s);

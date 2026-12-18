@@ -407,6 +407,9 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     /* CW beacon page: selected CW MESSAGES slot + interval (ids 911, 912) */
     { ConfigEntry_UInt8, EEPROM_CW_BEACON_SLOT, &ts.cw_beacon_slot, 0, 0, CW_MSG_COUNT - 1 },
     { ConfigEntry_UInt8, EEPROM_CW_BEACON_INT, &ts.cw_beacon_int_idx, 1, 0, 4 },
+    /* modern main screen BRT / CON pills: backlight level (12-step ladder) + gamma/contrast preset */
+    { ConfigEntry_UInt8, EEPROM_MODERN_BRIGHT, &ts.lcd_backlight_brightness, 0, 0, LCD_BRIGHTNESS_LEVEL_MAX },
+    { ConfigEntry_UInt8, EEPROM_MODERN_GAMMA, &ts.lcd_gamma_preset, 0, 0, 2 },
     // the entry below MUST be the last entry, and only at the last position Stop is allowed
     {
         ConfigEntry_Stop

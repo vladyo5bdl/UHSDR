@@ -961,6 +961,9 @@ void UiDriver_Init()
 	// Load stored data from eeprom or calibrate touchscreen
 	bool run_keytest = (UiDriver_LoadSavedConfigurationAtStartup() == false && UiDriver_TouchscreenCalibration() == false);
 
+	// CON pill: apply the stored LCD gamma/contrast preset (display init ran before the config load)
+	UiLcdHy28_SetGammaPreset(ts.lcd_gamma_preset);
+
 	// set the encoders to their default values
 
 	memset((void *) &ts.enc_state, 0, sizeof(ts.enc_state));
@@ -7492,7 +7495,7 @@ static void UiAction_ChangeTuningStepUpOrDown(void)
 
 static void UiAction_ChangeBacklightBrightness(void)
 {
-	incr_wrap_uint8(&ts.lcd_backlight_brightness,LCD_DIMMING_LEVEL_MIN,LCD_DIMMING_LEVEL_MAX);
+	incr_wrap_uint8(&ts.lcd_backlight_brightness,LCD_DIMMING_LEVEL_MIN,LCD_BRIGHTNESS_LEVEL_MAX);
 }
 
 static void UiAction_ToggleTxDisable(void)
@@ -9202,6 +9205,69 @@ void UiDriver_TaskHandler_MainTasks()
 
 #define LCD_DIMMING_PWM_COUNTS 16
 
+/* normal backlight ladder of the modern BRT pill (and of the classic hold-PWR cycle):
+   level index -> ON slots out of the 16-slot software PWM */
+static const uint8_t lcd_bright_duty[1 + LCD_BRIGHTNESS_LEVEL_MAX - LCD_DIMMING_LEVEL_MIN] = {
+        16, 14, 13, 12, 11, 10, 8, 6, 4, 2, 1, 0
+};
+/* shown label of each level: real duty rounded to whole percent (" OFF" at the end) */
+static const char* const lcd_bright_label[1 + LCD_BRIGHTNESS_LEVEL_MAX - LCD_DIMMING_LEVEL_MIN] = {
+        "100%", " 88%", " 81%", " 75%", " 69%", " 63%", " 50%", " 38%", " 25%", " 13%", "  6%", " OFF"
+};
+
+/* 16-slot PWM pattern for a given duty (ON slots out of LCD_DIMMING_PWM_COUNTS), ON slots spread
+   evenly over the period (same idea as the old fixed 100/75/50/25/12/6% patterns) */
+static uint16_t UiDriver_BacklightPattern(uint8_t duty)
+{
+    uint16_t pat = 0;
+    uint16_t acc = 0;
+    for (uint8_t i = 0; i < LCD_DIMMING_PWM_COUNTS; i++) {
+        acc = (uint16_t)(acc + duty);
+        if (acc >= LCD_DIMMING_PWM_COUNTS) {
+            acc = (uint16_t)(acc - LCD_DIMMING_PWM_COUNTS);
+            pat |= (uint16_t)(1u << i);
+        }
+    }
+    return pat;
+}
+
+/* BRT pill: next (dir > 0) / previous (dir < 0) brightness level, wraps around; the software PWM
+   picks the new level up at its next period start (~10 ms) - same variable the classic PWR hold cycles */
+void UiDriver_BacklightBrightnessStep(int8_t dir)
+{
+    uint8_t v = ts.lcd_backlight_brightness;
+    if (v > LCD_BRIGHTNESS_LEVEL_MAX) v = 0;
+    if (dir < 0) v = (v == 0) ? (uint8_t)LCD_BRIGHTNESS_LEVEL_MAX : (uint8_t)(v - 1);
+    else v = (v >= LCD_BRIGHTNESS_LEVEL_MAX) ? 0 : (uint8_t)(v + 1);
+    ts.lcd_backlight_brightness = v;
+}
+
+const char* UiDriver_BacklightBrightnessLabel(void)
+{
+    uint8_t v = ts.lcd_backlight_brightness;
+    if (v > LCD_BRIGHTNESS_LEVEL_MAX) v = 0;
+    return lcd_bright_label[v - LCD_DIMMING_LEVEL_MIN];
+}
+
+/* CON pill: next (dir > 0) / previous (dir < 0) LCD gamma/contrast preset, wraps around */
+void UiDriver_ContrastStep(int8_t dir)
+{
+    uint8_t v = ts.lcd_gamma_preset;
+    if (v > 2u) v = 0;
+    if (dir < 0) v = (v == 0) ? 2u : (uint8_t)(v - 1);
+    else v = (v >= 2u) ? 0 : (uint8_t)(v + 1);
+    ts.lcd_gamma_preset = v;
+    UiLcdHy28_SetGammaPreset(v);
+}
+
+const char* UiDriver_ContrastLabel(void)
+{
+    static const char* const lab[3] = { "STD ", "HIGH", "LOW " };
+    uint8_t v = ts.lcd_gamma_preset;
+    if (v > 2u) v = 0;
+    return lab[v];
+}
+
 void UiDriver_BacklightDimHandler() {
 	static uchar lcd_dim = 0;
 	static const uint16_t dimming_pattern_map[1 + LCD_DIMMING_LEVEL_MAX - LCD_DIMMING_LEVEL_MIN] = {
@@ -9217,15 +9283,17 @@ void UiDriver_BacklightDimHandler() {
 	static uint16_t dim_pattern = 0xffff; // gives us the maximum brightness
 
     if (lcd_dim == 0) {
-        uint8_t index;
-
         if (!ts.menu_mode && ts.lcd_dimming_flag) {
-            index = ts.lcd_backlight_dimm_brightness;
+            /* auto-dim: the 7-level "Dimming level" setting keeps its old meaning (75..6% / OFF) */
+            uint8_t index = ts.lcd_backlight_dimm_brightness;
+            if (index > LCD_DIMMING_LEVEL_MAX) index = LCD_DIMMING_LEVEL_MAX;
+            dim_pattern = dimming_pattern_map[index - LCD_DIMMING_LEVEL_MIN];
         } else {
-            index = ts.lcd_backlight_brightness;
+            /* normal brightness: the 12-level BRT ladder */
+            uint8_t index = ts.lcd_backlight_brightness;
+            if (index > LCD_BRIGHTNESS_LEVEL_MAX) index = 0;
+            dim_pattern = UiDriver_BacklightPattern(lcd_bright_duty[index - LCD_DIMMING_LEVEL_MIN]);
         }
-
-        dim_pattern = dimming_pattern_map[index - LCD_DIMMING_LEVEL_MIN];
     }
 
     UiLcdHy28_BacklightEnable((dim_pattern & 0x001) == 1);   // LCD backlight off or on
