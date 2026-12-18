@@ -3780,6 +3780,9 @@ typedef struct {
     uint32_t last_tick;
     uint32_t last_spec_tick;
     char     top_sig[64];
+    char     top_v5[8], top_t5[8], top_p4[8];
+    uint16_t top_vcol_seen, top_pcol_seen;
+    uint8_t  top_tx_seen, top_bcn_seen;
     char     dbm_sig[16];
     char     clock_sig[12];
     char     freq_sig[48];
@@ -3796,6 +3799,8 @@ typedef struct {
     char     meter_bar_sig[24];
     char     meter_txt_sig[48];
     uint8_t  meter_lab_seen;
+    uint8_t  meter_fill_seen;       /* number of lit S-meter/PWR segments last drawn */
+    uint8_t  meter_bar_valid;
     char     ruler_sig[80];
     uint8_t  btn_seen[LM_BTN_NUM];  /* per-button lit/label state last drawn */
     uint16_t underline_x;           /* amber dynamic-tune underline x last drawn (0xFFFF = none) */
@@ -4581,9 +4586,52 @@ static void lm_top_draw_static(const lm_cols_t* C, const char* v5, const char* t
     hh_end();
 }
 
+/* one small atomically drawn top-bar element (classic-blue layout incremental updates) */
+static void lm_top_draw_pill(const lm_cols_t* C, bool tx)
+{
+    const uint16_t bc = tx ? C->red : C->green;
+    const uint16_t bb = tx ? C->txbg : C->rxbg;
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite(3, 22, 1, 10);
+    for (int j = 0; j < 10; j++) {
+        uint16_t* row = lm_rowbuf;
+        for (int k = 0; k < 22; k++) row[k] = C->bg;
+        lm_row_pill(row, 22, 0, 0, 22, 10, 3, j, bc, bb, C->bg);
+        lm_row_text_c(row, 22, 1, 1, 20, j, tx ? "TX" : "RX", bc, bb, HH_F_TINY);
+        UiLcdHy28_BulkPixel_PutBuffer(row, 22);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+/* battery interior (between the static frame lines) + proportional fill, one small window */
+static void lm_top_draw_battery(const lm_cols_t* C, uint16_t vcol)
+{
+    uint32_t v = pwmt.voltage;
+    int frac = 0;
+    if (v > 960) frac = (int)((v - 960) * 100 / (1260 - 960));
+    if (frac < 0) frac = 0;
+    if (frac > 100) frac = 100;
+    int fw = (7 * frac) / 100;
+    if (frac > 0 && fw == 0) fw = 1;
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite(306, 9, 3, 5);
+    for (int j = 0; j < 5; j++) {
+        uint16_t* row = lm_rowbuf;
+        for (int k = 0; k < 9; k++) row[k] = C->bg;
+        if (j >= 1 && j <= 3) {
+            for (int k = 0; k < fw && k < 7; k++) row[1 + k] = vcol;
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(row, 9);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
 /* status bar: static part redrawn atomically (one bulk window) when battery/temp/badge/PWR/band
-   changes; the dBm/Hz field (dark style) and the UTC clock are drawn alone as opaque padded
-   fields over their old pixels - no background fill, so no flicker in the top bar */
+   changes; in the classic-blue layout only the field that actually changed is updated (small
+   single-window draws); the dBm/Hz field (dark style) and the UTC clock are drawn alone as
+   opaque padded fields over their old pixels - no background fill, so no flicker in the top bar */
 static void lm_draw_top(bool force)
 {
     const lm_cols_t* C = lm_cols_main();
@@ -4610,7 +4658,34 @@ static void lm_draw_top(bool force)
         lm_pad_field(v5, sizeof(v5), volt, 5);
         lm_pad_field(t5, sizeof(t5), temp, 5);
         lm_pad_field(p4, sizeof(p4), ptxt, 4);
-        lm_top_draw_static(C, v5, t5, p4, band, vcol, pcol, tx, lm_style_blue());
+        const uint8_t bcn = (uint8_t)((cwb.armed ? 1u : 0u) | (cwb.tx_active ? 2u : 0u));
+        if (force || !lm_style_blue()) {
+            lm_top_draw_static(C, v5, t5, p4, band, vcol, pcol, tx, lm_style_blue());
+        } else {
+            /* classic-blue top bar: update only the element that changed, each in one small
+               bulk window - no whole-bar rewrite when voltage/temperature/PWR/BCN changes */
+            if ((uint8_t)(tx ? 1 : 0) != lm.top_tx_seen) {
+                lm.top_tx_seen = tx ? 1 : 0;
+                lm_top_draw_pill(C, tx);
+            }
+            if (strcmp(p4, lm.top_p4) != 0 || pcol != lm.top_pcol_seen) {
+                lm_text(62, 2, p4, pcol, C->bg, HH_F_TINY);
+            }
+            if (bcn != lm.top_bcn_seen) {
+                if (cwb.armed) lm_text(96, 2, "BCN", cwb.tx_active ? C->red : C->value, C->bg, HH_F_TINY);
+                else lm_text(96, 2, "   ", C->bg, C->bg, HH_F_TINY);
+            }
+            if (strcmp(t5, lm.top_t5) != 0) lm_text(220, 2, t5, C->text, C->bg, HH_F_TINY);
+            if (strcmp(v5, lm.top_v5) != 0) lm_text(259, 2, v5, C->text, C->bg, HH_F_TINY);
+            if (strcmp(v5, lm.top_v5) != 0 || vcol != lm.top_vcol_seen) lm_top_draw_battery(C, vcol);
+        }
+        snprintf(lm.top_v5, sizeof(lm.top_v5), "%s", v5);
+        snprintf(lm.top_t5, sizeof(lm.top_t5), "%s", t5);
+        snprintf(lm.top_p4, sizeof(lm.top_p4), "%s", p4);
+        lm.top_vcol_seen = vcol;
+        lm.top_pcol_seen = pcol;
+        lm.top_tx_seen = tx ? 1 : 0;
+        lm.top_bcn_seen = bcn;
     }
     if (dbm_changed && !lm_style_blue()) {
         /* dBm/Hz text right aligned with its right edge at x=274 (the UTC clock HH:MM:SS in the
@@ -4769,13 +4844,13 @@ static void lm_draw_panel(bool force)
 
     /* main bar: 36 segments, 4 px + 1 px gap = 180 px (background of remaining column = panel);
        streamed row by row through lm_rowbuf in ONE bulk window. Redrawn only when the bar
-       position/mode changes (the S-meter moves with any received audio, so the labels and the
-       SWR/PWR numbers are NOT touched here anymore). */
-    char barsig[24];
-    snprintf(barsig, sizeof(barsig), "%d|%u", tx ? 1 : 0, (unsigned)pos);
-    if (force || strcmp(barsig, lm.meter_bar_sig) != 0) {
-        snprintf(lm.meter_bar_sig, sizeof(lm.meter_bar_sig), "%s", barsig);
-        const int fill_seg = ((int)pos * LM_SM_NSEG + 500) / 1000;
+       position/mode changes; when only a few segments change, only the changed span is
+       rewritten (S-meter moves with every received audio sample - rewriting the full bar was
+       visible flicker on the main screen). The SWR/PWR labels/numbers are not touched here. */
+    const int fill_seg = ((int)pos * LM_SM_NSEG + 500) / 1000;
+    if (force || !lm.meter_bar_valid) {
+        lm.meter_bar_valid = 1;
+        lm.meter_fill_seen = (uint8_t)fill_seg;
         hh_begin();
         UiLcdHy28_BulkPixel_OpenWrite(LM_SM_BX, LM_SM_BW, LM_SM_BY, LM_SM_BH);
         for (int j = 0; j < LM_SM_BH; j++) {
@@ -4790,6 +4865,30 @@ static void lm_draw_panel(bool force)
         }
         UiLcdHy28_BulkPixel_CloseWrite();
         hh_end();
+    } else if (fill_seg != (int)lm.meter_fill_seen) {
+        const int oldseg = (int)lm.meter_fill_seen;
+        const int s0 = (fill_seg < oldseg) ? fill_seg : oldseg;
+        const int s1 = (fill_seg > oldseg) ? fill_seg : oldseg;
+        const int x0 = s0 * 5;
+        const int dw = (s1 - s0) * 5;
+        if (dw > 0 && x0 + dw <= LM_SM_BW) {
+            hh_begin();
+            UiLcdHy28_BulkPixel_OpenWrite((uint16_t)(LM_SM_BX + x0), (uint16_t)dw, LM_SM_BY, LM_SM_BH);
+            for (int j = 0; j < LM_SM_BH; j++) {
+                uint16_t* row = lm_rowbuf;
+                for (int k = 0; k < dw; k++) {
+                    const int kk = x0 + k;
+                    const int seg = kk / 5;
+                    const int within = kk % 5;
+                    if (seg >= LM_SM_NSEG || within >= 4) row[k] = C->card;
+                    else row[k] = (seg < fill_seg) ? C->smfill : C->track;
+                }
+                UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)dw);
+            }
+            UiLcdHy28_BulkPixel_CloseWrite();
+            hh_end();
+        }
+        lm.meter_fill_seen = (uint8_t)fill_seg;
     }
 
     /* SWR / PWR on ONE line at the right of the panel: tiny grey labels + bold numbers in
@@ -4883,15 +4982,24 @@ static void lm_draw_mode_pill(void)
     if (strcmp(fsig, lm.mode_sig) == 0) return;
     snprintf(lm.mode_sig, sizeof(lm.mode_sig), "%s", fsig);
 
-    /* clear the whole right-end zone (widest pill = 4 chars + 12) in ONE bulk window */
-    hh_begin();
-    lm_fill((uint16_t)(LM_FREQ_PILL_RIGHT - 44), LM_FREQ_Y, (uint16_t)(LM_W - (LM_FREQ_PILL_RIGHT - 44)), 24, C->bg);
-    hh_end();
+    /* right-end zone (widest pill = 4 chars + 12): background clear, outlined rounded pill and
+       the mode text are composed row by row and written in ONE bulk window (the old clear +
+       panel + text sequence flashed the mode pill on every mode change) */
     {
-        const uint16_t py = 46, ph = 16;
-        /* outlined rounded pill in ONE bulk window (border-only via fill=BG, bg=BG) */
-        lm_round_panel(lm_pill_x, py, lm_pill_w, ph, 4, C->btntxt, C->bg, C->bg);
-        lm_text_c(lm_pill_x, py + 2, lm_pill_w, mode, C->btntxt, C->bg, HH_F_SMALL);
+        const int x0 = LM_FREQ_PILL_RIGHT - 44;
+        const int zw = LM_W - x0;
+        const int px = (int)lm_pill_x - x0;
+        hh_begin();
+        UiLcdHy28_BulkPixel_OpenWrite((uint16_t)x0, (uint16_t)zw, LM_FREQ_Y, 24);
+        for (int j = 0; j < 24; j++) {
+            uint16_t* row = lm_rowbuf;
+            for (int k = 0; k < zw; k++) row[k] = C->bg;
+            lm_row_pill(row, zw, px, 46 - LM_FREQ_Y, (int)lm_pill_w, 16, 4, j, C->btntxt, C->bg, C->bg);
+            lm_row_text_c(row, zw, px, 48 - LM_FREQ_Y, (int)lm_pill_w, j, mode, C->btntxt, C->bg, HH_F_SMALL);
+            UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)zw);
+        }
+        UiLcdHy28_BulkPixel_CloseWrite();
+        hh_end();
     }
 }
 
@@ -6099,8 +6207,23 @@ static void lm_draw_decoder(uint16_t y0, bool clear)
     char txt[64];
     bool show;
     lm_decoder_text(txt, sizeof(txt), &show);
+    const char* prev = lm.dec_shown;
+    const size_t plen = strlen(prev);
+    const size_t nlen = strlen(txt);
+    /* while the line is not full a new decoded character is appended to the right of the
+       existing text: draw only the new character cell(s), not the whole 45-char strip
+       (the rest of the pad is already spaces) - much less LCD traffic per character and no
+       visible flashing of the whole decoder bar at audio speed. Full field redraw when the
+       text scrolled (line full) or was cleared/reset. */
+    const bool append = !clear && show && lm.dec_show_seen == 1 && nlen <= 45 &&
+                        plen < nlen && strncmp(prev, txt, plen) == 0;
     snprintf(lm.dec_shown, sizeof(lm.dec_shown), "%s", txt);
     lm.dec_show_seen = show ? 1 : 0;
+    if (append) {
+        lm_text((uint16_t)(plen * lm_adv(HH_F_TINY)), (uint16_t)(y0 + 2), txt + plen,
+                C->dec, C->specbg, HH_F_TINY);
+        return;
+    }
     hh_begin();
     if (clear) lm_fill(0, y0, LM_W, LM_DEC_H, C->specbg);
     {
@@ -6890,6 +7013,7 @@ static void lm_draw_all(void)
     lm.meter_bar_sig[0] = 0;
     lm.meter_txt_sig[0] = 0;
     lm.meter_lab_seen = 0;
+    lm.meter_bar_valid = 0;
     lm.ruler_sig[0] = 0;
     lm.dec_shown[0] = 0;
     lm.dec_show_seen = 0xFF;
@@ -7162,6 +7286,8 @@ static struct {
     uint16_t count;
     uint8_t  screen;
     uint8_t  cursor_on;         /* encoder cursor visible on a row */
+    uint8_t  need_clear;        /* overlay just opened: clear the content area once */
+    uint8_t  btn_valid;         /* bottom buttons already drawn for this overlay */
     uint16_t cursor;            /* row index under the encoder cursor */
     char     title[24];
     lm_fsel_get_t get;
@@ -7183,6 +7309,8 @@ static void lm_fsel_open(uint8_t screen, const char* title, int count, lm_fsel_g
     fsel.active = 1;
     fsel.page = 0;
     fsel.cursor_on = 0;
+    fsel.need_clear = 1;
+    fsel.btn_valid = 0;
     fsel.cursor = 0;
     fsel.count = (uint16_t)((count < 0) ? 0 : count);
     fsel.screen = screen;
@@ -7214,22 +7342,143 @@ static void lm_fsel_cursor_init(void)
     if (start < 0) start = (int)fsel.page * LM_FSEL_ROWS;
     if (start >= (int)fsel.count) start = 0;
     fsel.cursor = (uint16_t)start;
+    fsel.page = (uint8_t)(fsel.cursor / LM_FSEL_ROWS);     /* cursor row may be on a later page */
+}
+
+/* one list row (framed card + text) composed row by row and written in ONE bulk window */
+static void lm_fsel_draw_row(int idx, int r, bool sel)
+{
+    const uint16_t y = (uint16_t)(LM_FSEL_ROW_Y0 + r * LM_FSEL_ROW_H);
+    if (idx < 0 || idx >= (int)fsel.count || fsel.get == NULL) {
+        hh_begin();
+        lm_fill(4, y, 312, 13, LM_COL_BG);
+        hh_end();
+        return;
+    }
+    char text[48] = "";
+    uint32_t freq = 0;
+    uint8_t arg = 0, arg2 = 0;
+    fsel.get(idx, text, sizeof(text), &freq, &arg, &arg2);
+    const bool cur = (freq != 0 && df.tune_new == freq);
+    uint16_t fill = cur ? LM_COL_VALUE : LM_COL_CARD;
+    uint16_t brd = cur ? LM_COL_VALUE : LM_COL_CARDBRD;
+    uint16_t fg = cur ? LM_COL_BG : LM_COL_TEXT;
+    if (sel) {                                  /* encoder cursor: amber outline, dark row */
+        fill = LM_COL_TRACK;
+        brd = LM_COL_VALUE;
+        fg = cur ? LM_COL_VALUE : LM_COL_TEXT;
+    }
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite(4, 312, y, 13);
+    for (int j = 0; j < 13; j++) {
+        uint16_t* row = lm_rowbuf;
+        for (int k = 0; k < 312; k++) row[k] = LM_COL_BG;
+        lm_row_pill(row, 312, 0, 0, 312, 13, 3, j, brd, fill, LM_COL_BG);
+        lm_row_text_font(row, 312, 4, 3, j, text, fg, fill, HH_F_TINY);
+        UiLcdHy28_BulkPixel_PutBuffer(row, 312);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+static void lm_fsel_draw_counter(void)
+{
+    const int pages = lm_fsel_pages();
+    char pg[16], pf[8];
+    snprintf(pg, sizeof(pg), "%u/%u", (unsigned)(fsel.page + 1), (unsigned)pages);
+    lm_pad_field(pf, sizeof(pf), pg, 5);
+    lm_text_r(314, 16, pf, LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
+}
+
+/* whole page of list rows composed row by row in ONE bulk window (page changes / full draws):
+   no clear-then-redraw sequence -> no flicker when paging through the frequency list */
+static void lm_fsel_draw_rows_all(void)
+{
+    const int row_h = LM_FSEL_ROW_H;            /* 15: 13 px row + 2 px gap */
+    const int rh = 13;
+    const int total_h = (LM_FSEL_ROWS - 1) * row_h + rh;
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, LM_FSEL_ROW_Y0, (uint16_t)total_h);
+    for (int r = 0; r < LM_FSEL_ROWS; r++) {
+        const int idx = (int)fsel.page * LM_FSEL_ROWS + r;
+        const bool valid = (idx >= 0 && idx < (int)fsel.count && fsel.get != NULL);
+        const bool sel = (valid && fsel.cursor_on && idx == (int)fsel.cursor);
+        char text[48] = "";
+        uint32_t freq = 0;
+        uint8_t arg = 0, arg2 = 0;
+        if (valid) fsel.get(idx, text, sizeof(text), &freq, &arg, &arg2);
+        const bool cur = (valid && freq != 0 && df.tune_new == freq);
+        uint16_t fill = cur ? LM_COL_VALUE : LM_COL_CARD;
+        uint16_t brd = cur ? LM_COL_VALUE : LM_COL_CARDBRD;
+        uint16_t fg = cur ? LM_COL_BG : LM_COL_TEXT;
+        if (sel) {
+            fill = LM_COL_TRACK;
+            brd = LM_COL_VALUE;
+            fg = cur ? LM_COL_VALUE : LM_COL_TEXT;
+        }
+        const int nrows = (r == LM_FSEL_ROWS - 1) ? rh : row_h;
+        for (int off = 0; off < nrows; off++) {
+            uint16_t* row = lm_rowbuf;
+            for (int k = 0; k < LM_W; k++) row[k] = LM_COL_BG;
+            if (valid && off < rh) {
+                lm_row_pill(row, LM_W, 4, 0, 312, rh, 3, off, brd, fill, LM_COL_BG);
+                lm_row_text_font(row, LM_W, 8, 3, off, text, fg, fill, HH_F_TINY);
+            }
+            UiLcdHy28_BulkPixel_PutBuffer(row, LM_W);
+        }
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+static void lm_fsel_draw_buttons(void)
+{
+    const int pages = lm_fsel_pages();
+    for (int i = 0; i < LM_FSEL_BTN_NUM; i++) {
+        const uint16_t x = lm_fsel_btn_x(i), w = lm_fsel_btn_w[i];
+        const bool dis = (i < 2 && pages <= 1);
+        const uint16_t fg = dis ? LM_COL_DIMTXT : LM_COL_BTNTXT;
+        hh_begin();
+        UiLcdHy28_BulkPixel_OpenWrite(x, w, LM_FSEL_BTN_Y, LM_FSEL_BTN_H);
+        for (int j = 0; j < LM_FSEL_BTN_H; j++) {
+            uint16_t* row = lm_rowbuf;
+            for (int k = 0; k < (int)w; k++) row[k] = LM_COL_BG;
+            lm_row_pill(row, (int)w, 0, 0, (int)w, LM_FSEL_BTN_H, 5, j, LM_COL_BTNBRD, LM_COL_BTN, LM_COL_BG);
+            lm_row_text_c(row, (int)w, 0, (LM_FSEL_BTN_H - 12) / 2, (int)w, j, lm_fsel_btn_lab[i],
+                          fg, LM_COL_BTN, HH_F_SMALL);
+            UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)w);
+        }
+        UiLcdHy28_BulkPixel_CloseWrite();
+        hh_end();
+    }
 }
 
 static void lm_fsel_cursor_move(int dir)
 {
     if (!fsel.cursor_on) {
+        const uint8_t old_page = fsel.page;
         lm_fsel_cursor_init();
-        lm_fsel_draw();
+        if (fsel.page != old_page) {
+            lm_fsel_draw();                     /* cursor landed on another page */
+        } else {
+            lm_fsel_draw_row((int)fsel.cursor, (int)fsel.cursor - (int)fsel.page * LM_FSEL_ROWS, true);
+        }
         return;
     }
     if (fsel.count == 0) return;
-    int ni = (int)fsel.cursor + ((dir > 0) ? 1 : -1);
+    const int old_idx = (int)fsel.cursor;
+    const uint8_t old_page = fsel.page;
+    int ni = old_idx + ((dir > 0) ? 1 : -1);
     if (ni < 0) ni = (int)fsel.count - 1;
     if (ni >= (int)fsel.count) ni = 0;
     fsel.cursor = (uint16_t)ni;
     fsel.page = (uint8_t)(fsel.cursor / LM_FSEL_ROWS);
-    lm_fsel_draw();
+    if (fsel.page != old_page) {
+        lm_fsel_draw();                         /* new page: rows + counter (atomic, no full clear) */
+    } else {
+        if (old_idx != ni) lm_fsel_draw_row(old_idx, old_idx - (int)old_page * LM_FSEL_ROWS, false);
+        lm_fsel_draw_row(ni, ni - (int)fsel.page * LM_FSEL_ROWS, true);
+    }
 }
 
 static void lm_fsel_draw(void)
@@ -7237,46 +7486,21 @@ static void lm_fsel_draw(void)
     if (!fsel.active) return;
     const int pages = lm_fsel_pages();
     if ((int)fsel.page >= pages) fsel.page = (uint8_t)(pages - 1);
-    hh_begin();
-    lm_fill(0, 13, LM_W, LM_H - 13, LM_COL_BG);
-    lm_fill(0, 13, LM_W, 18, LM_COL_TITLE);
-    lm_fill(0, 13, LM_W, 1, LM_COL_CARDBRD);
-    lm_fill(0, 30, LM_W, 1, LM_COL_RULBRD);
-    hh_end();
-    lm_text(6, 16, fsel.title, LM_COL_TEXT, LM_COL_TITLE, HH_F_SMALL);
-    {
-        char pg[16], pf[8];
-        snprintf(pg, sizeof(pg), "%u/%u", (unsigned)(fsel.page + 1), (unsigned)pages);
-        lm_pad_field(pf, sizeof(pf), pg, 5);
-        lm_text_r(314, 16, pf, LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
+    if (fsel.need_clear) {
+        fsel.need_clear = 0;
+        hh_begin();
+        lm_fill(0, 13, LM_W, LM_H - 13, LM_COL_BG);
+        lm_fill(0, 13, LM_W, 18, LM_COL_TITLE);
+        lm_fill(0, 13, LM_W, 1, LM_COL_CARDBRD);
+        lm_fill(0, 30, LM_W, 1, LM_COL_RULBRD);
+        hh_end();
+        lm_text(6, 16, fsel.title, LM_COL_TEXT, LM_COL_TITLE, HH_F_SMALL);
     }
-    for (int r = 0; r < LM_FSEL_ROWS; r++) {
-        const int idx = (int)fsel.page * LM_FSEL_ROWS + r;
-        if (idx >= (int)fsel.count) break;
-        char text[48] = "";
-        uint32_t freq = 0;
-        uint8_t arg = 0, arg2 = 0;
-        if (fsel.get != NULL) fsel.get(idx, text, sizeof(text), &freq, &arg, &arg2);
-        const uint16_t y = (uint16_t)(LM_FSEL_ROW_Y0 + r * LM_FSEL_ROW_H);
-        const bool cur = (freq != 0 && df.tune_new == freq);
-        const bool sel = (fsel.cursor_on && idx == (int)fsel.cursor);
-        uint16_t fill = cur ? LM_COL_VALUE : LM_COL_CARD;
-        uint16_t brd = cur ? LM_COL_VALUE : LM_COL_CARDBRD;
-        uint16_t fg = cur ? LM_COL_BG : LM_COL_TEXT;
-        if (sel) {                                  /* encoder cursor: amber outline, dark row */
-            fill = LM_COL_TRACK;
-            brd = LM_COL_VALUE;
-            fg = cur ? LM_COL_VALUE : LM_COL_TEXT;
-        }
-        lm_round_panel(4, y, 312, 13, 3, brd, fill, LM_COL_BG);
-        lm_text(8, (uint16_t)(y + 3), text, fg, fill, HH_F_TINY);
-    }
-    for (int i = 0; i < LM_FSEL_BTN_NUM; i++) {
-        const uint16_t x = lm_fsel_btn_x(i), w = lm_fsel_btn_w[i];
-        const bool dis = (i < 2 && pages <= 1);
-        lm_round_panel(x, LM_FSEL_BTN_Y, w, LM_FSEL_BTN_H, 5, LM_COL_BTNBRD, LM_COL_BTN, LM_COL_BG);
-        lm_text_c(x, (uint16_t)(LM_FSEL_BTN_Y + (LM_FSEL_BTN_H - 12) / 2), w, lm_fsel_btn_lab[i],
-                  dis ? LM_COL_DIMTXT : LM_COL_BTNTXT, LM_COL_BTN, HH_F_SMALL);
+    lm_fsel_draw_counter();
+    lm_fsel_draw_rows_all();
+    if (!fsel.btn_valid) {
+        fsel.btn_valid = 1;
+        lm_fsel_draw_buttons();
     }
 }
 
@@ -9845,7 +10069,7 @@ static void lm_sstv_static(void)
 /* hooks called by the SSTV decoder (main loop context, while this page is open) */
 void Sstv_UiPictureStart(void)
 {
-    if (!UiModern_SstvActive()) return;
+    if (!UiModern_SstvActive() || fsel.active) return;
     hh_begin();
     lm_fill(0, LM_SSTV_IMG_Y, LM_W, LM_SSTV_IMG_H, LM_COL_SPECBG);
     hh_end();
@@ -9853,7 +10077,7 @@ void Sstv_UiPictureStart(void)
 
 void Sstv_UiLine(int line, int total, const uint16_t* px, int w)
 {
-    if (!UiModern_SstvActive() || px == 0 || total <= 0 || w <= 0 || line < 0 || line >= total) return;
+    if (!UiModern_SstvActive() || fsel.active || px == 0 || total <= 0 || w <= 0 || line < 0 || line >= total) return;
     const int y = LM_SSTV_IMG_Y + (line * LM_SSTV_IMG_H) / total;
     if (y < LM_SSTV_IMG_Y || y >= LM_H) return;
     if (line + 1 < total) {
@@ -9962,6 +10186,9 @@ static void lm_sstv_fs_apply(uint8_t arg, uint8_t arg2)
 {
     (void)arg2;
     if (arg >= (uint8_t)LM_SSTV_TAB_N) return;
+    const uint32_t old_freq = df.tune_new;
+    const uint8_t old_mode = ts.dmod_mode;
+    const uint8_t old_band = (ts.band != NULL) ? ts.band->band_mode : 0xFF;
     const char* bn = lm_sstv_tab[arg].name;
     for (int i = 0; i < MAX_BANDS; i++) {
         if (bandInfo[i] != NULL && bandInfo[i]->name != NULL && strcmp(bandInfo[i]->name, bn) == 0) {
@@ -9975,7 +10202,10 @@ static void lm_sstv_fs_apply(uint8_t arg, uint8_t arg2)
     const uint8_t want = lm_sstv_tab[arg].usb ? DEMOD_USB : DEMOD_LSB;
     if (ts.dmod_mode != want) UiDriver_SetDemodMode(want);
     lm_sstv_ensure_12k();
-    Sstv_RxStart();
+    /* picking the frequency we are already on must not restart the decoder (it would throw
+       away a picture being received); only a real frequency/mode/band change restarts hunting */
+    const uint8_t new_band = (ts.band != NULL) ? ts.band->band_mode : old_band;
+    if (old_freq != lm_sstv_tab[arg].freq || old_mode != want || old_band != new_band) Sstv_RxStart();
     snprintf(lms.band_seen, sizeof(lms.band_seen), "%s", bn);
     lms.st_sig[0] = 0;
     lms.freq_sig[0] = 0;
@@ -10057,6 +10287,12 @@ static void lm_sstv_touch(int px, int py, bool long_press)
             return;
         }
         if (px >= LM_SSTV_FREQ_X - 4 && px < LM_SSTV_BACK_X - 2) {
+            /* do not open the frequency list in the middle of a picture (decoding/VIS):
+               the overlay would cover the image being drawn line by line and closing it
+               wiped the received picture - the decode appeared lost */
+            sstv_status_t st;
+            Sstv_RxStatus(&st);
+            if (st.state == 2 || st.state == 3) return;
             lm_sstv_open_fsel();
             return;
         }

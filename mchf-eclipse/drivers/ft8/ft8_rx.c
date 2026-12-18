@@ -471,8 +471,12 @@ static int32_t ft8_edge_correction_ms(const ft8_msg_t* m, int n)
     for (int i = 1; i < n; i++)
         for (int j = i; j > 0 && d[j] < d[j - 1]; j--) { float t = d[j]; d[j] = d[j - 1]; d[j - 1] = t; }
     const float med = (n & 1) ? d[n / 2] : (d[n / 2 - 1] + d[n / 2]) / 2.0f;
-    /* target DT: 0.5 s after the slot edge, shifted by the window bias (window starts early) */
-    const float target = 0.5f + (float)ft8_early_ms * 0.001f;
+    /* target DT: RadioPulse signals start ~0.5 s after the UTC slot edge. m->dt is already
+       slot-relative (the window start offset was subtracted in ft8_decode_slot_sync), so the
+       correction is simply the measured DT error: fix = clock error (negative = clock behind).
+       (The old -1 block empirical offset made this target miss by ~160 ms; every decoded slot
+       then nudged the UTC clock forward and the clock ran ahead of real time.) */
+    const float target = 0.5f;
     return (int32_t)lroundf((med - target) * 1000.0f);
 }
 
@@ -589,13 +593,21 @@ static void ft8_decode_slot_sync(uint32_t slot_index, int blocks)
             const float bin = (float)ft8_cand[i].freq_offset + (float)ft8_min_bin;
             m->freq = (uint16_t)(bin / ft8_sym_period + 0.5f);
             m->snr = ft8_snr(&msg, &ft8_cand[i], noise);
-            /* FT8: candidate time block refers to the first Costas symbol (-1 empirical offset);
-               FT4: block 0 is the ramp symbol at the transmission start */
-            if (ft8_ft4) {
-                m->dt = ((float)ft8_cand[i].time_offset +
-                         (float)ft8_cand[i].time_sub / (float)FT4_TIME_OSR) * ft8_sym_period;
-            } else {
-                m->dt = ((float)ft8_cand[i].time_offset - 1.0f) * ft8_sym_period;
+            /* DT relative to the UTC slot edge as seen by the radio clock: the candidate
+               time_offset is relative to the start of the captured window, and the window
+               itself starts ft8_offset_ms relative to the slot boundary (window bias while
+               locked, scan offset while searching). Subtract the window offset so m->dt is
+               the true slot-relative signal start (~0.5 s after the edge, RadioPulse
+               convention) - the edge correction can then move the UTC clock by exactly the
+               measured error. */
+            {
+                const float win_off = (float)ft8_offset_ms * 0.001f;
+                if (ft8_ft4) {
+                    m->dt = ((float)ft8_cand[i].time_offset +
+                             (float)ft8_cand[i].time_sub / (float)FT4_TIME_OSR) * ft8_sym_period - win_off;
+                } else {
+                    m->dt = (float)ft8_cand[i].time_offset * ft8_sym_period - win_off;
+                }
             }
             m->slot = (uint16_t)slot_index;
         }
