@@ -11693,11 +11693,20 @@ bool UiModern_WsprRxActive(void)
 #define LM_CWMS_EDIT_FY     32
 #define LM_CWMS_EDIT_FH     26
 #define LM_CWKB_Y0          72
-#define LM_CWKB_YS          29
+#define LM_CWKB_YS          24          /* 5 rows (4 letter/digit + 1 punctuation) fit above the bottom buttons */
+#define LM_CWKB_ROWS        5
 #define LM_CWKB_X0          5
 #define LM_CWKB_XS          31
 #define LM_CWKB_W           29
-#define LM_CWKB_H           26
+#define LM_CWKB_H           22
+/* punctuation row (row 4): 8 wider keys spanning the same full row width (5..314).
+   All of these are in the CW keyer character table (cw_gen.c): ..--..  --..--  -....-  .--.-.
+   .----.  .-..-.  ---...  -...-  (e.g. QRL? / QRZ? / CQ DE ...) */
+#define LM_CWKB_P_ROW       4
+#define LM_CWKB_P_N         8
+#define LM_CWKB_P_W         36
+#define LM_CWKB_P_XS        39
+static const char lm_cwmsg_punct[LM_CWKB_P_N] = { '?', ',', '-', '@', '\'', '"', ':', '=' };
 #define LM_CWMS_BOT_Y       193
 #define LM_CWMS_BOT_H       28
 #define LM_CWMS_BOT_W       74
@@ -11952,6 +11961,11 @@ static void lm_cwmsg_edit_draw(void)
     }
     lm_cwmsg_key((uint16_t)(LM_CWKB_X0 + 7 * LM_CWKB_XS), (uint16_t)(LM_CWKB_Y0 + 3 * LM_CWKB_YS),
                  (uint16_t)(LM_CWKB_XS + LM_CWKB_W), LM_CWKB_H, "SPACE", 0);
+    for (uint8_t c = 0; c < LM_CWKB_P_N; c++) {             /* punctuation row: ? , - @ ' " : = */
+        char label[2] = { lm_cwmsg_punct[c], 0 };
+        lm_cwmsg_key((uint16_t)(LM_CWKB_X0 + c * LM_CWKB_P_XS), (uint16_t)(LM_CWKB_Y0 + LM_CWKB_P_ROW * LM_CWKB_YS),
+                     LM_CWKB_P_W, LM_CWKB_H, label, 0);
+    }
     {
         static const char* const bl[4] = { "DEL", "CLR", "CANCEL", "SAVE" };
         for (int i = 0; i < 4; i++) {
@@ -11967,8 +11981,17 @@ static void lm_cwmsg_edit_draw(void)
 static void lm_cwmsg_edit_key_restore(void)
 {
     const int px = (int)lm_tap.x, py = (int)lm_tap.y;
-    if (py < LM_CWKB_Y0 || py >= LM_CWKB_Y0 + 4 * LM_CWKB_YS) return;
+    if (py < LM_CWKB_Y0 || py >= LM_CWKB_Y0 + LM_CWKB_ROWS * LM_CWKB_YS) return;
+    if (px < LM_CWKB_X0) return;
     const int row = (py - LM_CWKB_Y0) / LM_CWKB_YS;
+    if (row == LM_CWKB_P_ROW) {                                                     /* punctuation row */
+        const int pcol = (px - LM_CWKB_X0) / LM_CWKB_P_XS;
+        if (pcol < 0 || pcol >= LM_CWKB_P_N) return;
+        char plabel[2] = { lm_cwmsg_punct[pcol], 0 };
+        lm_cwmsg_key((uint16_t)(LM_CWKB_X0 + pcol * LM_CWKB_P_XS), (uint16_t)(LM_CWKB_Y0 + LM_CWKB_P_ROW * LM_CWKB_YS),
+                     LM_CWKB_P_W, LM_CWKB_H, plabel, 0);
+        return;
+    }
     const int col = (px - LM_CWKB_X0) / LM_CWKB_XS;
     if (col < 0 || col >= 10) return;
     if (row == 3 && (col == 7 || col == 8)) {                                       /* wide SPACE */
@@ -12019,9 +12042,21 @@ static void lm_cwmsg_edit_append(char ch)
 
 static void lm_cwmsg_edit_touch(int px, int py)
 {
-    if (py >= LM_CWKB_Y0 && py < LM_CWKB_Y0 + 4 * LM_CWKB_YS) {
+    if (py >= LM_CWKB_Y0 && py < LM_CWKB_Y0 + LM_CWKB_ROWS * LM_CWKB_YS) {
+        if (px < LM_CWKB_X0) return;
         const int row = (py - LM_CWKB_Y0) / LM_CWKB_YS;
         const int ry = (py - LM_CWKB_Y0) % LM_CWKB_YS;
+        if (row == LM_CWKB_P_ROW) {                                                     /* punctuation row */
+            const int pcol = (px - LM_CWKB_X0) / LM_CWKB_P_XS;
+            const int prx = (px - LM_CWKB_X0) % LM_CWKB_P_XS;
+            if (pcol < 0 || pcol >= LM_CWKB_P_N || prx >= LM_CWKB_P_W || ry >= LM_CWKB_H) return;
+            char ch = lm_cwmsg_punct[pcol];
+            char plab[2] = { ch, 0 };
+            lm_cwmsg_edit_append(ch);
+            lm_tap_flash((uint16_t)(LM_CWKB_X0 + pcol * LM_CWKB_P_XS), (uint16_t)(LM_CWKB_Y0 + LM_CWKB_P_ROW * LM_CWKB_YS),
+                         LM_CWKB_P_W, LM_CWKB_H, plab, HH_F_SMALL);
+            return;
+        }
         const int col = (px - LM_CWKB_X0) / LM_CWKB_XS;
         const int rx = (px - LM_CWKB_X0) % LM_CWKB_XS;
         if (col < 0 || col >= 10 || rx >= LM_CWKB_W || ry >= LM_CWKB_H) return;
