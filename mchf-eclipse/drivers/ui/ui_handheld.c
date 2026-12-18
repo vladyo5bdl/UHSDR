@@ -3792,7 +3792,10 @@ typedef struct {
     uint16_t enc_last_x[3];
     uint8_t  enc_last_style[3], enc_last_len[3], enc_has_last;
     uint8_t  chip_rects_valid;
-    char     meter_sig[48];
+    char     bchip_sig[7][36];      /* classic-blue single chip row: per-chip signature (only changed chips redraw) */
+    char     meter_bar_sig[24];
+    char     meter_txt_sig[48];
+    uint8_t  meter_lab_seen;
     char     ruler_sig[80];
     uint8_t  btn_seen[LM_BTN_NUM];  /* per-button lit/label state last drawn */
     uint16_t underline_x;           /* amber dynamic-tune underline x last drawn (0xFFFF = none) */
@@ -4241,14 +4244,155 @@ static uint16_t lm_text_w(const char* s, uint8_t font)
     return (s != NULL) ? (uint16_t)(strlen(s) * lm_adv(font)) : 0;
 }
 
-/* text through the classic LCD driver (landscape font rendering, opaque background) */
+/* ---- row-buffer primitives ----
+   The periodically refreshed elements (CW decoder line, ruler, top bar, S-meter values, chips)
+   are composed row by row in lm_rowbuf and written as ONE bulk LCD window. The classic
+   UiLcdHy28_PrintText/UiLcdHy28_DrawChar path opens a separate LCD window for every character
+   and the old clear-then-draw sequences left visible blank gaps - both made the screen flicker,
+   especially while the CW decoder was updating the text line at audio speed. */
+static void lm_row_span(uint16_t* row, int rw, int x, int y, int w, int h, int j, uint16_t col)
+{
+    if (row == NULL || j < y || j >= y + h) return;
+    int x1 = x + w;
+    if (x < 0) x = 0;
+    if (x1 > rw) x1 = rw;
+    for (int k = x; k < x1; k++) row[k] = col;
+}
+
+/* overlay one text line onto a row buffer (opaque cells, exactly like UiLcdHy28_DrawChar_1bit) */
+static void lm_row_text_font(uint16_t* row, int rw, int x0, int ytop, int rowj,
+                             const char* s, uint16_t fg, uint16_t bg, uint8_t font)
+{
+    if (row == NULL || s == NULL || s[0] == 0 || rw <= 0) return;
+    const sFONT* cf = UiLcdHy28_Font(font);
+    if (cf == NULL || cf->table == NULL || cf->BitCount != 1) return;
+    const int jr = rowj - ytop;
+    if (jr < 0 || jr >= (int)cf->Height) return;
+    const int adv = lm_adv(font);
+    const int gw = (int)cf->Width;
+    const uint8_t* ch = (const uint8_t*)cf->table;
+    for (int i = 0; s[i] != 0; i++) {
+        const int gx = x0 + i * adv;
+        if (gx >= rw) break;
+        unsigned char sym = (unsigned char)s[i];
+        if (sym < 0x20u || sym >= cf->maxCode) sym = ' ';
+        if (gw <= 8) {
+            const uint8_t* g = ch + (size_t)(sym - 0x20u) * (size_t)cf->Height;
+            const uint32_t bits = (uint32_t)g[jr] << 24;
+            for (int k = 0; k < gw; k++) {
+                const int px = gx + k;
+                if (px >= 0 && px < rw) row[px] = ((bits >> (31 - k)) & 1u) ? fg : bg;
+            }
+        } else {
+            const uint8_t* g = ch + (size_t)(sym - 0x20u) * (size_t)cf->Height * 2u;
+            if (gw <= 12) {
+                const uint32_t bits = ((uint32_t)g[jr * 2 + 1] << 24) | ((uint32_t)g[jr * 2] << 16);
+                for (int k = 0; k < gw; k++) {
+                    const int px = gx + k;
+                    if (px >= 0 && px < rw) row[px] = ((bits >> (31 - k)) & 1u) ? fg : bg;
+                }
+            } else {
+                /* 16 px wide fonts (16x24): table rows stored LSB first (see DrawChar_1bit) */
+                const uint32_t interim = ((uint32_t)g[jr * 2 + 1] << 8) | (uint32_t)g[jr * 2];
+                for (int k = 0; k < gw; k++) {
+                    const int px = gx + k;
+                    if (px >= 0 && px < rw) row[px] = ((interim >> k) & 1u) ? fg : bg;
+                }
+            }
+        }
+    }
+}
+
+static void lm_row_text_c(uint16_t* row, int rw, int x, int ytop, int w, int rowj,
+                          const char* s, uint16_t fg, uint16_t bg, uint8_t font)
+{
+    const int tw = (int)lm_text_w(s, font);
+    const int sx = x + ((w > tw) ? ((w - tw) / 2) : 0);
+    lm_row_text_font(row, rw, sx, ytop, rowj, s, fg, bg, font);
+}
+
+/* condensed 4x8 font (lm_cf_font): 4 px glyph + 1 px spacing, used on chips and the clock */
+static void lm_row_text_cf(uint16_t* row, int rw, int x0, int jr, const char* s, uint16_t fg, uint16_t bg)
+{
+    if (row == NULL || s == NULL || jr < 0 || jr >= 8) return;
+    for (int i = 0; s[i] != 0; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 32u || c > 127u) c = ' ';
+        const uint8_t bits = lm_cf_font[c - 32u][jr];
+        const int gx = x0 + i * 5;
+        if (gx >= rw) break;
+        for (int k = 0; k < 4; k++) {
+            const int px = gx + k;
+            if (px >= 0 && px < rw) row[px] = ((bits >> (7 - k)) & 1u) ? fg : bg;
+        }
+        if (gx + 4 >= 0 && gx + 4 < rw) row[gx + 4] = bg;
+    }
+}
+
+/* one row of a 1 px border rounded panel (same geometry as lm_round_panel) */
+static void lm_row_pill(uint16_t* row, int rw, int x, int y, int w, int h, int r, int j,
+                        uint16_t border, uint16_t fill, uint16_t bg)
+{
+    if (row == NULL || j < y || j >= y + h || w <= 0 || h <= 0) return;
+    if (2 * r > w) r = w / 2;
+    if (2 * r > h) r = h / 2;
+    const int rr = r;
+    const int ri = (rr > 1) ? rr - 1 : 0;
+    const int inner_h = h - 2;
+    const int jj = j - y;
+    const int d = (jj < h - 1 - jj) ? jj : (h - 1 - jj);
+    const int ins = (d < rr) ? (int)hh_round_inset(rr, d) : 0;
+    int ins_in = 0x7FFF;
+    if (ri > 0 && jj >= 1 && jj <= h - 2 && inner_h > 0) {
+        const int dj = jj - 1;
+        const int d2 = (dj < inner_h - 1 - dj) ? dj : (inner_h - 1 - dj);
+        ins_in = (d2 < ri) ? (1 + (int)hh_round_inset(ri, d2)) : 1;
+    }
+    for (int k = 0; k < w; k++) {
+        const int px = x + k;
+        if (px < 0 || px >= rw) continue;
+        uint16_t c;
+        if (k < ins || k >= w - ins) c = bg;
+        else if (k >= ins_in && k < w - ins_in) c = fill;
+        else c = border;
+        row[px] = c;
+    }
+}
+
+/* text drawn as ONE bulk window (every glyph row composed in lm_rowbuf and streamed) -
+   replacing per-character LCD windows; opaque background, so overwriting a value in place
+   never flashes the cell */
 static uint16_t lm_text(uint16_t x, uint16_t y, const char* s, uint16_t fg, uint16_t bg, uint8_t font)
 {
     if (s == NULL || s[0] == 0) return x;
+    const uint16_t tw = lm_text_w(s, font);
+    const sFONT* cf = UiLcdHy28_Font(font);
+    if (cf != NULL && cf->table != NULL && cf->BitCount == 1 && strchr(s, '\n') == NULL &&
+        x < LM_W && y < LM_H) {
+        const int n = (int)strlen(s);
+        const int adv = lm_adv(font);
+        int w = (n > 0) ? ((n - 1) * adv + (int)cf->Width) : 0;
+        int h = (int)cf->Height;
+        if ((int)x + w > LM_W) w = LM_W - (int)x;
+        if ((int)y + h > LM_H) h = LM_H - (int)y;
+        if (w > 0 && h > 0) {
+            hh_begin();
+            UiLcdHy28_BulkPixel_OpenWrite(x, (uint16_t)w, y, (uint16_t)h);
+            for (int j = 0; j < h; j++) {
+                uint16_t* row = lm_rowbuf;
+                for (int k = 0; k < w; k++) row[k] = bg;
+                lm_row_text_font(row, w, 0, 0, j, s, fg, bg, font);
+                UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)w);
+            }
+            UiLcdHy28_BulkPixel_CloseWrite();
+            hh_end();
+        }
+        return (uint16_t)(x + tw);
+    }
     hh_begin();
     UiLcdHy28_PrintText(x, y, s, fg, bg, font);
     hh_end();
-    return (uint16_t)(x + lm_text_w(s, font));
+    return (uint16_t)(x + tw);
 }
 
 static uint16_t lm_text_c(uint16_t x, uint16_t y, uint16_t w, const char* s, uint16_t fg, uint16_t bg, uint8_t font)
@@ -4360,9 +4504,86 @@ static void lm_top_texts(char* volt, size_t nv, uint16_t* vcol, char* temp, size
     }
 }
 
-/* status bar: static part redrawn when battery/temp/badge/PWR/band changes; the dBm/Hz field
-   (10 chars wide, right aligned at x=279) and the UTC clock are drawn alone as padded fields
-   over their old pixels - no background fill, so no flicker in the top bar */
+/* static content of the top bar composed row by row and written in ONE bulk window: the old
+   clear-whole-bar-then-redraw sequence flashed the full status bar whenever the battery
+   voltage / temperature / PWR / TX state changed. Opaque fields, single atomic update. */
+static void lm_top_draw_static(const lm_cols_t* C, const char* v5, const char* t5, const char* p4,
+                               const char* band, uint16_t vcol, uint16_t pcol, bool tx, bool blue)
+{
+    const uint16_t bc = tx ? C->red : C->green;
+    const uint16_t bb = tx ? C->txbg : C->rxbg;
+    uint32_t v = pwmt.voltage;
+    int frac = 0;
+    if (v > 960) frac = (int)((v - 960) * 100 / (1260 - 960));
+    if (frac < 0) frac = 0;
+    if (frac > 100) frac = 100;
+    int fw = (7 * frac) / 100;
+    if (frac > 0 && fw == 0) fw = 1;
+    (void)band;
+
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, 0, LM_TOP_H);
+    for (int j = 0; j < LM_TOP_H; j++) {
+        uint16_t* row = lm_rowbuf;
+        for (int k = 0; k < LM_W; k++) row[k] = C->bg;
+        if (blue) {
+            /* classic layout: RX/TX pill at the left, PWR next to it, clock in the freed middle
+               (drawn in the clk block at x=140), right group: temperature + voltage + battery icon */
+            lm_row_pill(row, LM_W, 3, 1, 22, 10, 3, j, bc, bb, C->bg);
+            lm_row_text_c(row, LM_W, 4, 2, 20, j, tx ? "TX" : "RX", bc, bb, HH_F_TINY);
+            lm_row_text_font(row, LM_W, 31, 2, j, "PWR:", C->label, C->bg, HH_F_TINY);
+            lm_row_text_font(row, LM_W, 62, 2, j, p4, pcol, C->bg, HH_F_TINY);
+            if (cwb.armed) {
+                lm_row_text_font(row, LM_W, 96, 2, j, "BCN", cwb.tx_active ? C->red : C->value, C->bg, HH_F_TINY);
+            }
+            lm_row_span(row, LM_W, 215, 2, 2, 5, j, C->label);
+            lm_row_span(row, LM_W, 214, 6, 4, 3, j, C->label);
+            lm_row_span(row, LM_W, 215, 9, 2, 1, j, C->label);
+            lm_row_text_font(row, LM_W, 220, 2, j, t5, C->text, C->bg, HH_F_TINY);
+            lm_row_text_font(row, LM_W, 259, 2, j, v5, C->text, C->bg, HH_F_TINY);
+            lm_row_span(row, LM_W, 306, 2, 9, 1, j, C->label);
+            lm_row_span(row, LM_W, 306, 8, 9, 1, j, C->label);
+            lm_row_span(row, LM_W, 305, 3, 1, 5, j, C->label);
+            lm_row_span(row, LM_W, 315, 3, 1, 5, j, C->label);
+            lm_row_span(row, LM_W, 316, 4, 2, 3, j, C->label);
+            if (fw > 0) lm_row_span(row, LM_W, 307, 4, fw, 3, j, vcol);
+        } else {
+            /* dark layout: battery left, RX/TX, PWR, antenna+band, dBm/Hz, clock right */
+            lm_row_span(row, LM_W, 4, 2, 9, 1, j, C->label);
+            lm_row_span(row, LM_W, 4, 8, 9, 1, j, C->label);
+            lm_row_span(row, LM_W, 3, 3, 1, 5, j, C->label);
+            lm_row_span(row, LM_W, 13, 3, 1, 5, j, C->label);
+            lm_row_span(row, LM_W, 14, 4, 2, 3, j, C->label);
+            if (fw > 0) lm_row_span(row, LM_W, 5, 4, fw, 3, j, vcol);
+            lm_row_text_font(row, LM_W, 17, 2, j, v5, C->text, C->bg, HH_F_TINY);
+            lm_row_span(row, LM_W, 54, 2, 2, 5, j, C->label);
+            lm_row_span(row, LM_W, 53, 6, 4, 3, j, C->label);
+            lm_row_span(row, LM_W, 54, 9, 2, 1, j, C->label);
+            lm_row_text_font(row, LM_W, 60, 2, j, t5, C->text, C->bg, HH_F_TINY);
+            lm_row_pill(row, LM_W, 98, 1, 22, 10, 3, j, bc, bb, C->bg);
+            lm_row_text_c(row, LM_W, 99, 2, 20, j, tx ? "TX" : "RX", bc, bb, HH_F_TINY);
+            lm_row_text_font(row, LM_W, 122, 2, j, "PWR:", C->label, C->bg, HH_F_TINY);
+            lm_row_text_font(row, LM_W, 150, 2, j, p4, pcol, C->bg, HH_F_TINY);
+            lm_row_text_font(row, LM_W, 187, 2, j, band, C->text, C->bg, HH_F_TINY);
+            {
+                const int jr = j - 2;
+                if (jr >= 0 && jr < 8) {
+                    for (int c = 0; c < 8; c++) {
+                        const uint16_t px = (uint16_t)(178 + c);
+                        row[px] = ((lm_ic_ant[jr] >> (7 - c)) & 1u) ? C->label : C->bg;
+                    }
+                }
+            }
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(row, LM_W);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+/* status bar: static part redrawn atomically (one bulk window) when battery/temp/badge/PWR/band
+   changes; the dBm/Hz field (dark style) and the UTC clock are drawn alone as opaque padded
+   fields over their old pixels - no background fill, so no flicker in the top bar */
 static void lm_draw_top(bool force)
 {
     const lm_cols_t* C = lm_cols_main();
@@ -4385,103 +4606,22 @@ static void lm_draw_top(bool force)
 
     if (static_changed) {
         snprintf(lm.top_sig, sizeof(lm.top_sig), "%s", sig);
-        char v5[8], t5[8], p4[8], b4[8];
+        char v5[8], t5[8], p4[8];
         lm_pad_field(v5, sizeof(v5), volt, 5);
         lm_pad_field(t5, sizeof(t5), temp, 5);
         lm_pad_field(p4, sizeof(p4), ptxt, 4);
-        lm_pad_field(b4, sizeof(b4), band, 4);
-        hh_begin();
-        lm_fill(0, 0, LM_W, LM_TOP_H, C->bg);
-        if (lm_style_blue()) {
-            /* classic layout: RX/TX pill at the left, PWR next to it, clock in the freed middle
-               (drawn in the clk block at x=140), right group: temperature + voltage + battery icon
-               (battery icon at the far right, temperature to its left) */
-            uint16_t bc = tx ? C->red : C->green;
-            uint16_t bb = tx ? C->txbg : C->rxbg;
-            lm_round_rect(3, 1, 22, 10, 3, bc);
-            lm_round_rect(4, 2, 20, 8, 2, bb);
-            lm_text_c(4, 2, 20, tx ? "TX" : "RX", bc, bb, HH_F_TINY);
-            lm_text(31, 2, "PWR:", C->label, C->bg, HH_F_TINY);
-            lm_text(62, 2, p4, pcol, C->bg, HH_F_TINY);
-            /* CW beacon armed: "BCN" pill text between PWR and the UTC clock (red while on air,
-               amber while waiting for the next slot); tap it on the main screen to reopen the
-               CW BEACON page */
-            if (cwb.armed) {
-                lm_text(96, 2, "BCN", cwb.tx_active ? C->red : C->value, C->bg, HH_F_TINY);
-            }
-            /* thermometer icon + temperature (left of the battery group) */
-            lm_fill(215, 2, 2, 5, C->label);
-            lm_fill(214, 6, 4, 3, C->label);
-            lm_fill(215, 9, 2, 1, C->label);
-            lm_text(220, 2, t5, C->text, C->bg, HH_F_TINY);
-            lm_text(259, 2, v5, C->text, C->bg, HH_F_TINY);
-            /* battery: frame at x=302..317 + nub, proportional fill (3S Li-ion 9.6..12.6 V) */
-            lm_fill(306, 2, 9, 1, C->label);
-            lm_fill(306, 8, 9, 1, C->label);
-            lm_fill(305, 3, 1, 5, C->label);
-            lm_fill(315, 3, 1, 5, C->label);
-            lm_fill(316, 4, 2, 3, C->label);
-            {
-                uint32_t v = pwmt.voltage;
-                int frac = 0;
-                if (v > 960) frac = (int)((v - 960) * 100 / (1260 - 960));
-                if (frac < 0) frac = 0;
-                if (frac > 100) frac = 100;
-                int fw = (7 * frac) / 100;
-                if (frac > 0 && fw == 0) fw = 1;
-                if (fw > 0) lm_fill(307, 4, (uint16_t)fw, 3, vcol);
-            }
-        } else {
-            /* dark style: old layout (battery left, RX/TX, PWR, antenna+band, dBm/Hz, clock right) */
-            lm_fill(4, 2, 9, 1, C->label);
-            lm_fill(4, 8, 9, 1, C->label);
-            lm_fill(3, 3, 1, 5, C->label);
-            lm_fill(13, 3, 1, 5, C->label);
-            lm_fill(14, 4, 2, 3, C->label);
-            {
-                uint32_t v = pwmt.voltage;
-                int frac = 0;
-                if (v > 960) frac = (int)((v - 960) * 100 / (1260 - 960));
-                if (frac < 0) frac = 0;
-                if (frac > 100) frac = 100;
-                int fw = (7 * frac) / 100;
-                if (frac > 0 && fw == 0) fw = 1;
-                if (fw > 0) lm_fill(5, 4, (uint16_t)fw, 3, vcol);
-            }
-            lm_text(17, 2, v5, C->text, C->bg, HH_F_TINY);
-            lm_fill(54, 2, 2, 5, C->label);
-            lm_fill(53, 6, 4, 3, C->label);
-            lm_fill(54, 9, 2, 1, C->label);
-            lm_text(60, 2, t5, C->text, C->bg, HH_F_TINY);
-            {
-                uint16_t bc = tx ? C->red : C->green;
-                uint16_t bb = tx ? C->txbg : C->rxbg;
-                lm_round_rect(98, 1, 22, 10, 3, bc);
-                lm_round_rect(99, 2, 20, 8, 2, bb);
-                lm_text_c(99, 2, 20, tx ? "TX" : "RX", bc, bb, HH_F_TINY);
-            }
-            lm_text(122, 2, "PWR:", C->label, C->bg, HH_F_TINY);
-            lm_text(150, 2, p4, pcol, C->bg, HH_F_TINY);
-            lm_icon8(lm_ic_ant, 178, 2, C->label, C->bg);
-            lm_text(187, 2, band, C->text, C->bg, HH_F_TINY);
-        }
-        hh_end();
+        lm_top_draw_static(C, v5, t5, p4, band, vcol, pcol, tx, lm_style_blue());
     }
     if (dbm_changed && !lm_style_blue()) {
-        /* dBm/Hz text right aligned with its right edge at x=273 (the UTC clock HH:MM:SS in the
+        /* dBm/Hz text right aligned with its right edge at x=274 (the UTC clock HH:MM:SS in the
            condensed 4x7 font sits at x=278..317); when the band name reaches into the field or
            the text would not fit, the "/Hz" suffix is dropped, so nothing is overwritten */
         char tmp[16];
         snprintf(tmp, sizeof(tmp), "%s", dbmtxt);
         const int adv = (int)lm_adv(HH_F_TINY);
         const int right = 274;
-        int region_x;
-        if (lm_style_blue()) {
-            region_x = 182;                 /* right after the PWR value (no band text in classic style) */
-        } else {
-            region_x = 187 + (int)strlen(band) * adv + 1;
-            if (region_x < 208) region_x = 208;
-        }
+        int region_x = 187 + (int)strlen(band) * adv + 1;
+        if (region_x < 208) region_x = 208;
         if (strchr(tmp, '/') != NULL && region_x + (int)strlen(tmp) * adv > right) {
             char* sl = strchr(tmp, '/');
             if (sl != NULL) *sl = 0;
@@ -4490,12 +4630,24 @@ static void lm_draw_top(bool force)
         while (len > 1 && region_x + len * adv > right) {
             tmp[--len] = 0;
         }
-        const int tx = right - len * adv;
+        const int txp = right - len * adv;
         snprintf(lm.dbm_sig, sizeof(lm.dbm_sig), "%s", dbmtxt);
-        hh_begin();
-        if (tx > region_x) lm_fill((uint16_t)region_x, 2, (uint16_t)(tx - region_x), 8, C->bg);
-        hh_end();
-        lm_text((uint16_t)tx, 2, tmp, C->text, C->bg, HH_F_TINY);
+        if (txp >= region_x && region_x < LM_W) {
+            int w = right + 1 - region_x;           /* one pixel more: glyph cell is 8 px wide */
+            if (region_x + w > LM_W) w = LM_W - region_x;
+            if (w > 0) {
+                hh_begin();
+                UiLcdHy28_BulkPixel_OpenWrite((uint16_t)region_x, (uint16_t)w, 2, 8);
+                for (int j = 0; j < 8; j++) {
+                    uint16_t* row = lm_rowbuf;
+                    for (int k = 0; k < w; k++) row[k] = C->bg;
+                    lm_row_text_font(row, w, txp - region_x, 0, j, tmp, C->text, C->bg, HH_F_TINY);
+                    UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)w);
+                }
+                UiLcdHy28_BulkPixel_CloseWrite();
+                hh_end();
+            }
+        }
     }
     if (clk_changed) {
         /* UTC clock with seconds HH:MM:SS - condensed 4x8 font (5 px per char, 40 px wide),
@@ -4587,21 +4739,6 @@ static void lm_draw_panel(bool force)
     int cnt = (int)sm.s_count;
     if (cnt < 1) cnt = 1;
     if (cnt > 33) cnt = 33;
-    char read[10];
-    if (tx) {
-        float pwr = swrm.fwd_pwr;
-        if (!(pwr >= 0.0f)) pwr = 0.0f;
-        unsigned p10 = (unsigned)(pwr * 10.0f + 0.5f);
-        snprintf(read, sizeof(read), "%u.%uW", p10 / 10u, p10 % 10u);
-    } else if (cnt >= 18) {
-        int over = (cnt - 18) * 5;
-        if (over == 0) snprintf(read, sizeof(read), "S9");
-        else snprintf(read, sizeof(read), "S9+%d", over);
-    } else if (cnt & 1) {
-        snprintf(read, sizeof(read), "S%d.5", cnt / 2);
-    } else {
-        snprintf(read, sizeof(read), "S%d", cnt / 2);
-    }
     uint16_t pos = lm_sm_pos((uint32_t)cnt);
     float pwr = swrm.fwd_pwr;
     if (!(pwr >= 0.0f)) pwr = 0.0f;
@@ -4629,41 +4766,56 @@ static void lm_draw_panel(bool force)
         snprintf(swr_txt, sizeof(swr_txt), "--");
         snprintf(pwr_txt, sizeof(pwr_txt), "--");
     }
-    char sig[48];
-    snprintf(sig, sizeof(sig), "%d|%u|%s|%s|%s", tx ? 1 : 0, (unsigned)pos, swr_txt, pwr_txt, read);
-    if (!force && strcmp(sig, lm.meter_sig) == 0) return;
-    snprintf(lm.meter_sig, sizeof(lm.meter_sig), "%s", sig);
 
     /* main bar: 36 segments, 4 px + 1 px gap = 180 px (background of remaining column = panel);
-       streamed row by row through lm_rowbuf (no dedicated bar buffer) */
-    const int fill_seg = ((int)pos * LM_SM_NSEG + 500) / 1000;
-    hh_begin();
-    UiLcdHy28_BulkPixel_OpenWrite(LM_SM_BX, LM_SM_BW, LM_SM_BY, LM_SM_BH);
-    for (int j = 0; j < LM_SM_BH; j++) {
-        uint16_t* row = lm_rowbuf;
-        for (int k = 0; k < LM_SM_BW; k++) {
-            int seg = k / 5;
-            int within = k % 5;
-            if (seg >= LM_SM_NSEG || within >= 4) row[k] = C->card;       /* gap / panel bg */
-            else row[k] = (seg < fill_seg) ? C->smfill : C->track;
+       streamed row by row through lm_rowbuf in ONE bulk window. Redrawn only when the bar
+       position/mode changes (the S-meter moves with any received audio, so the labels and the
+       SWR/PWR numbers are NOT touched here anymore). */
+    char barsig[24];
+    snprintf(barsig, sizeof(barsig), "%d|%u", tx ? 1 : 0, (unsigned)pos);
+    if (force || strcmp(barsig, lm.meter_bar_sig) != 0) {
+        snprintf(lm.meter_bar_sig, sizeof(lm.meter_bar_sig), "%s", barsig);
+        const int fill_seg = ((int)pos * LM_SM_NSEG + 500) / 1000;
+        hh_begin();
+        UiLcdHy28_BulkPixel_OpenWrite(LM_SM_BX, LM_SM_BW, LM_SM_BY, LM_SM_BH);
+        for (int j = 0; j < LM_SM_BH; j++) {
+            uint16_t* row = lm_rowbuf;
+            for (int k = 0; k < LM_SM_BW; k++) {
+                int seg = k / 5;
+                int within = k % 5;
+                if (seg >= LM_SM_NSEG || within >= 4) row[k] = C->card;       /* gap / panel bg */
+                else row[k] = (seg < fill_seg) ? C->smfill : C->track;
+            }
+            UiLcdHy28_BulkPixel_PutBuffer(row, LM_SM_BW);
         }
-        UiLcdHy28_BulkPixel_PutBuffer(row, LM_SM_BW);
+        UiLcdHy28_BulkPixel_CloseWrite();
+        hh_end();
     }
-    UiLcdHy28_BulkPixel_CloseWrite();
 
     /* SWR / PWR on ONE line at the right of the panel: tiny grey labels + bold numbers in
-       fixed fields (right aligned, opaque spaces overwrite an old longer value) */
-    {
-        const uint16_t bx = 198;                    /* block 198..316 */
+       fixed fields (right aligned, opaque spaces overwrite an old longer value). Labels are
+       static (drawn once / on full redraw); numbers only when their text or colour changes. */
+    const uint16_t bx = 198;                    /* block 198..316 */
+    if (force || !lm.meter_lab_seen) {
+        lm.meter_lab_seen = 1;
+        hh_begin();
+        lm_text(bx, 23, "SWR", C->label, C->card, HH_F_TINY);
+        lm_text((uint16_t)(bx + 55), 23, "PWR", C->label, C->card, HH_F_TINY);
+        hh_end();
+    }
+    char txtsig[48];
+    snprintf(txtsig, sizeof(txtsig), "%d|%s|%s|%u|%u", tx ? 1 : 0, swr_txt, pwr_txt,
+             (unsigned)swr_col, (unsigned)pwr_col);
+    if (force || strcmp(txtsig, lm.meter_txt_sig) != 0) {
         char fs[8], fp[10];
         snprintf(fs, sizeof(fs), "%3s", swr_txt);
         snprintf(fp, sizeof(fp), "%5s", pwr_txt);
-        lm_text(bx, 23, "SWR", C->label, C->card, HH_F_TINY);
+        snprintf(lm.meter_txt_sig, sizeof(lm.meter_txt_sig), "%s", txtsig);
+        hh_begin();
         lm_text((uint16_t)(bx + 23), 21, fs, swr_col, C->card, HH_F_SMALL);
-        lm_text((uint16_t)(bx + 55), 23, "PWR", C->label, C->card, HH_F_TINY);
         lm_text((uint16_t)(bx + 78), 21, fp, pwr_col, C->card, HH_F_SMALL);
+        hh_end();
     }
-    hh_end();
 }
 
 /* ------------------------------------------------------- frequency block */
@@ -5015,6 +5167,7 @@ static void lm_chips_invalidate_sigs(void)
     lm.bw_sig[0] = 0; lm.st_sig[0] = 0; lm.agc_sig[0] = 0; lm.dsp_sig[0] = 0;
     lm.encsig[0][0] = 0; lm.encsig[1][0] = 0; lm.encsig[2][0] = 0;
     lm.enc_grp_sig[0] = 0;
+    for (int i = 0; i < 7; i++) lm.bchip_sig[i][0] = 0;
     lm.enc_has_last = 0;
     lm.chip_rects_valid = 0;
 }
@@ -5274,6 +5427,37 @@ static void lm_bchips_layout(lm_bchips_t* c)
     }
 }
 
+/* one classic-blue chip (framed cell + condensed label/value) composed row by row and written
+   in ONE bulk window - the chip is replaced atomically, without clearing the whole chip row */
+static void lm_bchip_draw(const lm_cols_t* C, const lm_bchips_t* c, int i, bool is_lit)
+{
+    const uint16_t bx = c->x[i], bw = c->w[i];
+    const uint16_t brd = is_lit ? C->value : C->cardbrd;
+    const uint16_t fil = is_lit ? C->value : C->card;
+    const uint16_t lfg = is_lit ? C->bg : C->label;
+    uint16_t vfg = is_lit ? C->bg : C->text;
+    if (i == 2 && !is_lit && agc_wdsp_conf.mode == 5) vfg = C->red;
+    if (i >= 4 && !is_lit && c->enc_style[i - 4] == 1) vfg = C->dimtxt;
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite(bx, bw, LM_BC_Y, LM_BC_H);
+    for (int j = 0; j < LM_BC_H; j++) {
+        uint16_t* row = lm_rowbuf;
+        for (int k = 0; k < (int)bw; k++) row[k] = fil;
+        lm_row_pill(row, (int)bw, 0, 0, (int)bw, LM_BC_H, 3, j, brd, fil, C->bg);
+        const int jr = j - 2;
+        if (jr >= 0 && jr < 8) {
+            lm_row_text_cf(row, (int)bw, (int)c->lx[i] - (int)bx, jr, c->lbl[i], lfg, fil);
+            lm_row_text_cf(row, (int)bw, (int)c->vx[i] - (int)bx, jr, c->val[i], vfg, fil);
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)bw);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+/* classic style: info chips as framed cells on ONE row. Every chip has its own signature; only
+   the chip that changed is redrawn (one atomic bulk window per chip), so turning the encoders
+   (AFG/RFG/WPM change at encoder speed) or toggling a chip never flashes the whole row. */
 static void lm_draw_chips_blue(const lm_cols_t* C)
 {
     lm_bchips_t c;
@@ -5285,29 +5469,15 @@ static void lm_draw_chips_blue(const lm_cols_t* C)
         lm.chip_lit == LM_CHIP_AGC,
         lm.chip_lit == LM_CHIP_DSP
     };
-    char sig[128];
-    snprintf(sig, sizeof(sig), "%s%s|%s%s|%s%s|%s%s|%s%s|%s%s|%s%s|%d%d%d%d|%d%d%d",
-             c.lbl[0], c.val[0], c.lbl[1], c.val[1], c.lbl[2], c.val[2], c.lbl[3], c.val[3],
-             c.lbl[4], c.val[4], c.lbl[5], c.val[5], c.lbl[6], c.val[6],
-             lit[0] ? 1 : 0, lit[1] ? 1 : 0, lit[2] ? 1 : 0, lit[3] ? 1 : 0,
-             (int)c.enc_style[0], (int)c.enc_style[1], (int)c.enc_style[2]);
-    if (strcmp(sig, lm.enc_grp_sig) == 0) return;
-    snprintf(lm.enc_grp_sig, sizeof(lm.enc_grp_sig), "%s", sig);
-    hh_begin();
-    lm_fill(0, LM_BC_Y - 1, LM_W, LM_BC_H + 2, C->bg);
-    hh_end();
     for (int i = 0; i < 7; i++) {
         const bool is_lit = (i < 4) ? lit[i] : (c.enc_style[i - 4] >= 2);
-        const uint16_t bx = c.x[i], bw = c.w[i];
-        if (is_lit) lm_round_panel(bx, LM_BC_Y, bw, LM_BC_H, 3, C->value, C->value, C->bg);
-        else lm_round_panel(bx, LM_BC_Y, bw, LM_BC_H, 3, C->cardbrd, C->card, C->bg);
-        const uint16_t lbg = is_lit ? C->value : C->card;
-        const uint16_t lfg = is_lit ? C->bg : C->label;
-        uint16_t vfg = is_lit ? C->bg : C->text;
-        if (i == 2 && !is_lit && agc_wdsp_conf.mode == 5) vfg = C->red;
-        if (i >= 4 && !is_lit && c.enc_style[i - 4] == 1) vfg = C->dimtxt;
-        lm_text_cf(c.lx[i], (uint16_t)(LM_BC_Y + 2), c.lbl[i], lfg, lbg);
-        lm_text_cf(c.vx[i], (uint16_t)(LM_BC_Y + 2), c.val[i], vfg, lbg);
+        char sig[36];
+        snprintf(sig, sizeof(sig), "%s|%s|%d|%d|%d", c.lbl[i], c.val[i], is_lit ? 1 : 0,
+                 (i == 2 && agc_wdsp_conf.mode == 5) ? 1 : 0,
+                 (i >= 4) ? (int)c.enc_style[i - 4] : 0);
+        if (strcmp(sig, lm.bchip_sig[i]) == 0) continue;
+        snprintf(lm.bchip_sig[i], sizeof(lm.bchip_sig[i]), "%s", sig);
+        lm_bchip_draw(C, &c, i, is_lit);
     }
 }
 
@@ -5868,15 +6038,28 @@ static void lm_draw_ruler(bool force)
     if (!force && strcmp(sig, lm.ruler_sig) == 0) return;
     snprintf(lm.ruler_sig, sizeof(lm.ruler_sig), "%s", sig);
 
-    hh_begin();
-    lm_fill(0, ry, LM_W, LM_RULER_H, C->rulbg);
-    lm_fill(0, ry, LM_W, 1, C->rulbrd);
-    lm_fill(0, (uint16_t)(ry + LM_RULER_H - 1), LM_W, 1, C->rulbrd);
+    /* the whole ruler strip (background, border rows and the labels baked in) is composed row
+       by row and written in ONE bulk window: tuning the radio no longer flashes the ruler
+       blank between the background fill and the per-character text windows */
+    const sFONT* cf = UiLcdHy28_Font(HH_F_SMALL);
+    const int ty = (LM_RULER_H - (int)cf->Height) / 2;
     const int center = (n == 5) ? 2 : 1;
-    for (int i = 0; i < n; i++) {
-        lm_text(lab[i].x, (uint16_t)(ry + (LM_RULER_H - 12) / 2), lab[i].txt,
-                (i == center) ? C->text : C->label, C->rulbg, HH_F_SMALL);
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, ry, LM_RULER_H);
+    for (int j = 0; j < LM_RULER_H; j++) {
+        uint16_t* row = lm_rowbuf;
+        const uint16_t base = (j == 0 || j == LM_RULER_H - 1) ? C->rulbrd : C->rulbg;
+        for (int x = 0; x < LM_W; x++) row[x] = base;
+        if (j >= ty && j < ty + (int)cf->Height) {
+            const int jr = j - ty;
+            for (int i = 0; i < n; i++) {
+                lm_rowbuf_text(row, lab[i].x, jr, lab[i].txt,
+                               (i == center) ? C->text : C->label, base, cf);
+            }
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(row, LM_W);
     }
+    UiLcdHy28_BulkPixel_CloseWrite();
     hh_end();
 }
 
@@ -5901,14 +6084,15 @@ static void lm_decoder_text(char* out, size_t n, bool* show)
     snap[i] = 0;
     __set_PRIMASK(primask);
     int len = (int)strlen(snap);
-    const int maxch = 44;               /* 44 chars x 7 px = 308 px */
+    const int maxch = 45;               /* 45 chars x 7 px advance (last glyph ends at x=315) */
     const char* start = snap;
     if (len > maxch) start += (len - maxch);
     snprintf(out, n, "%s", start);
 }
 
 /* clear=true: full strip redraw (layout change); clear=false: the text is drawn as a fixed
-   44-char padded field over its old pixels (no background fill = no flicker while decoding) */
+   45-char padded field from the very left edge (x=0) over its old pixels in ONE bulk window
+   (lm_text) - no left gap, and no flicker while the decoder updates at audio speed */
 static void lm_draw_decoder(uint16_t y0, bool clear)
 {
     const lm_cols_t* C = lm_cols_main();
@@ -5921,8 +6105,8 @@ static void lm_draw_decoder(uint16_t y0, bool clear)
     if (clear) lm_fill(0, y0, LM_W, LM_DEC_H, C->specbg);
     {
         char field[52];
-        lm_pad_field(field, sizeof(field), (show ? txt : ""), 44);
-        lm_text(4, (uint16_t)(y0 + 2), field, C->dec, C->specbg, HH_F_TINY);
+        lm_pad_field(field, sizeof(field), (show ? txt : ""), 45);
+        lm_text(0, (uint16_t)(y0 + 2), field, C->dec, C->specbg, HH_F_TINY);
     }
     hh_end();
 }
@@ -6703,7 +6887,9 @@ static void lm_draw_all(void)
     lm.clock_sig[0] = 0;
     lm.freq_sig[0] = 0;
     lm.mode_sig[0] = 0;
-    lm.meter_sig[0] = 0;
+    lm.meter_bar_sig[0] = 0;
+    lm.meter_txt_sig[0] = 0;
+    lm.meter_lab_seen = 0;
     lm.ruler_sig[0] = 0;
     lm.dec_shown[0] = 0;
     lm.dec_show_seen = 0xFF;
