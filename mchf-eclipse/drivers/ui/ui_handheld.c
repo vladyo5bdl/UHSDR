@@ -11470,6 +11470,10 @@ static void lm_wrx_open(void)
         if (f != 0) df.tune_new = f;
         lm_ft8_force_usb_12k();
     }
+    /* the WSPR receiver reuses the FT8/FT4 scratch buffers: make sure those decoders are
+       stopped even if the page was reached from an unusual navigation path */
+    Ft8_RxStop();
+    Sstv_RxStop();
     WsprRxStart();
     lm.screen = LM_SCREEN_WSPRRX;
     wrxu.page = 0;

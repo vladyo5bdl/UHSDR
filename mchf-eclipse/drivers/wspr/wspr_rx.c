@@ -23,21 +23,25 @@
 #define WRX_SYM         128                 /* samples per symbol at 187.5 Hz (0.6827 s) */
 #define WRX_NSYM        162
 #define WRX_NN          (WRX_NSYM * WRX_SYM)  /* 20736 samples = 110.592 s */
-#define WRX_BB_MAX      21184               /* stored complex samples (~113 s): search span 448 samples = 2.39 s */
+/* Stored complex samples: 21624 = 115.328 s. The two first decimation filter states moved
+   to CCM RAM, freeing 512 bytes in the shared scratch buffer for +440 samples (~2.35 s) of
+   extra capture slack. Together with a trigger placed WRX_TRIG_EARLY_MS before the even
+   minute this centres the UTC clock tolerance at roughly +-2.4 s instead of -1.2..+1.3 s. */
+#define WRX_BB_MAX      21624
 #define WRX_MAX_OFF     (WRX_BB_MAX - WRX_NN)
 #define WRX_OFF_STEP    8                   /* 42.7 ms timing grid */
-#define WRX_PACKED      ((WRX_BB_MAX * 3) / 2)   /* 12 bit per complex sample: 31776 bytes */
+#define WRX_PACKED      ((WRX_BB_MAX * 3) / 2)   /* 12 bit per complex sample: 32436 bytes */
 #define WRX_FFT         256
 #define WRX_BIN_HZ      (WRX_FS_BB / (float)WRX_FFT)       /* 0.732421875 Hz */
 #define WRX_TONE_HZ     (12000.0f / 8192.0f)               /* 1.46484375 Hz */
 #define WRX_GAIN        60.0f
-#define WRX_TRIG_MS     150u                /* start capture 0.15 s AFTER the even UTC minute (radio clock) */
-#define WRX_TRIG_LATE_MS 1000u              /* a delayed tick (e.g. decode overrun) still starts within this */
+#define WRX_TRIG_EARLY_MS 1065u             /* capture starts 1.065 s BEFORE the even UTC minute (radio clock) */
+#define WRX_TRIG_WIN_MS   250u              /* accept a slightly late main-loop tick within this window */
 /* capture start -> nominal WSPR signal start (+1.0 s after the even minute) when the clock is exact UTC */
-#define WRX_NOMINAL_DELAY_MS (1000.0f - (float)WRX_TRIG_MS)
+#define WRX_NOMINAL_DELAY_MS (1000.0f + (float)WRX_TRIG_EARLY_MS)
 #define WRX_FILTER_DELAY_MS 266.3f          /* linear-phase delay of the three decimation FIRs */
 
-#define WRX_MAIN_NEED   (WRX_PACKED + 2 + 16 + WRX_FFT * 8 + WRX_NSYM * 4 + 2048 + 32)
+#define WRX_MAIN_NEED   (WRX_PACKED + 16 + WRX_FFT * 8 + WRX_NSYM * 4 + WRX_DEC_SIZE + 1536)
 #define WRX_AUX_NEED    (256 * 4 * 3 + 256 + 128 * 8 + 16)
 
 /* decimation FIRs (int16 Q15, sum = 32767, Blackman windowed sinc; designed offline) */
@@ -77,6 +81,11 @@ static const uint8_t wrx_sync_bytes[21] = {
 
 typedef struct { float r[32], i[32]; } wrx_fil32_t;
 typedef struct { float r[192], i[192]; } wrx_fil192_t;
+
+/* stage 1 and 2 filter states (512 B) live in CCM RAM: this frees enough of the shared
+   FT8 scratch buffer to lengthen the WSPR capture window by ~2.35 s */
+static wrx_fil32_t wrx_f1_ccm __attribute__((section(".ccm")));
+static wrx_fil32_t wrx_f2_ccm __attribute__((section(".ccm")));
 
 /* scratch pointers (inside the shared FT8 buffers) */
 static uint8_t*      wrx_pk;
@@ -137,6 +146,7 @@ static uint8_t           wrx_pack_nb;
 static uint8_t  wrx_state;               /* 0 waiting, 1 capturing, 2 decode pending/decoding */
 static uint32_t wrx_slot_min;
 static uint8_t  wrx_slot_hour;
+static uint8_t  wrx_trig_guard;          /* minute whose capture was already started */
 static wspr_rx_msg_t wrx_msgs[8];
 static uint8_t  wrx_count;
 /* cumulative log of every decode across slots (ring, newest at wrx_log_head-1) */
@@ -743,6 +753,7 @@ void WsprRxStart(void)
     wrx_have_result = 0;
     wrx_nsamp = 0;
     wrx_slot_min = 0xFF;                    /* no slot triggered yet (minute guard in WsprRxTask) */
+    wrx_trig_guard = 0xFF;
     wrx_audio_ok = 0;
     wrx_last_audio_tick = ts.sysclock - 1000u;
     wrx_dec = 0;
@@ -750,7 +761,7 @@ void WsprRxStart(void)
     uint32_t sz = 0, asz = 0;
     uint8_t* base = Ft8_ScratchBuffer(&sz);
     uint8_t* aux = Ft8_AuxScratchBuffer(&asz);
-    if (base == 0 || aux == 0 || sz < (uint32_t)WRX_MAIN_NEED + 64u || asz < (uint32_t)WRX_AUX_NEED + 64u) {
+    if (base == 0 || aux == 0 || sz < (uint32_t)WRX_MAIN_NEED || asz < (uint32_t)WRX_AUX_NEED + 64u) {
         return;
     }
     uintptr_t p = (uintptr_t)base;
@@ -758,16 +769,16 @@ void WsprRxStart(void)
     p = (p + 3u) & ~(uintptr_t)3u;
     wrx_pk = (uint8_t*)p; p += WRX_PACKED + 2;
     p = (p + 3u) & ~(uintptr_t)3u;
-    if (p + WRX_FFT * 8u + WRX_NSYM * 4u + WRX_DEC_SIZE + 2048u + 16u > end) return;
+    if (p + WRX_FFT * 8u + WRX_NSYM * 4u + WRX_DEC_SIZE + sizeof(wrx_fil192_t) + 16u > end) return;
     wrx_fftr = (float*)p; p += WRX_FFT * 4u;
     wrx_ffti = (float*)p; p += WRX_FFT * 4u;
     wrx_metrics = (int16_t*)p; p += WRX_NSYM * 4u;
     p = (p + 3u) & ~(uintptr_t)3u;
-    if (p + WRX_DEC_SIZE + sizeof(wrx_fil32_t) * 2u + sizeof(wrx_fil192_t) > end) return;
+    if (p + WRX_DEC_SIZE + sizeof(wrx_fil192_t) + 16u > end) return;
     wrx_dec = (wrx_dec_t*)p; p += WRX_DEC_SIZE;
     memset(wrx_dec, 0, sizeof(wrx_dec_t));
-    wrx_f1 = (wrx_fil32_t*)p; p += sizeof(wrx_fil32_t);
-    wrx_f2 = (wrx_fil32_t*)p; p += sizeof(wrx_fil32_t);
+    wrx_f1 = &wrx_f1_ccm;
+    wrx_f2 = &wrx_f2_ccm;
     wrx_f3 = (wrx_fil192_t*)p; p += sizeof(wrx_fil192_t);
     if (p > end) return;
 
@@ -818,17 +829,19 @@ void WsprRxTask(void)
         uint8_t h = 0, m = 0, s = 0;
         UiSwClock_GetUtc(0, 0, 0, &h, &m, &s);
         const uint32_t ms = (uint32_t)s * 1000u + UiSwClock_GetMsFrac();
-        /* WSPR transmissions start at even UTC minutes (+1 s) and last 110.6 s. The capture starts
-           WRX_TRIG_MS INTO the even minute by the radio's UTC clock and lasts 113 s: the buffer has
-           2.39 s of slack after the transmission, so the timing search covers a clock that is about
-           1.1 s BEHIND to 1.3 s AHEAD of real UTC. (Starting 0.3 s BEFORE the even minute left only
-           ~0.8 s for a clock running ahead: a hand-set clock 1 s fast put the signal start past the
-           search span and the slot decoded 0 messages.) The minute guard stops a re-trigger when the
-           decode ends inside the same even minute; a delayed tick (decode overrun) still starts the
-           capture if it is less than WRX_TRIG_LATE_MS into the minute. */
-        if ((m & 1u) == 0u && ms >= WRX_TRIG_MS && ms <= WRX_TRIG_LATE_MS && wrx_slot_min != m) {
-            wrx_slot_min = m;
-            wrx_slot_hour = h;
+        /* WSPR transmissions start at even UTC minutes (+1 s) and last 110.6 s. The capture
+           starts WRX_TRIG_EARLY_MS BEFORE the even minute (end of the preceding odd minute) by
+           the radio's UTC clock and lasts 115.3 s: the timing search then covers a clock that is
+           about 2.4 s BEHIND to 2.4 s AHEAD of real UTC (previously only -1.2..+1.3 s; the
+           earlier confirmed decode had dt +1182 ms, right at the old edge, so a clock a little
+           ahead stopped decoding completely). The guard stops a re-trigger within the same odd
+           minute; a delayed main-loop tick is accepted only inside a short window so the
+           nominal capture time stays accurate for the DT clock correction. */
+        const uint32_t trig_at = 60000u - WRX_TRIG_EARLY_MS;
+        if ((m & 1u) != 0u && ms >= trig_at && ms <= trig_at + WRX_TRIG_WIN_MS && wrx_trig_guard != m) {
+            wrx_trig_guard = m;
+            wrx_slot_min = (uint32_t)((m + 1u) % 60u);
+            wrx_slot_hour = (m == 59u) ? (uint8_t)((h + 1u) % 24u) : h;
             wrx_begin_capture();
         }
     } else if (wrx_state == 1) {
