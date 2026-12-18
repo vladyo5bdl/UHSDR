@@ -11262,7 +11262,15 @@ static void lm_wrx_draw_progress(bool force)
     const char* stt = (st.state == 1) ? "Listening..." : (st.state == 2) ? "Decoding..." : "Waiting...";
     char left[48], lf[40], right[16];
     snprintf(left, sizeof(left), "Decoded %d / %s", logn, stt);
-    snprintf(right, sizeof(right), "%ds/120s", (st.state == 1) ? ((int)st.capture_pct * 120 / 100) : 0);
+    /* actual capture length is 115.3 s (not the 120 s slot period): show elapsed/total
+       against 115 s and keep 115/115 during decoding instead of jumping back to 0/120 */
+    {
+        const int cap_total = 115;
+        int sec = 0;
+        if (st.state == 1) sec = ((int)st.capture_pct * cap_total + 50) / 100;
+        else if (st.state == 2) sec = cap_total;
+        snprintf(right, sizeof(right), "%ds/%ds", sec, cap_total);
+    }
     const int pct = (st.state == 1) ? (int)st.capture_pct : ((st.state == 2) ? 100 : 0);
     char sig[80];
     snprintf(sig, sizeof(sig), "%s|%d|%s|%u", left, pct, right, (unsigned)st.state);
