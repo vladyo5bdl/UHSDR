@@ -9,10 +9,9 @@
  **   and decoded with the Fano sequential decoder (K=32, rate 1/2). The result is   **
  **   call, grid, dBm, SNR, audio frequency and time offset of each station heard.   **
  **   The transmission starts 1 s after an even UTC minute and lasts 110.6 s; the    **
- **   software UTC clock (UiSwClock) starts the capture 1.065 s BEFORE the even      **
- **   minute and stores 115.3 s, so the timing search covers a clock that is about   **
- **   +-2.4 s off real UTC. Decoding runs after the slot (time-sliced in the main    **
- **   loop, no UI/clock freeze).                                                     **
+ **   software UTC clock (UiSwClock) starts the capture 0.15 s INTO the even minute  **
+ **   so the timing search covers a clock that is ~1.1 s behind or ~1.3 s ahead of   **
+ **   real UTC. Decoding runs after the slot (a few seconds in the main loop).       **
  ************************************************************************************/
 #ifndef WSPR_RX_H_
 #define WSPR_RX_H_

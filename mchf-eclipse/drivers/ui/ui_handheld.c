@@ -10564,10 +10564,9 @@ static void lm_wspr_draw_button(int i, bool force)
     lm_wspr_btn_label(i, lab, sizeof(lab));
     wspr_tx_status_t st;
     WsprTx_Status(&st);
-    /* all WSPR TX buttons stay in the normal style (TUNE keeps its cyan accent); TX ON and
-       TX NOW are coloured amber only while pressed (lm_tap_flash), not permanently */
-    const uint8_t style = 0;
-    (void)st;
+    /* TX ON is solid yellow while the transmitter is armed (pressed/on); all other states
+       stay normal (TUNE keeps its cyan accent, TX NOW uses the amber tap flash) */
+    const uint8_t style = (i == 4 && st.armed) ? 2u : 0u;
     char sig[24];
     snprintf(sig, sizeof(sig), "%s|%u", lab, (unsigned)style);
     if (!force && strcmp(sig, lmw.btn_sig[i]) == 0) return;
@@ -11187,13 +11186,17 @@ static void lm_wrx_draw_info(bool force)
     if (!st.audio_ok) {
         snprintf(line, sizeof(line), "NO AUDIO! (USB + 12 kHz, tap TUNE)");
         col = LM_COL_ORANGE;
+    } else if (st.state == 1) {
+        snprintf(line, sizeof(line), "LISTENING  UTC %02u:%02u:%02u  %s %s",
+                 (unsigned)h, (unsigned)m, (unsigned)s, bname, usb);
+    } else if (st.state == 2) {
+        snprintf(line, sizeof(line), "DECODING   UTC %02u:%02u:%02u  %s %s",
+                 (unsigned)h, (unsigned)m, (unsigned)s, bname, usb);
+        col = LM_COL_VALUE;
     } else if (st.have_result) {
-        snprintf(line, sizeof(line), "LAST SLOT %02u: %u msg(s)  UTC %02u:%02u:%02u  %s %s",
+        snprintf(line, sizeof(line), "LAST SLOT %02u: %u msg(s) UTC %02u:%02u:%02u %s %s",
                  (unsigned)st.slot_min, (unsigned)st.count, (unsigned)h, (unsigned)m, (unsigned)s, bname, usb);
         if (st.count != 0) col = LM_COL_GREEN;
-    } else if (st.state == 1) {
-        snprintf(line, sizeof(line), "LISTENING  UTC %02u:%02u:%02u  %s %s  even min",
-                 (unsigned)h, (unsigned)m, (unsigned)s, bname, usb);
     } else {
         snprintf(line, sizeof(line), "WAITING even UTC minute  UTC %02u:%02u:%02u  %s %s",
                  (unsigned)h, (unsigned)m, (unsigned)s, bname, usb);
@@ -11262,10 +11265,10 @@ static void lm_wrx_draw_progress(bool force)
     const char* stt = (st.state == 1) ? "Listening..." : (st.state == 2) ? "Decoding..." : "Waiting...";
     char left[48], lf[40], right[16];
     snprintf(left, sizeof(left), "Decoded %d / %s", logn, stt);
-    /* actual capture length is 115.3 s (not the 120 s slot period): show elapsed/total
-       against 115 s and keep 115/115 during decoding instead of jumping back to 0/120 */
+    /* actual capture length is 113 s (not the 120 s slot period): show elapsed/total
+       against 113 s and keep 113/113 while decoding instead of jumping back to 0/120 */
     {
-        const int cap_total = 115;
+        const int cap_total = 113;
         int sec = 0;
         if (st.state == 1) sec = ((int)st.capture_pct * cap_total + 50) / 100;
         else if (st.state == 2) sec = cap_total;
@@ -11278,7 +11281,14 @@ static void lm_wrx_draw_progress(bool force)
     snprintf(wrxu.prog_sig, sizeof(wrxu.prog_sig), "%s", sig);
     lm_pad_field(lf, sizeof(lf), left, 26);
     lm_text(6, LM_WRX_PROG_Y, lf, LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
-    lm_text_r(314, LM_WRX_PROG_Y, right, LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
+    {
+        /* fixed 9-character field (x=251..314), right-aligned inside it: old leading digits
+           ("11" from 118s/120s) were left on the LCD when the string got shorter and made the
+           label read 110s/120s / 120s/120s; the opaque field now clears every old digit */
+        char rf[16];
+        snprintf(rf, sizeof(rf), "%9s", right);
+        lm_text(251, LM_WRX_PROG_Y, rf, LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
+    }
     {
         const int fill = (pct * 10) / 100;
         hh_begin();
