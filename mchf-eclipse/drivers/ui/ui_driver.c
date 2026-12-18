@@ -599,10 +599,33 @@ static void   UiDriver_LcdDimmingProcessTimer(void) {
 }
 
 static char ui_txt_msg_buffer[MSG_BUFFER_SIZE];
+/* store the full modern decoder line (45 chars) plus history instead of only the 37 chars of the
+   classic 320x240 line - the modern UI draws a right-aligned 45-char strip and takes its tail */
+#define UI_TXT_MSG_MAX (MSG_BUFFER_SIZE - 1)
 
 static int ui_txt_msg_idx= 0;
 static bool ui_txt_msg_update = false;
 static uint32_t ui_txt_msg_gen = 0;     /* bumped on every decoded character: lets the handheld screen redraw */
+
+/* print the classic decoder line for the current layout: only the last TextMsg_buffer_max
+   characters, padded with spaces, so the wider modern buffer cannot wrap on the classic screen */
+static void ui_txt_msg_print_line(void)
+{
+    char line[MSG_BUFFER_SIZE];
+    int max = (int)ts.Layout->TextMsg_buffer_max;
+    if (max < 1) max = 1;
+    if (max >= (int)sizeof(line)) max = (int)sizeof(line) - 1;
+    const int len = (int)strlen(ui_txt_msg_buffer);
+    const char* src = ui_txt_msg_buffer;
+    int l = len;
+    if (l > max) { src += (l - max); l = max; }
+    int i = 0;
+    for (; i < l; i++) line[i] = src[i];
+    for (; i < max; i++) line[i] = ' ';
+    line[max] = 0;
+    UiLcdHy28_PrintText(ts.Layout->TextMsgLine.x, ts.Layout->TextMsgLine.y, line,
+                        sd.txt_colour, Black, ts.Layout->TextMsg_font);
+}
 
 /* handheld screen access to the decoder text line (CW decoder, RTTY, PSK, FreeDV) */
 const char* UiDriver_TextMsgGet(void)
@@ -623,19 +646,13 @@ void UiDriver_RIT_Reset() {
 void UiDriver_TextMsgClear() {
 	uint32_t fillcnt;
 
-	for (fillcnt=0; fillcnt < ts.Layout->TextMsg_buffer_max; fillcnt++) {
+	for (fillcnt=0; fillcnt < UI_TXT_MSG_MAX; fillcnt++) {
 		ui_txt_msg_buffer[fillcnt]=' ';
 	}
 
 	ui_txt_msg_buffer[fillcnt]='\0';
 
-    UiLcdHy28_PrintText(
-        ts.Layout->TextMsgLine.x,
-        ts.Layout->TextMsgLine.y,
-        ui_txt_msg_buffer,
-        sd.txt_colour, Black,
-        ts.Layout->TextMsg_font
-    );
+    ui_txt_msg_print_line();
 
     ui_txt_msg_idx = 0;
     ui_txt_msg_update = true;
@@ -649,19 +666,13 @@ void UiDriver_TextMsgDisplay() {
         if (ui_txt_msg_idx==0) {
         	uint32_t fillcnt;
 
-        	for (fillcnt=0; fillcnt < ts.Layout->TextMsg_buffer_max; fillcnt++) {
+        	for (fillcnt=0; fillcnt < UI_TXT_MSG_MAX; fillcnt++) {
         		ui_txt_msg_buffer[fillcnt]=' ';
         	}
         	ui_txt_msg_buffer[fillcnt]='\0';
         }
 
-        UiLcdHy28_PrintText(
-            ts.Layout->TextMsgLine.x,
-            ts.Layout->TextMsgLine.y,
-            ui_txt_msg_buffer,
-            sd.txt_colour, Black,
-            ts.Layout->TextMsg_font
-        );
+        ui_txt_msg_print_line();
     }
 }
 
@@ -672,7 +683,7 @@ void UiDriver_TextMsgPutChar(char ch)
         ui_txt_msg_idx=0;
     	ui_txt_msg_buffer[ui_txt_msg_idx] = '\0';
     }
-    else if (ui_txt_msg_idx < (ts.Layout->TextMsg_buffer_max))
+    else if (ui_txt_msg_idx < UI_TXT_MSG_MAX)
     {
         ui_txt_msg_idx++;
     	ui_txt_msg_buffer[ui_txt_msg_idx] = '\0'; // set the line end before we add the character prevents unterminated strings
@@ -680,11 +691,12 @@ void UiDriver_TextMsgPutChar(char ch)
     }
     else
     {
-        for (int shift_count = 0;shift_count < (ts.Layout->TextMsg_buffer_max-1);shift_count++)
+        for (int shift_count = 0;shift_count < (UI_TXT_MSG_MAX-1);shift_count++)
         {
             ui_txt_msg_buffer[shift_count]=ui_txt_msg_buffer[shift_count+1];
         }
-        ui_txt_msg_buffer[ts.Layout->TextMsg_buffer_max-1]=ch;
+        ui_txt_msg_buffer[UI_TXT_MSG_MAX-1]=ch;
+        ui_txt_msg_buffer[UI_TXT_MSG_MAX]='\0';
     }
     ui_txt_msg_update = true;
     ui_txt_msg_gen++;
