@@ -93,6 +93,33 @@ static float*        wrx_p;
 static float*        wrx_twr;
 static float*        wrx_twi;
 
+/* incremental decode state (carved from the free tail of the shared FT8 scratch buffer):
+   the decode is split into small steps run from the main loop so the UI/UTC clock never
+   freezes for seconds at the end of a slot (Fano decoder runs a bounded number of visits
+   per call, the 57 timing offsets are processed a few per call). */
+typedef struct {
+    int32_t  f_cum[82];
+    uint32_t f_reg[82];
+    uint32_t f_tried[3];
+    uint32_t f_bits[3];
+    int32_t  f_T;
+    int32_t  f_k;
+    uint32_t f_visits;
+    uint8_t  f_busy;
+    uint8_t  phase;             /* 0 idle, 1 offsets, 2 candidate prepare, 3 Fano, 4 finish */
+    uint8_t  pad[2];
+    int32_t  bin, off;
+    int32_t  oi, offsets;
+    int32_t  ci, nc, found;
+    int32_t  cand_bin[8];
+    int32_t  cand_oi[8];
+    float    cand_score[8];
+    float    sig_sum, noise_sum;
+    int32_t  hits;
+} wrx_dec_t;
+#define WRX_DEC_SIZE   ((uint32_t)((sizeof(wrx_dec_t) + 3u) & ~3u))
+static wrx_dec_t*    wrx_dec;
+
 /* front end state (audio ISR) */
 static volatile uint8_t  wrx_active;      /* page open */
 static volatile uint8_t  wrx_capturing;   /* storing baseband samples */
@@ -292,79 +319,102 @@ static int wrx_parity32(uint32_t x)
     return (0x6996 >> x) & 1;
 }
 
-static int32_t wrx_branch(const int32_t* m, int k, uint32_t reg, int u)
+static int32_t wrx_branch(int k, uint32_t reg, int u)
 {
     const uint32_t r = (reg << 1) | (uint32_t)u;
     const int c0 = wrx_parity32(r & 0xF2D05351UL);
     const int c1 = wrx_parity32(r & 0xE4613C47UL);
-    /* m is flattened [symbol][2]: branch k uses symbols 2k (constraint bit c0) and 2k+1 (c1) */
-    return m[4 * k + c0] + m[4 * k + 2 + c1];
+    /* deinterleaved symbol kk -> original metric symbol wrx_boff[kk] (sequence built before
+       the Fano run, reusing the no longer needed best-offset table) */
+    const int j0 = (int)wrx_boff[(2 * k) & 255];
+    const int j1 = (int)wrx_boff[(2 * k + 1) & 255];
+    return (int32_t)wrx_metrics[2 * j0 + c0] + (int32_t)wrx_metrics[2 * j1 + c1];
 }
 
-static bool wrx_fano(const int32_t* metrics, uint8_t packed[11])
+#define WRX_FANO_DEPTH  81
+#define WRX_FANO_DELTA  32
+#define WRX_FANO_CAP    400000u
+#define WRX_FANO_CHUNK  6000u
+
+static int wrx_bit_get(const uint32_t w[3], int i)
 {
-    const int DEPTH = 81;
-    const int32_t delta = 32;
-    const uint32_t cap = 400000;
-    uint8_t bits[DEPTH], tried[DEPTH];
-    uint32_t reg[DEPTH + 1];
-    int32_t cum[DEPTH + 1];
-    memset(bits, 0, sizeof(bits));
-    memset(tried, 0, sizeof(tried));
-    reg[0] = 0;
-    cum[0] = 0;
-    int k = 0;
-    int32_t T = 0;
-    uint32_t visits = 0;
+    return (int)((w[i >> 5] >> (i & 31)) & 1u);
+}
 
+static void wrx_bit_put(uint32_t w[3], int i, int v)
+{
+    if (v) w[i >> 5] |= (1u << (i & 31));
+    else w[i >> 5] &= ~(1u << (i & 31));
+}
+
+static void wrx_fano_begin(void)
+{
+    wrx_dec_t* d = wrx_dec;
+    memset(d->f_tried, 0, sizeof(d->f_tried));
+    memset(d->f_bits, 0, sizeof(d->f_bits));
+    d->f_reg[0] = 0;
+    d->f_cum[0] = 0;
+    d->f_k = 0;
+    d->f_T = 0;
+    d->f_visits = 0;
+    d->f_busy = 0;
+}
+
+/* incremental Fano decoder: runs at most WRX_FANO_CHUNK visits per call.
+   returns 1 = decoded, -1 = gave up, 0 = paused (call again) */
+static int wrx_fano_step(void)
+{
+    wrx_dec_t* d = wrx_dec;
+    const uint32_t stop = d->f_visits + WRX_FANO_CHUNK;
     for (;;) {
-        if (++visits > cap) return false;
-        if (k == DEPTH) break;
-        int u = -1;
-        int32_t bm = 0;
-        if (k < 50) {
-            const int32_t m0 = wrx_branch(metrics, k, reg[k], 0);
-            const int32_t m1 = wrx_branch(metrics, k, reg[k], 1);
-            if (tried[k] == 0) { if (m0 >= m1) { u = 0; bm = m0; } else { u = 1; bm = m1; } }
-            else if (tried[k] == 1) { if (m0 >= m1) { u = 1; bm = m1; } else { u = 0; bm = m0; } }
-        } else if (tried[k] == 0) {
-            u = 0;
-            bm = wrx_branch(metrics, k, reg[k], 0);
-        }
-
-        if (u >= 0 && cum[k] + bm >= T) {
-            const int32_t old = cum[k], next = old + bm;
-            bits[k] = (uint8_t)u;
-            reg[k + 1] = (reg[k] << 1) | (uint32_t)u;
-            cum[k + 1] = next;
-            if (old < T + delta) {
-                while (next >= T + delta) T += delta;
-            }
-            k++;
-            if (k == DEPTH) break;
-            tried[k] = 0;
-            continue;
-        }
-
-        for (;;) {
-            if (++visits > cap) return false;
-            const int32_t prev = k ? cum[k - 1] : (-2147483647 - 1);
-            if (prev >= T) {
-                k--;
-                if (tried[k] == 0 && k < 50) { tried[k] = 1; break; }
+        if (d->f_busy) {
+            if (++d->f_visits > WRX_FANO_CAP) return -1;
+            const int32_t prev = d->f_k ? d->f_cum[d->f_k - 1] : (-2147483647 - 1);
+            if (prev >= d->f_T) {
+                d->f_k--;
+                if (wrx_bit_get(d->f_tried, d->f_k) == 0 && d->f_k < 50) {
+                    wrx_bit_put(d->f_tried, d->f_k, 1);
+                    d->f_busy = 0;
+                }
             } else {
-                T -= delta;
-                tried[k] = 0;
-                break;
+                d->f_T -= WRX_FANO_DELTA;
+                wrx_bit_put(d->f_tried, d->f_k, 0);
+                d->f_busy = 0;
+            }
+        } else {
+            if (++d->f_visits > WRX_FANO_CAP) return -1;
+            if (d->f_k == WRX_FANO_DEPTH) return 1;
+            int u = -1;
+            int32_t bm = 0;
+            if (d->f_k < 50) {
+                const int tr = wrx_bit_get(d->f_tried, d->f_k);
+                if (tr < 2) {
+                    const int32_t m0 = wrx_branch(d->f_k, d->f_reg[d->f_k], 0);
+                    const int32_t m1 = wrx_branch(d->f_k, d->f_reg[d->f_k], 1);
+                    if (tr == 0) { if (m0 >= m1) { u = 0; bm = m0; } else { u = 1; bm = m1; } }
+                    else { if (m0 >= m1) { u = 1; bm = m1; } else { u = 0; bm = m0; } }
+                }
+            } else if (wrx_bit_get(d->f_tried, d->f_k) == 0) {
+                u = 0;
+                bm = wrx_branch(d->f_k, d->f_reg[d->f_k], 0);
+            }
+            if (u >= 0 && d->f_cum[d->f_k] + bm >= d->f_T) {
+                const int32_t old = d->f_cum[d->f_k], next = old + bm;
+                wrx_bit_put(d->f_bits, d->f_k, u);
+                d->f_reg[d->f_k + 1] = (d->f_reg[d->f_k] << 1) | (uint32_t)u;
+                d->f_cum[d->f_k + 1] = next;
+                if (old < d->f_T + WRX_FANO_DELTA) {
+                    while (next >= d->f_T + WRX_FANO_DELTA) d->f_T += WRX_FANO_DELTA;
+                }
+                d->f_k++;
+                if (d->f_k == WRX_FANO_DEPTH) return 1;
+                wrx_bit_put(d->f_tried, d->f_k, 0);
+            } else {
+                d->f_busy = 1;
             }
         }
+        if (d->f_visits >= stop) return 0;
     }
-
-    memset(packed, 0, 11);
-    for (int i = 0; i < 50; i++) {
-        if (bits[i]) packed[i / 8] |= (uint8_t)(1u << (7 - (i % 8)));
-    }
-    return true;
 }
 
 static bool wrx_unpack(const uint8_t packed[11], char* call, char* grid, uint8_t* power)
@@ -422,8 +472,15 @@ static bool wrx_unpack(const uint8_t packed[11], char* call, char* grid, uint8_t
 }
 
 /* ---------------------------------------------------------------- decode */
-static bool wrx_decode_candidate(int off, int bin, wspr_rx_msg_t* msg)
+/* the slot is decoded incrementally (wrx_decode_task, called every main loop pass by
+   WsprRxTask): timing-offset search, candidate metrics and the Fano decoder are all
+   time-sliced so the UI and the UTC clock keep updating during the decode */
+
+static void wrx_candidate_prepare(void)
 {
+    wrx_dec_t* d = wrx_dec;
+    const int bin = d->bin;
+    const int off = d->off;
     float sigSum = 0.0f, noiseSum = 0.0f;
     int hits = 0;
     for (int i = 0; i < WRX_NSYM; i++) {
@@ -440,7 +497,6 @@ static bool wrx_decode_candidate(int off, int bin, wspr_rx_msg_t* msg)
         const float e1 = wrx_p[(bin + 2 * (s + 2)) & 255];
         const float other = wrx_p[(bin + 2 * (1 - s)) & 255] + wrx_p[(bin + 2 * (3 - s)) & 255];
         const float total = e0 + e1 + other + 1e-30f;
-        /* metrics in natural (symbol) order; deinterleaved below */
         const float m0 = 16.0f * (log2f(2.0f * e0 / total + 1e-12f) - 0.5f);
         const float m1 = 16.0f * (log2f(2.0f * e1 / total + 1e-12f) - 0.5f);
         wrx_metrics[2 * i] = (int16_t)lroundf(m0);
@@ -452,10 +508,10 @@ static bool wrx_decode_candidate(int off, int bin, wspr_rx_msg_t* msg)
         for (int b = 0; b < WRX_FFT; b++) {
             bool near = false;
             for (int k = 0; k < 4; k++) {
-                int d = b - ((bin + 2 * k) & 255);
-                if (d < 0) d = -d;
-                if (d > 128) d = 256 - d;
-                if (d <= 8) { near = true; break; }
+                int dd = b - ((bin + 2 * k) & 255);
+                if (dd < 0) dd = -dd;
+                if (dd > 128) dd = 256 - dd;
+                if (dd <= 8) { near = true; break; }
             }
             if (!near) { ns += wrx_p[b]; nk++; }
         }
@@ -463,130 +519,72 @@ static bool wrx_decode_candidate(int off, int bin, wspr_rx_msg_t* msg)
         sigSum += (e0 + e1) - 2.0f * nb;
         noiseSum += nb;
     }
-    wrx_last_hits[0] = (uint8_t)(hits > 255 ? 255 : hits);
+    d->sig_sum = sigSum;
+    d->noise_sum = noiseSum;
+    d->hits = hits;
 
-    /* deinterleave: bit-reversed index, keep the first 162 */
-    int32_t im[WRX_NSYM * 2];
+    /* deinterleave sequence: deinterleaved symbol kk -> original metric symbol j
+       (stored in the no longer needed best-offset table) */
     int kk = 0;
     for (int i = 0; i < 256 && kk < WRX_NSYM; i++) {
         const int j = wrx_rev8(i);
-        if (j < WRX_NSYM) {
-            im[2 * kk] = (int32_t)wrx_metrics[2 * j];
-            im[2 * kk + 1] = (int32_t)wrx_metrics[2 * j + 1];
-            kk++;
-        }
+        if (j < WRX_NSYM) wrx_boff[kk++] = (uint8_t)j;
     }
+    wrx_fano_begin();
+}
 
+static void wrx_candidate_complete(void)
+{
+    wrx_dec_t* d = wrx_dec;
     uint8_t packed[11];
-    if (!wrx_fano(im, packed)) return false;
+    memset(packed, 0, sizeof(packed));
+    for (int i = 0; i < 50; i++) {
+        if (wrx_bit_get(d->f_bits, i)) packed[i / 8] |= (uint8_t)(1u << (7 - (i % 8)));
+    }
     char call[12], grid[6];
     uint8_t power = 0;
-    if (!wrx_unpack(packed, call, grid, &power)) return false;
+    if (!wrx_unpack(packed, call, grid, &power)) return;
 
-    memset(msg, 0, sizeof(*msg));
-    memcpy(msg->call, call, 7);
-    memcpy(msg->grid, grid, 5);
-    msg->power_dbm = power;
-    msg->hits = (uint8_t)(hits > 255 ? 255 : hits);
+    wspr_rx_msg_t m;
+    memset(&m, 0, sizeof(m));
+    memcpy(m.call, call, 7);
+    memcpy(m.grid, grid, 5);
+    m.power_dbm = power;
+    m.hits = (uint8_t)(d->hits > 255 ? 255 : d->hits);
+    /* capture starts WRX_TRIG_MS after the even minute = WRX_NOMINAL_DELAY_MS before the
+       nominal WSPR start (+1.0 s) when the radio clock is exact UTC */
+    const int off = d->off;
+    m.dt_ms = (int16_t)lroundf((float)off * (1000.0f / WRX_FS_BB) - WRX_FILTER_DELAY_MS - WRX_NOMINAL_DELAY_MS);
+    {
+        float fres = (float)d->bin * WRX_BIN_HZ;
+        if (fres > WRX_FS_BB * 0.5f) fres -= WRX_FS_BB;
+        const float ahz = 1500.0f + fres + 1.5f * WRX_TONE_HZ;
+        m.audio_hz = (uint16_t)lroundf(ahz);
+    }
     /* signal over noise in one 1.46 Hz bin, scaled to 2500 Hz */
-    const float sig = sigSum / (float)WRX_NSYM;
-    const float noise = noiseSum / (float)WRX_NSYM;
+    const float sig = d->sig_sum / (float)WRX_NSYM;
+    const float noise = d->noise_sum / (float)WRX_NSYM;
     const float ratio = (noise > 0.0f && sig > 0.0f)
         ? sig / (noise * (2500.0f / WRX_TONE_HZ)) : 0.0f;
     float snr = (ratio > 0.0f) ? 10.0f * log10f(ratio) : -30.0f;
     if (snr < -30.0f) snr = -30.0f;
     if (snr > 40.0f) snr = 40.0f;
-    msg->snr = (int8_t)lroundf(snr);
-    return true;
+    m.snr = (int8_t)lroundf(snr);
+
+    bool dup = false;
+    for (int j = 0; j < d->found; j++) {
+        if (!strcmp(wrx_msgs[j].call, m.call) &&
+            (int)wrx_msgs[j].audio_hz - (int)m.audio_hz < 3 &&
+            (int)m.audio_hz - (int)wrx_msgs[j].audio_hz < 3) dup = true;
+    }
+    if (dup) return;
+    if (d->found < 8) wrx_msgs[d->found++] = m;
 }
 
-static void wrx_decode_slot(void)
+static void wrx_decode_finish(void)
 {
-    const int bbN = (int)WRX_BB_MAX;
-    int maxOff = bbN - WRX_NN;
-    if (maxOff > WRX_MAX_OFF) maxOff = WRX_MAX_OFF;
-    const int offsets = maxOff / WRX_OFF_STEP + 1;
-
-    for (int b = 0; b < WRX_FFT; b++) { wrx_best[b] = -1e30f; wrx_boff[b] = 0; }
-    for (int oi = 0; oi < offsets; oi++) {
-        const int off = oi * WRX_OFF_STEP;
-        for (int b = 0; b < WRX_FFT; b++) wrx_cur[b] = 0.0f;
-        for (int i = 0; i < WRX_NSYM; i++) {
-            wrx_symbol_fft((uint32_t)off + (uint32_t)i * WRX_SYM, 1);
-            const int s = (int)((wrx_sync_bytes[i >> 3] >> (7 - (i & 7))) & 1);
-            const int o0 = 2 * s, o1 = o0 + 4;
-            const int o2 = 2 * (1 - s), o3 = 2 * (3 - s);
-            for (int b = 0; b < WRX_FFT; b++) {
-                wrx_cur[b] += wrx_p[(b + o0) & 255] + wrx_p[(b + o1) & 255]
-                            - wrx_p[(b + o2) & 255] - wrx_p[(b + o3) & 255];
-            }
-        }
-        for (int b = 0; b < WRX_FFT; b++) {
-            if (wrx_cur[b] > wrx_best[b]) {
-                wrx_best[b] = wrx_cur[b];
-                wrx_boff[b] = (uint8_t)oi;
-            }
-        }
-    }
-
-    /* up to 8 frequency peaks: circular bin space, at least 4 bins apart */
-    struct { int bin, oi; float score; } cand[8];
-    int nc = 0;
-    float top = 0.0f;
-    for (int b = 0; b < WRX_FFT; b++) if (wrx_best[b] > top) top = wrx_best[b];
-    if (top > 0.0f) {
-        for (int b = 0; b < WRX_FFT && nc < 8; b++) {
-            const int prev = (b + WRX_FFT - 1) & 255, next = (b + 1) & 255;
-            if (wrx_best[b] < top * 0.05f) continue;
-            if (wrx_best[b] < wrx_best[prev] || wrx_best[b] <= wrx_best[next]) continue;
-            bool near = false;
-            for (int j = 0; j < nc; j++) {
-                int d = cand[j].bin - b;
-                if (d < 0) d = -d;
-                if (d > 128) d = 256 - d;
-                if (d < 4) near = true;
-            }
-            if (near) continue;
-            cand[nc].bin = b;
-            cand[nc].oi = (int)wrx_boff[b];
-            cand[nc].score = wrx_best[b];
-            nc++;
-        }
-    }
-    wrx_last_cand = (uint8_t)nc;
-    /* strongest first */
-    for (int i = 1; i < nc; i++) {
-        for (int j = i; j > 0 && cand[j].score > cand[j - 1].score; j--) {
-            const int tb = cand[j].bin; cand[j].bin = cand[j - 1].bin; cand[j - 1].bin = tb;
-            const int to = cand[j].oi; cand[j].oi = cand[j - 1].oi; cand[j - 1].oi = to;
-            const float ts = cand[j].score; cand[j].score = cand[j - 1].score; cand[j - 1].score = ts;
-        }
-    }
-
-    int found = 0;
-    for (int ci = 0; ci < nc && found < 8; ci++) {
-        int off = cand[ci].oi * WRX_OFF_STEP;
-        wspr_rx_msg_t m;
-        if (!wrx_decode_candidate(off, cand[ci].bin, &m)) continue;
-        wrx_last_hits[ci < 8 ? ci : 0] = m.hits;
-        /* capture starts WRX_TRIG_MS after the even minute = WRX_NOMINAL_DELAY_MS before the
-           nominal WSPR start (+1.0 s) when the radio clock is exact UTC */
-        m.dt_ms = (int16_t)lroundf((float)off * (1000.0f / WRX_FS_BB) - WRX_FILTER_DELAY_MS - WRX_NOMINAL_DELAY_MS);
-        {
-            float fres = (float)cand[ci].bin * WRX_BIN_HZ;
-            if (fres > WRX_FS_BB * 0.5f) fres -= WRX_FS_BB;
-            const float ahz = 1500.0f + fres + 1.5f * WRX_TONE_HZ;
-            m.audio_hz = (uint16_t)lroundf(ahz);
-        }
-        bool dup = false;
-        for (int j = 0; j < found; j++) {
-            if (!strcmp(wrx_msgs[j].call, m.call) &&
-                (int)wrx_msgs[j].audio_hz - (int)m.audio_hz < 3 &&
-                (int)m.audio_hz - (int)wrx_msgs[j].audio_hz < 3) dup = true;
-        }
-        if (dup) continue;
-        wrx_msgs[found++] = m;
-    }
+    wrx_dec_t* d = wrx_dec;
+    const int found = d->found;
     wrx_count = (uint8_t)found;
     wrx_have_result = 1;
     for (int i = 0; i < found; i++) {
@@ -604,11 +602,118 @@ static void wrx_decode_slot(void)
         for (int i = 0; i < found; i++) sum += (int32_t)wrx_msgs[i].dt_ms;
         int32_t corr = -(sum / found);
         if (corr > -40 && corr < 40) corr = 0;
-        /* the search window covers +-2.4 s, but a real clock offset beyond 1.5 s is almost
-           always a mis-lock; a correction that large makes the clock visibly jump ahead or
-           behind on every slot, so keep the automatic step conservative */
         if (corr > 1500 || corr < -1500) corr = 0;
         wrx_clock_fix += corr;
+    }
+    d->phase = 0;
+}
+
+static void wrx_decode_begin(void)
+{
+    wrx_dec_t* d = wrx_dec;
+    if (d == 0) return;
+    const int bbN = (int)WRX_BB_MAX;
+    int maxOff = bbN - WRX_NN;
+    if (maxOff > WRX_MAX_OFF) maxOff = WRX_MAX_OFF;
+    d->offsets = maxOff / WRX_OFF_STEP + 1;
+    for (int b = 0; b < WRX_FFT; b++) { wrx_best[b] = -1e30f; wrx_boff[b] = 0; }
+    d->oi = 0;
+    d->nc = 0;
+    d->ci = 0;
+    d->found = 0;
+    d->phase = 1;
+}
+
+static void wrx_decode_task(void)
+{
+    wrx_dec_t* d = wrx_dec;
+    if (d == 0) return;
+    if (d->phase == 1) {
+        /* timing-offset search: a few offsets per call (<= 10 ms of work) */
+        const uint32_t t0 = ts.sysclock;
+        int done = 0;
+        while (d->oi < d->offsets) {
+            const int off = d->oi * WRX_OFF_STEP;
+            for (int b = 0; b < WRX_FFT; b++) wrx_cur[b] = 0.0f;
+            for (int i = 0; i < WRX_NSYM; i++) {
+                wrx_symbol_fft((uint32_t)off + (uint32_t)i * WRX_SYM, 1);
+                const int s = (int)((wrx_sync_bytes[i >> 3] >> (7 - (i & 7))) & 1);
+                const int o0 = 2 * s, o1 = o0 + 4;
+                const int o2 = 2 * (1 - s), o3 = 2 * (3 - s);
+                for (int b = 0; b < WRX_FFT; b++) {
+                    wrx_cur[b] += wrx_p[(b + o0) & 255] + wrx_p[(b + o1) & 255]
+                                - wrx_p[(b + o2) & 255] - wrx_p[(b + o3) & 255];
+                }
+            }
+            for (int b = 0; b < WRX_FFT; b++) {
+                if (wrx_cur[b] > wrx_best[b]) {
+                    wrx_best[b] = wrx_cur[b];
+                    wrx_boff[b] = (uint8_t)d->oi;
+                }
+            }
+            d->oi++;
+            done++;
+            if ((uint32_t)(ts.sysclock - t0) >= 1u || done >= 4) break;
+        }
+        if (d->oi < d->offsets) return;
+
+        /* up to 8 frequency peaks: circular bin space, at least 4 bins apart */
+        int nc = 0;
+        float top = 0.0f;
+        for (int b = 0; b < WRX_FFT; b++) if (wrx_best[b] > top) top = wrx_best[b];
+        if (top > 0.0f) {
+            for (int b = 0; b < WRX_FFT && nc < 8; b++) {
+                const int prev = (b + WRX_FFT - 1) & 255, next = (b + 1) & 255;
+                if (wrx_best[b] < top * 0.05f) continue;
+                if (wrx_best[b] < wrx_best[prev] || wrx_best[b] <= wrx_best[next]) continue;
+                bool near = false;
+                for (int j = 0; j < nc; j++) {
+                    int dd = d->cand_bin[j] - b;
+                    if (dd < 0) dd = -dd;
+                    if (dd > 128) dd = 256 - dd;
+                    if (dd < 4) near = true;
+                }
+                if (near) continue;
+                d->cand_bin[nc] = b;
+                d->cand_oi[nc] = (int)wrx_boff[b];
+                d->cand_score[nc] = wrx_best[b];
+                nc++;
+            }
+        }
+        d->nc = nc;
+        wrx_last_cand = (uint8_t)nc;
+        for (int i = 1; i < nc; i++) {
+            for (int j = i; j > 0 && d->cand_score[j] > d->cand_score[j - 1]; j--) {
+                const int tb = d->cand_bin[j]; d->cand_bin[j] = d->cand_bin[j - 1]; d->cand_bin[j - 1] = tb;
+                const int to = d->cand_oi[j]; d->cand_oi[j] = d->cand_oi[j - 1]; d->cand_oi[j - 1] = to;
+                const float ts_ = d->cand_score[j]; d->cand_score[j] = d->cand_score[j - 1]; d->cand_score[j - 1] = ts_;
+            }
+        }
+        d->ci = 0;
+        d->found = 0;
+        if (nc == 0) {
+            wrx_decode_finish();
+        } else {
+            d->phase = 2;
+        }
+        return;
+    }
+    if (d->phase == 2) {
+        if (d->ci >= d->nc || d->found >= 8) { wrx_decode_finish(); return; }
+        d->bin = d->cand_bin[d->ci];
+        d->off = d->cand_oi[d->ci] * WRX_OFF_STEP;
+        wrx_candidate_prepare();
+        d->phase = 3;
+        return;
+    }
+    if (d->phase == 3) {
+        const int r = wrx_fano_step();
+        if (r == 0) return;                     /* paused: continue on the next main loop pass */
+        if (r > 0) wrx_candidate_complete();
+        wrx_last_hits[d->ci < 8 ? d->ci : 0] = (uint8_t)(d->hits > 255 ? 255 : d->hits);
+        d->ci++;
+        d->phase = (d->ci < d->nc && d->found < 8) ? 2 : 4;
+        if (d->phase == 4) wrx_decode_finish();
     }
 }
 
@@ -640,6 +745,7 @@ void WsprRxStart(void)
     wrx_slot_min = 0xFF;                    /* no slot triggered yet (minute guard in WsprRxTask) */
     wrx_audio_ok = 0;
     wrx_last_audio_tick = ts.sysclock - 1000u;
+    wrx_dec = 0;
 
     uint32_t sz = 0, asz = 0;
     uint8_t* base = Ft8_ScratchBuffer(&sz);
@@ -652,11 +758,14 @@ void WsprRxStart(void)
     p = (p + 3u) & ~(uintptr_t)3u;
     wrx_pk = (uint8_t*)p; p += WRX_PACKED + 2;
     p = (p + 3u) & ~(uintptr_t)3u;
-    if (p + WRX_FFT * 8u + WRX_NSYM * 4u + 2048u + 16u > end) return;
+    if (p + WRX_FFT * 8u + WRX_NSYM * 4u + WRX_DEC_SIZE + 2048u + 16u > end) return;
     wrx_fftr = (float*)p; p += WRX_FFT * 4u;
     wrx_ffti = (float*)p; p += WRX_FFT * 4u;
     wrx_metrics = (int16_t*)p; p += WRX_NSYM * 4u;
     p = (p + 3u) & ~(uintptr_t)3u;
+    if (p + WRX_DEC_SIZE + sizeof(wrx_fil32_t) * 2u + sizeof(wrx_fil192_t) > end) return;
+    wrx_dec = (wrx_dec_t*)p; p += WRX_DEC_SIZE;
+    memset(wrx_dec, 0, sizeof(wrx_dec_t));
     wrx_f1 = (wrx_fil32_t*)p; p += sizeof(wrx_fil32_t);
     wrx_f2 = (wrx_fil32_t*)p; p += sizeof(wrx_fil32_t);
     wrx_f3 = (wrx_fil192_t*)p; p += sizeof(wrx_fil192_t);
@@ -688,6 +797,7 @@ void WsprRxStop(void)
     wrx_active = 0;
     wrx_capturing = 0;
     wrx_state = 0;
+    if (wrx_dec != 0) wrx_dec->phase = 0;
 }
 
 uint8_t WsprRxActive(void)
@@ -724,11 +834,12 @@ void WsprRxTask(void)
     } else if (wrx_state == 1) {
         if (!wrx_capturing && wrx_nsamp >= WRX_BB_MAX) {
             wrx_state = 2;
+            wrx_decode_begin();
         }
-        if (wrx_state == 2) {
-            wrx_decode_slot();
-            wrx_state = 0;
-        }
+    }
+    if (wrx_state == 2) {
+        wrx_decode_task();
+        if (wrx_dec == 0 || wrx_dec->phase == 0) wrx_state = 0;
     }
 }
 

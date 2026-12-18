@@ -4341,6 +4341,11 @@ static bool UiDriver_CheckFrequencyEncoder()
 		UiDriver_LcdDimmingStartTimer();	// calculate/process LCD blanking timing
 
 	}
+	/* modern frequency chooser list open: the frequency encoder moves the cursor through the
+	   list (click selects); do not tune the radio underneath the overlay */
+	if (pot_diff != 0 && UiModern_FselEncoderStep(pot_diff > 0 ? 1 : -1)) {
+		return true;
+	}
 	/* RTTY DWD page (weather mode): the frequency encoder selects the DWD weather frequencies
 	   (steps through the list) instead of free tuning */
 	if (pot_diff != 0 && ts.txrx_mode == TRX_MODE_RX && ts.frequency_lock == false &&

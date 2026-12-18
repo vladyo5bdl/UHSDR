@@ -91,6 +91,8 @@ void UiModern_ToggleTileMenu(void);
    tile menu detail card; returns true when the turn was consumed. */
 bool UiModern_EncoderStep(int8_t pot_diff);
 bool UiModern_EncoderPress(bool long_press);
+/* frequency (VFO) encoder rotation while a frequency chooser list is open: moves the cursor */
+bool UiModern_FselEncoderStep(int8_t dir);
 
 /* FT8 decoder page (LM_SCREEN_FT8, opened from the tile menu): active flag used by the audio
    path tap (audio_driver.c, 12 kHz audio -> Ft8Audio_Push) and by UiSpectrum_Redraw() to skip

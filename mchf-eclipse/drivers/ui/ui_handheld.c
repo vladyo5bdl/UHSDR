@@ -6960,6 +6960,8 @@ static struct {
     uint8_t  page;
     uint16_t count;
     uint8_t  screen;
+    uint8_t  cursor_on;         /* encoder cursor visible on a row */
+    uint16_t cursor;            /* row index under the encoder cursor */
     char     title[24];
     lm_fsel_get_t get;
     void   (*apply)(uint8_t arg, uint8_t arg2);
@@ -6972,11 +6974,15 @@ static uint16_t lm_fsel_btn_x(int i)
     return x;
 }
 
+static void lm_fsel_draw(void);
+
 static void lm_fsel_open(uint8_t screen, const char* title, int count, lm_fsel_get_t get,
                          void (*apply)(uint8_t, uint8_t))
 {
     fsel.active = 1;
     fsel.page = 0;
+    fsel.cursor_on = 0;
+    fsel.cursor = 0;
     fsel.count = (uint16_t)((count < 0) ? 0 : count);
     fsel.screen = screen;
     fsel.get = get;
@@ -6988,6 +6994,41 @@ static int lm_fsel_pages(void)
 {
     int p = ((int)fsel.count + LM_FSEL_ROWS - 1) / LM_FSEL_ROWS;
     return (p < 1) ? 1 : p;
+}
+
+/* encoder cursor on the list: first turn shows it on the current frequency (or on the first
+   row of the page), further turns move it through all entries (pages follow the cursor) */
+static void lm_fsel_cursor_init(void)
+{
+    fsel.cursor_on = 1;
+    if (fsel.count == 0) { fsel.cursor = 0; return; }
+    int start = -1;
+    for (int i = 0; i < (int)fsel.count; i++) {
+        char text[48] = "";
+        uint32_t freq = 0;
+        uint8_t arg = 0, arg2 = 0;
+        if (fsel.get != NULL) fsel.get(i, text, sizeof(text), &freq, &arg, &arg2);
+        if (freq != 0 && df.tune_new == freq) { start = i; break; }
+    }
+    if (start < 0) start = (int)fsel.page * LM_FSEL_ROWS;
+    if (start >= (int)fsel.count) start = 0;
+    fsel.cursor = (uint16_t)start;
+}
+
+static void lm_fsel_cursor_move(int dir)
+{
+    if (!fsel.cursor_on) {
+        lm_fsel_cursor_init();
+        lm_fsel_draw();
+        return;
+    }
+    if (fsel.count == 0) return;
+    int ni = (int)fsel.cursor + ((dir > 0) ? 1 : -1);
+    if (ni < 0) ni = (int)fsel.count - 1;
+    if (ni >= (int)fsel.count) ni = 0;
+    fsel.cursor = (uint16_t)ni;
+    fsel.page = (uint8_t)(fsel.cursor / LM_FSEL_ROWS);
+    lm_fsel_draw();
 }
 
 static void lm_fsel_draw(void)
@@ -7017,9 +7058,15 @@ static void lm_fsel_draw(void)
         if (fsel.get != NULL) fsel.get(idx, text, sizeof(text), &freq, &arg, &arg2);
         const uint16_t y = (uint16_t)(LM_FSEL_ROW_Y0 + r * LM_FSEL_ROW_H);
         const bool cur = (freq != 0 && df.tune_new == freq);
-        const uint16_t fill = cur ? LM_COL_VALUE : LM_COL_CARD;
-        const uint16_t brd = cur ? LM_COL_VALUE : LM_COL_CARDBRD;
-        const uint16_t fg = cur ? LM_COL_BG : LM_COL_TEXT;
+        const bool sel = (fsel.cursor_on && idx == (int)fsel.cursor);
+        uint16_t fill = cur ? LM_COL_VALUE : LM_COL_CARD;
+        uint16_t brd = cur ? LM_COL_VALUE : LM_COL_CARDBRD;
+        uint16_t fg = cur ? LM_COL_BG : LM_COL_TEXT;
+        if (sel) {                                  /* encoder cursor: amber outline, dark row */
+            fill = LM_COL_TRACK;
+            brd = LM_COL_VALUE;
+            fg = cur ? LM_COL_VALUE : LM_COL_TEXT;
+        }
         lm_round_panel(4, y, 312, 13, 3, brd, fill, LM_COL_BG);
         lm_text(8, (uint16_t)(y + 3), text, fg, fill, HH_F_TINY);
     }
@@ -7043,11 +7090,13 @@ static int lm_fsel_touch(int px, int py)
             if (px >= x && px < x + (int)lm_fsel_btn_w[i]) {
                 if (i == 0) {
                     if (fsel.page > 0) fsel.page--;
+                    fsel.cursor_on = 0;
                     lm_fsel_draw();
                     return 0;
                 } else if (i == 1) {
                     const int pages = lm_fsel_pages();
                     if ((int)fsel.page + 1 < pages) fsel.page++;
+                    fsel.cursor_on = 0;
                     lm_fsel_draw();
                     return 0;
                 } else {
@@ -10505,7 +10554,7 @@ static void lm_wrx_draw_hdr(bool force)
 static void lm_wrx_draw_card(bool force)
 {
     {
-        char fs[16], ff[16], sig[24];
+        char fs[16], ff[16];
         hh_fmt_freq_dots(hh_display_freq(), fs, sizeof(fs));
         lm_pad_field(ff, sizeof(ff), fs, 10);
         if (force || strcmp(ff, wrxu.f_sig) != 0) {
@@ -13755,15 +13804,85 @@ void UiModern_ToggleTileMenu(void)
     else if (lm.screen == LM_SCREEN_MENU) lm_menu_close();
 }
 
-/* encoder rotation while a tile menu detail card is open adjusts the value (like the classic
-   menu: UI encoders change the selected item); returns true when the turn was consumed */
+/* redraw the page that owns the frequency chooser overlay (after the overlay was closed
+   or a frequency was applied with the encoder click) */
+static void lm_fsel_redraw_owner(void)
+{
+    switch (fsel.screen) {
+    case LM_SCREEN_FT8:
+        lm_ft8_draw_all();
+        break;
+    case LM_SCREEN_SSTV:
+        lm_sstv_static();
+        lms.freq_sig[0] = 0;
+        lms.st_sig[0] = 0;
+        lms.last_tick = 0;
+        lm_sstv_tick();
+        break;
+    case LM_SCREEN_RTTY:
+        lm_rtty_redraw();
+        break;
+    case LM_SCREEN_NAVTEX:
+        lm_nav_redraw();
+        break;
+    case LM_SCREEN_HFDL:
+        lm_hfdl_redraw();
+        break;
+    default:
+        break;
+    }
+}
+
+/* encoder button while the frequency chooser is open: short = place cursor (first press) /
+   apply the row under the cursor; long = close the list without changing anything */
+static bool lm_fsel_encoder_press(bool long_press)
+{
+    if (long_press) {
+        fsel.active = 0;
+        lm_fsel_redraw_owner();
+        return true;
+    }
+    if (!fsel.cursor_on) {
+        lm_fsel_cursor_init();
+        lm_fsel_draw();
+        return true;
+    }
+    if (fsel.count > 0 && fsel.cursor < fsel.count && fsel.get != NULL) {
+        char text[48] = "";
+        uint32_t freq = 0;
+        uint8_t arg = 0, arg2 = 0;
+        void (*ap)(uint8_t, uint8_t) = fsel.apply;
+        fsel.get((int)fsel.cursor, text, sizeof(text), &freq, &arg, &arg2);
+        fsel.active = 0;
+        if (ap != NULL) ap(arg, arg2);
+    } else {
+        fsel.active = 0;
+    }
+    lm_fsel_redraw_owner();
+    return true;
+}
+
+/* frequency (VFO) encoder rotation while a frequency chooser list is open: move the cursor
+   instead of tuning the radio underneath the overlay */
+bool UiModern_FselEncoderStep(int8_t dir)
+{
+    if (!lm.active || !fsel.active) return false;
+    if (dir != 0) lm_fsel_cursor_move(dir > 0 ? 1 : -1);
+    return true;
+}
+
 /* encoder rotation while a tile menu detail card is open adjusts the value (like the classic
    menu: UI encoders change the selected item); in the bare tile grid the encoder moves the
    amber cursor across the tiles (FT-710 style), and the tile selected for value editing
-   (lit amber) is changed directly. Returns true when the turn was consumed. */
+   (lit amber) is changed directly. Also moves the cursor in an open frequency chooser list.
+   Returns true when the turn was consumed. */
 bool UiModern_EncoderStep(int8_t pot_diff)
 {
     if (!lm.active) return false;
+    if (fsel.active) {
+        if (pot_diff != 0) lm_fsel_cursor_move(pot_diff > 0 ? 1 : -1);
+        return true;
+    }
     if (lm.screen == LM_SCREEN_BCAST) {
         /* BROADCAST page: the encoder moves an amber cursor across the band tiles like the
            tile menu cursor; pressing the encoder tunes the band under the cursor */
@@ -13819,6 +13938,7 @@ bool UiModern_EncoderStep(int8_t pot_diff)
 bool UiModern_EncoderPress(bool long_press)
 {
     if (!lm.active) return false;
+    if (fsel.active) return lm_fsel_encoder_press(long_press);
     if (lm.screen == LM_SCREEN_BCAST) {
         if (long_press) {                       /* long press = BACK to the main screen */
             lm_bc_close();
