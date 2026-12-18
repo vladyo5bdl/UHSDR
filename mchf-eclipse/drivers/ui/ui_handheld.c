@@ -7347,13 +7347,20 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
  **   closes the overlay. PREV/NEXT page through the list, BACK closes. The items are
  **   generated on the fly by the page's get callback (no RAM table).
  ** ===================================================================================== */
-#define LM_FSEL_ROWS     10
-#define LM_FSEL_ROW_Y0   34
-#define LM_FSEL_ROW_H    15
-#define LM_FSEL_BTN_Y    199
-#define LM_FSEL_BTN_H    35
+/* modern card list: 6 rounded cards (8x12 bold text) per page; y 36..196, buttons 201..235 */
+#define LM_FSEL_ROWS     6
+#define LM_FSEL_ROW_Y0   36
+#define LM_FSEL_ROW_H    27     /* 25 px card + 2 px gap */
+#define LM_FSEL_CARD_H   25
+#define LM_FSEL_CARD_R   6
+#define LM_FSEL_ROW_X    4
+#define LM_FSEL_ROW_W    312
+#define LM_FSEL_TXT_X    10     /* text inset from the card left edge */
+#define LM_FSEL_TXT_MAX  36     /* 36 chars x 8 px = 288 px inside the 312 px card */
+#define LM_FSEL_BTN_Y    201
+#define LM_FSEL_BTN_H    34
 #define LM_FSEL_BTN_NUM  3
-static const uint8_t lm_fsel_btn_w[LM_FSEL_BTN_NUM] = { 70, 70, 90 };
+static const uint8_t lm_fsel_btn_w[LM_FSEL_BTN_NUM] = { 96, 96, 98 };
 static const char* const lm_fsel_btn_lab[LM_FSEL_BTN_NUM] = { "PREV", "NEXT", "BACK" };
 
 typedef void (*lm_fsel_get_t)(int idx, char* text, size_t n, uint32_t* freq, uint8_t* arg, uint8_t* arg2);
@@ -7376,7 +7383,10 @@ static struct {
 
 static uint16_t lm_fsel_btn_x(int i)
 {
-    uint16_t x = 41;
+    uint16_t total = 0;
+    for (int k = 0; k < LM_FSEL_BTN_NUM; k++) total = (uint16_t)(total + lm_fsel_btn_w[k]);
+    total = (uint16_t)(total + 4 * (LM_FSEL_BTN_NUM - 1));
+    uint16_t x = (uint16_t)((LM_W - total) / 2);
     for (int k = 0; k < i; k++) x = (uint16_t)(x + lm_fsel_btn_w[k] + 4);
     return x;
 }
@@ -7427,84 +7437,109 @@ static void lm_fsel_cursor_init(void)
     fsel.page = (uint8_t)(fsel.cursor / LM_FSEL_ROWS);     /* cursor row may be on a later page */
 }
 
-/* one list row (framed card + text) composed row by row and written in ONE bulk window */
+/* clip a list line to the card text width (".." when cut) so 8x12 text never runs over the border */
+static void lm_fsel_fit(char* out, size_t n, const char* in, int maxch)
+{
+    if (n == 0) return;
+    out[0] = 0;
+    if (in == NULL) return;
+    const int l = (int)strlen(in);
+    if (l <= maxch) { snprintf(out, n, "%s", in); return; }
+    int keep = (maxch > 2) ? maxch - 2 : maxch;
+    if (keep > (int)n - 3) keep = (int)n - 3;
+    if (keep < 0) keep = 0;
+    if (keep > 0) memcpy(out, in, (size_t)keep);
+    out[keep] = 0;
+    if (maxch > 2) { out[keep] = '.'; out[keep + 1] = '.'; out[keep + 2] = 0; }
+}
+
+/* card colours: normal card / amber = current frequency / amber outline = encoder cursor */
+static void lm_fsel_colors(bool cur, bool sel, uint16_t* fill, uint16_t* brd, uint16_t* fg)
+{
+    *fill = cur ? LM_COL_VALUE : LM_COL_CARD;
+    *brd = cur ? LM_COL_VALUE : LM_COL_CARDBRD;
+    *fg = cur ? LM_COL_BG : LM_COL_TEXT;
+    if (sel) {
+        *fill = LM_COL_TRACK;
+        *brd = LM_COL_VALUE;
+        *fg = cur ? LM_COL_VALUE : LM_COL_TEXT;
+    }
+}
+
+/* one pixel row (j = 0..LM_FSEL_CARD_H-1) of a rounded list card placed at x0 in row[]:
+   1 px border, fill, and 8x12 bold text vertically centred */
+static void lm_fsel_card_row(uint16_t* row, int rw, int x0, int j, const char* text,
+                             uint16_t brd, uint16_t fill, uint16_t fg)
+{
+    lm_row_pill(row, rw, x0, 0, LM_FSEL_ROW_W, LM_FSEL_CARD_H, LM_FSEL_CARD_R, j, brd, fill, LM_COL_BG);
+    const int ty = (LM_FSEL_CARD_H - 12) / 2;
+    if (j >= ty && j < ty + 12) {
+        lm_row_text_font(row, rw, x0 + LM_FSEL_TXT_X, ty, j, text, fg, fill, HH_F_SMALL);
+    }
+}
+
+/* one list card composed row by row and written in ONE bulk window */
 static void lm_fsel_draw_row(int idx, int r, bool sel)
 {
     const uint16_t y = (uint16_t)(LM_FSEL_ROW_Y0 + r * LM_FSEL_ROW_H);
-    if (idx < 0 || idx >= (int)fsel.count || fsel.get == NULL) {
-        hh_begin();
-        lm_fill(4, y, 312, 13, LM_COL_BG);
-        hh_end();
-        return;
-    }
-    char text[48] = "";
+    if (y + LM_FSEL_CARD_H > LM_H) return;
+    const bool valid = (idx >= 0 && idx < (int)fsel.count && fsel.get != NULL);
+    char text[48] = "", fit[48] = "";
     uint32_t freq = 0;
     uint8_t arg = 0, arg2 = 0;
-    fsel.get(idx, text, sizeof(text), &freq, &arg, &arg2);
-    const bool cur = (freq != 0 && df.tune_new == freq);
-    uint16_t fill = cur ? LM_COL_VALUE : LM_COL_CARD;
-    uint16_t brd = cur ? LM_COL_VALUE : LM_COL_CARDBRD;
-    uint16_t fg = cur ? LM_COL_BG : LM_COL_TEXT;
-    if (sel) {                                  /* encoder cursor: amber outline, dark row */
-        fill = LM_COL_TRACK;
-        brd = LM_COL_VALUE;
-        fg = cur ? LM_COL_VALUE : LM_COL_TEXT;
-    }
+    if (valid) fsel.get(idx, text, sizeof(text), &freq, &arg, &arg2);
+    const bool cur = valid && (freq != 0 && df.tune_new == freq);
+    uint16_t fill, brd, fg;
+    lm_fsel_colors(cur, sel, &fill, &brd, &fg);
+    lm_fsel_fit(fit, sizeof(fit), text, LM_FSEL_TXT_MAX);
     hh_begin();
-    UiLcdHy28_BulkPixel_OpenWrite(4, 312, y, 13);
-    for (int j = 0; j < 13; j++) {
+    UiLcdHy28_BulkPixel_OpenWrite(LM_FSEL_ROW_X, LM_FSEL_ROW_W, y, LM_FSEL_CARD_H);
+    for (int j = 0; j < LM_FSEL_CARD_H; j++) {
         uint16_t* row = lm_rowbuf;
-        for (int k = 0; k < 312; k++) row[k] = LM_COL_BG;
-        lm_row_pill(row, 312, 0, 0, 312, 13, 3, j, brd, fill, LM_COL_BG);
-        lm_row_text_font(row, 312, 4, 3, j, text, fg, fill, HH_F_TINY);
-        UiLcdHy28_BulkPixel_PutBuffer(row, 312);
+        for (int k = 0; k < LM_FSEL_ROW_W; k++) row[k] = LM_COL_BG;
+        if (valid) lm_fsel_card_row(row, LM_FSEL_ROW_W, 0, j, fit, brd, fill, fg);
+        UiLcdHy28_BulkPixel_PutBuffer(row, LM_FSEL_ROW_W);
     }
     UiLcdHy28_BulkPixel_CloseWrite();
     hh_end();
 }
 
+/* page counter in the title bar: amber pill "page/pages" at the right */
 static void lm_fsel_draw_counter(void)
 {
     const int pages = lm_fsel_pages();
-    char pg[16], pf[8];
+    char pg[16];
     snprintf(pg, sizeof(pg), "%u/%u", (unsigned)(fsel.page + 1), (unsigned)pages);
-    lm_pad_field(pf, sizeof(pf), pg, 5);
-    lm_text_r(314, 16, pf, LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
+    const uint16_t px = 270, pw = 44, py = 15, ph = 14;
+    lm_round_panel(px, py, pw, ph, 7, LM_COL_VALUE, LM_COL_VALUE, LM_COL_TITLE);
+    lm_text_c(px, (uint16_t)(py + (ph - 8) / 2), pw, pg, LM_COL_BG, LM_COL_VALUE, HH_F_TINY);
 }
 
-/* whole page of list rows composed row by row in ONE bulk window (page changes / full draws):
+/* whole page of list cards composed row by row in ONE bulk window (page changes / full draws):
    no clear-then-redraw sequence -> no flicker when paging through the frequency list */
 static void lm_fsel_draw_rows_all(void)
 {
-    const int row_h = LM_FSEL_ROW_H;            /* 15: 13 px row + 2 px gap */
-    const int rh = 13;
-    const int total_h = (LM_FSEL_ROWS - 1) * row_h + rh;
+    const int total_h = (LM_FSEL_ROWS - 1) * LM_FSEL_ROW_H + LM_FSEL_CARD_H;
     hh_begin();
     UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, LM_FSEL_ROW_Y0, (uint16_t)total_h);
     for (int r = 0; r < LM_FSEL_ROWS; r++) {
         const int idx = (int)fsel.page * LM_FSEL_ROWS + r;
         const bool valid = (idx >= 0 && idx < (int)fsel.count && fsel.get != NULL);
-        const bool sel = (valid && fsel.cursor_on && idx == (int)fsel.cursor);
-        char text[48] = "";
+        char text[48] = "", fit[48] = "";
         uint32_t freq = 0;
         uint8_t arg = 0, arg2 = 0;
         if (valid) fsel.get(idx, text, sizeof(text), &freq, &arg, &arg2);
-        const bool cur = (valid && freq != 0 && df.tune_new == freq);
-        uint16_t fill = cur ? LM_COL_VALUE : LM_COL_CARD;
-        uint16_t brd = cur ? LM_COL_VALUE : LM_COL_CARDBRD;
-        uint16_t fg = cur ? LM_COL_BG : LM_COL_TEXT;
-        if (sel) {
-            fill = LM_COL_TRACK;
-            brd = LM_COL_VALUE;
-            fg = cur ? LM_COL_VALUE : LM_COL_TEXT;
-        }
-        const int nrows = (r == LM_FSEL_ROWS - 1) ? rh : row_h;
-        for (int off = 0; off < nrows; off++) {
+        const bool cur = valid && (freq != 0 && df.tune_new == freq);
+        const bool sel = (valid && fsel.cursor_on && idx == (int)fsel.cursor);
+        uint16_t fill, brd, fg;
+        lm_fsel_colors(cur, sel, &fill, &brd, &fg);
+        lm_fsel_fit(fit, sizeof(fit), text, LM_FSEL_TXT_MAX);
+        const int nrows = (r == LM_FSEL_ROWS - 1) ? LM_FSEL_CARD_H : LM_FSEL_ROW_H;
+        for (int cj = 0; cj < nrows; cj++) {
             uint16_t* row = lm_rowbuf;
             for (int k = 0; k < LM_W; k++) row[k] = LM_COL_BG;
-            if (valid && off < rh) {
-                lm_row_pill(row, LM_W, 4, 0, 312, rh, 3, off, brd, fill, LM_COL_BG);
-                lm_row_text_font(row, LM_W, 8, 3, off, text, fg, fill, HH_F_TINY);
+            if (valid && cj < LM_FSEL_CARD_H) {
+                lm_fsel_card_row(row, LM_W, LM_FSEL_ROW_X, cj, fit, brd, fill, fg);
             }
             UiLcdHy28_BulkPixel_PutBuffer(row, LM_W);
         }
@@ -7516,22 +7551,13 @@ static void lm_fsel_draw_rows_all(void)
 static void lm_fsel_draw_buttons(void)
 {
     const int pages = lm_fsel_pages();
+    const uint16_t ty = (uint16_t)(LM_FSEL_BTN_Y + (LM_FSEL_BTN_H - 12) / 2);
     for (int i = 0; i < LM_FSEL_BTN_NUM; i++) {
         const uint16_t x = lm_fsel_btn_x(i), w = lm_fsel_btn_w[i];
         const bool dis = (i < 2 && pages <= 1);
         const uint16_t fg = dis ? LM_COL_DIMTXT : LM_COL_BTNTXT;
-        hh_begin();
-        UiLcdHy28_BulkPixel_OpenWrite(x, w, LM_FSEL_BTN_Y, LM_FSEL_BTN_H);
-        for (int j = 0; j < LM_FSEL_BTN_H; j++) {
-            uint16_t* row = lm_rowbuf;
-            for (int k = 0; k < (int)w; k++) row[k] = LM_COL_BG;
-            lm_row_pill(row, (int)w, 0, 0, (int)w, LM_FSEL_BTN_H, 5, j, LM_COL_BTNBRD, LM_COL_BTN, LM_COL_BG);
-            lm_row_text_c(row, (int)w, 0, (LM_FSEL_BTN_H - 12) / 2, (int)w, j, lm_fsel_btn_lab[i],
-                          fg, LM_COL_BTN, HH_F_SMALL);
-            UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)w);
-        }
-        UiLcdHy28_BulkPixel_CloseWrite();
-        hh_end();
+        lm_round_panel(x, LM_FSEL_BTN_Y, w, LM_FSEL_BTN_H, 6, LM_COL_BTNBRD, LM_COL_BTN, LM_COL_BG);
+        lm_text_c(x, ty, w, lm_fsel_btn_lab[i], fg, LM_COL_BTN, HH_F_SMALL);
     }
 }
 
@@ -7638,9 +7664,10 @@ static int lm_fsel_touch(int px, int py)
         }
         return 0;
     }
-    if (py >= LM_FSEL_ROW_Y0 && py < LM_FSEL_ROW_Y0 + LM_FSEL_ROWS * LM_FSEL_ROW_H) {
-        const int r = (py - LM_FSEL_ROW_Y0) / LM_FSEL_ROW_H;
-        if ((py - LM_FSEL_ROW_Y0) % LM_FSEL_ROW_H < 13) {
+    if (py >= LM_FSEL_ROW_Y0 && py < LM_FSEL_ROW_Y0 + (LM_FSEL_ROWS - 1) * LM_FSEL_ROW_H + LM_FSEL_CARD_H) {
+        const int dy = py - LM_FSEL_ROW_Y0;
+        const int r = dy / LM_FSEL_ROW_H;
+        if (r < LM_FSEL_ROWS && (dy % LM_FSEL_ROW_H) < LM_FSEL_CARD_H) {
             const int idx = (int)fsel.page * LM_FSEL_ROWS + r;
             if (idx >= 0 && idx < (int)fsel.count && fsel.get != NULL) {
                 char text[48] = "";
@@ -13450,9 +13477,9 @@ static void lm_nav_redraw(void)
 }
 
 static const char* const lm_nav_fs_names[LM_NAV_FREQ_N] = {
-    "490 kHz  NATIONAL       (dial 488.500 kHz)",
-    "518 kHz  INTERNATIONAL  (dial 516.500 kHz)",
-    "4209.5 kHz TROPICAL     (dial 4208.000 kHz)",
+    "490 kHz  NATIONAL  dial 488.5",
+    "518 kHz  INTERNATIONAL  dial 516.5",
+    "4209.5 kHz  TROPICAL  dial 4208.0",
 };
 
 static void lm_nav_fs_get(int idx, char* text, size_t n, uint32_t* freq, uint8_t* arg, uint8_t* arg2)
@@ -14675,12 +14702,23 @@ static void lm_hfdl_fs_get(int idx, char* text, size_t n, uint32_t* freq, uint8_
     if (f == 0) return;
     const char* nm = Hfdl_ChannelStationName(idx);
     const int cnt = Hfdl_ChannelStationCount(idx);
-    if (nm != NULL && cnt > 1) {
-        snprintf(text, n, "%lu.0 kHz  %s +%d", (unsigned long)(f / 1000u), nm, cnt - 1);
-    } else if (nm != NULL) {
-        snprintf(text, n, "%lu.0 kHz  %s", (unsigned long)(f / 1000u), nm);
+    /* list shows the city only ("Molokai +6"): the full "City, Country" line is too long for
+       the 8x12 list card and the country is visible on the HFDL page itself */
+    char city[24];
+    city[0] = 0;
+    if (nm != NULL) {
+        snprintf(city, sizeof(city), "%s", nm);
+        char* comma = strchr(city, ',');
+        if (comma != NULL) *comma = 0;
+        for (int l = (int)strlen(city); l > 0 && city[l - 1] == ' '; l--) city[l - 1] = 0;
+    }
+    const unsigned long khz = (unsigned long)(f / 1000u);
+    if (city[0] && cnt > 1) {
+        snprintf(text, n, "%lu kHz  %s +%d", khz, city, cnt - 1);
+    } else if (city[0]) {
+        snprintf(text, n, "%lu kHz  %s", khz, city);
     } else {
-        snprintf(text, n, "%lu.0 kHz", (unsigned long)(f / 1000u));
+        snprintf(text, n, "%lu kHz", khz);
     }
     *freq = f;
     *arg = (uint8_t)idx;
