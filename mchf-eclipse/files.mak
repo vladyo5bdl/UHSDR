@@ -1,4 +1,4 @@
-SRC := \
+﻿SRC := \
 src/uhsdr_main.c \
 misc/v_eprom/uhsdr_flash.c \
 misc/config_storage.c \
@@ -54,6 +54,8 @@ drivers/wspr/wspr_tx.c \
 drivers/wspr/wspr_rx.c \
 drivers/rttydwd/rtty_dwd.c \
 drivers/navtex/navtex.c \
+	drivers/hfdl/hfdl_rx.c \
+	drivers/hfdl/hfdl_systable.c \
 drivers/freedv/c2wideband.c \
 drivers/freedv/codebook.c \
 drivers/freedv/codebookd.c \

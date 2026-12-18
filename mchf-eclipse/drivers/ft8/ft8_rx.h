@@ -69,6 +69,8 @@ uint8_t Ft8_RxActive(void);
 void Ft8_RxTask(uint32_t now_ms);       /* call every main loop tick while active */
 void Ft8_RxClear(void);                 /* clear decoded message list */
 int  Ft8_RxHistory(ft8_msg_t* out, int max);   /* newest first; returns count */
+int  Ft8_RxHistoryCount(void);
+int  Ft8_RxHistoryAt(int idx, ft8_msg_t* out); /* idx 0 = newest; 1 on success */
 
 void Ft8_RxStatus(ft8_status_t* st);
 int  Ft8_RxBlocks(void);

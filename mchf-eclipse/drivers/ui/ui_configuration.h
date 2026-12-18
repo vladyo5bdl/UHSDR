@@ -756,7 +756,11 @@ void		UiConfiguration_UpdateMacroCap(void);
 #define EEPROM_CWMSG_0                               791
 /* ids 791..910 are the 120 CW message words (EEPROM_CWMSG_0 + 0..119) */
 
-#define EEPROM_FIRST_UNUSED                          911  // change this if new value ids are introduced, must be correct at any time
+/* CW beacon page settings: message slot (0..5) and interval index (0..4 = 1/3/5/10/15 min) */
+#define EEPROM_CW_BEACON_SLOT                        911
+#define EEPROM_CW_BEACON_INT                         912
+
+#define EEPROM_FIRST_UNUSED                          913  // change this if new value ids are introduced, must be correct at any time
 
 #define MAX_VAR_ADDR (EEPROM_FIRST_UNUSED - 1)
 

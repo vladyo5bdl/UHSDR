@@ -404,6 +404,9 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     CWMSG_CFG(96), CWMSG_CFG(97), CWMSG_CFG(98), CWMSG_CFG(99), CWMSG_CFG(100), CWMSG_CFG(101), CWMSG_CFG(102), CWMSG_CFG(103),
     CWMSG_CFG(104), CWMSG_CFG(105), CWMSG_CFG(106), CWMSG_CFG(107), CWMSG_CFG(108), CWMSG_CFG(109), CWMSG_CFG(110), CWMSG_CFG(111),
     CWMSG_CFG(112), CWMSG_CFG(113), CWMSG_CFG(114), CWMSG_CFG(115), CWMSG_CFG(116), CWMSG_CFG(117), CWMSG_CFG(118), CWMSG_CFG(119),
+    /* CW beacon page: selected CW MESSAGES slot + interval (ids 911, 912) */
+    { ConfigEntry_UInt8, EEPROM_CW_BEACON_SLOT, &ts.cw_beacon_slot, 0, 0, CW_MSG_COUNT - 1 },
+    { ConfigEntry_UInt8, EEPROM_CW_BEACON_INT, &ts.cw_beacon_int_idx, 1, 0, 4 },
     // the entry below MUST be the last entry, and only at the last position Stop is allowed
     {
         ConfigEntry_Stop

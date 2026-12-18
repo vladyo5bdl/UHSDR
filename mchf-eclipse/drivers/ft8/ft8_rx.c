@@ -118,6 +118,10 @@ static uint8_t   ft8_trusted;           /* a signal was decoded since the page o
                                            window at the biased UTC edge, do not scan away from it
                                            (the scan stays for the first slots until a decode) */
 static uint8_t   ft8_sync_state;        /* 0 SEARCH, 1 LOCKED */
+static uint8_t   ft8_empty_slots;       /* decoded slots with no messages since the last decode */
+static uint8_t   ft8_lost_recover;      /* locked but silent for too long: soft restart requested */
+#define FT8_LOST_SLOTS 4                /* empty decoded slots while LOCKED before the soft restart
+                                           (FT8 4 x 15 s = 60 s, FT4 4 x 7.5 s = 30 s) */
 static uint32_t  ft8_wf_sig;
 static uint16_t  ft8_audio_seen_flag;
 static uint32_t  ft8_audio_last_ms;     /* now_ms of the last 12 kHz audio block received */
@@ -504,6 +508,7 @@ static bool ft8_sync_after_slot(int n)
 {
     int32_t fix = 0;
     if (n > 0) {
+        ft8_empty_slots = 0;
         fix = ft8_edge_correction_ms(ft8_slot_found, n);
         if (ft8_sync_state == 1) fix /= 2;
         ft8_sync_state = 1;
@@ -514,21 +519,30 @@ static bool ft8_sync_after_slot(int n)
         ft8_offset_ms -= fix;
         return true;
     }
-    if (ft8_sync_state == 0 && !ft8_trusted) {
-        if (ft8_ft4) {
-            /* FT4 frame leaves little slack: keep the original 1 s search step */
-            if (!ft8_search_step_ms) return false;
-            ft8_offset_ms -= ft8_search_step_ms;
-            return true;
+    if (ft8_sync_state == 1 || ft8_trusted) {
+        /* locked, but this slot had no decodes: if that goes on for a few slots the window /
+           clock has slipped out of the capture range (auto-sync drift, ring hiccup ...) and
+           a locked decoder would stay silent forever - soft restart into SEARCH like reopening
+           the page (the decode list is kept, see Ft8_RxTask) */
+        ft8_empty_slots++;
+        if (ft8_empty_slots >= FT8_LOST_SLOTS) {
+            ft8_empty_slots = 0;
+            ft8_lost_recover = 1;
         }
-        ft8_scan_idx++;
-        if (ft8_scan_idx >= (uint8_t)FT8_SCAN_N) ft8_scan_idx = 0;
-        const int32_t newoff = ft8_scan_off_ms[ft8_scan_idx];
-        if (newoff == ft8_offset_ms) return false;
-        ft8_offset_ms = newoff;
+        return false;
+    }
+    if (ft8_ft4) {
+        /* FT4 frame leaves little slack: keep the original 1 s search step */
+        if (!ft8_search_step_ms) return false;
+        ft8_offset_ms -= ft8_search_step_ms;
         return true;
     }
-    return false;
+    ft8_scan_idx++;
+    if (ft8_scan_idx >= (uint8_t)FT8_SCAN_N) ft8_scan_idx = 0;
+    const int32_t newoff = ft8_scan_off_ms[ft8_scan_idx];
+    if (newoff == ft8_offset_ms) return false;
+    ft8_offset_ms = newoff;
+    return true;
 }
 
 static void ft8_decode_slot_sync(uint32_t slot_index, int blocks)
@@ -656,6 +670,8 @@ static void ft8_reset_state(uint8_t clear_hist)
     }
     ft8_clock_fix_pending = 0;
     ft8_clock_fix_ms = 0;
+    ft8_empty_slots = 0;
+    ft8_lost_recover = 0;
     ft8_audio_last_ms = UiModern_Ft8NowMs() - 5000u;    /* no audio yet */
     ft8_wf_sig++;
     memset(&ft8_wf, 0, sizeof(ft8_wf));
@@ -830,6 +846,17 @@ void Ft8_RxTask(uint32_t now_ms)
             }
         }
     }
+    if (ft8_lost_recover) {
+        /* locked but no decodes for FT8_LOST_SLOTS slots: self-heal exactly like reopening
+           the FT8 page (soft resync: ring/resampler/window reset, decode list kept) and drop
+           the lock so the offset scan (SEARCH) finds the signals / re-aligns the window again */
+        ft8_sync_state = 0;
+        ft8_trusted = 0;
+        ft8_scan_idx = 0;
+        ft8_offset_ms = ft8_early_ms;
+        ft8_reset_state(0);
+        return;
+    }
     ft8_pump_until(ft8_written);
     ft8_st.slot = ft8_cur_slot;
     ft8_st.blocks = (uint8_t)ft8_wf.num_blocks;
@@ -849,6 +876,19 @@ int Ft8_RxBlocks(void)
 uint32_t Ft8_RxWfSig(void)
 {
     return ft8_wf_sig;
+}
+
+int Ft8_RxHistoryCount(void)
+{
+    return ft8_hist_count;
+}
+
+int Ft8_RxHistoryAt(int idx, ft8_msg_t* out)
+{
+    if (out == 0 || idx < 0 || idx >= ft8_hist_count) return 0;
+    const int i = (ft8_hist_head - 1 - idx + FT8_HIST_MAX * 2) % FT8_HIST_MAX;
+    *out = ft8_hist[i];
+    return 1;
 }
 
 int Ft8_RxHistory(ft8_msg_t* out, int max)

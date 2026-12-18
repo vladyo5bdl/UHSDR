@@ -1,4 +1,4 @@
-SUBDIRS := \
+﻿SUBDIRS := \
 . \
 hardware \
 hardware/board_configs \
@@ -19,6 +19,7 @@ drivers/sstv \
 drivers/wspr \
 drivers/rttydwd \
 drivers/navtex \
+	drivers/hfdl \
  \
 drivers/cat \
 drivers/audio/filters \

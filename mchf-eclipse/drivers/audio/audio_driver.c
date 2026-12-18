@@ -32,6 +32,7 @@
 #include "audio_agc.h"
 #include "audio_management.h"
 #include "navtex.h"
+#include "hfdl_rx.h"
 #include "audio_reverb.h"
 #include "radio_management.h"
 #include "usbd_audio_if.h"
@@ -2631,6 +2632,11 @@ static void RxProcessor_DemodAudioPostprocessing(float32_t (*a_buffer)[AUDIO_BLO
         if (UiModern_NavtexActive() && ts.txrx_mode == TRX_MODE_RX)
         {
             Navtex_AudioPush(a_buffer[0], blockSizeDecim);
+        }
+        /* HFDL page: same 12 kHz tap (ring -> Hfdl_Task) */
+        if (UiModern_HfdlActive() && ts.txrx_mode == TRX_MODE_RX)
+        {
+            Hfdl_AudioPush(a_buffer[0], blockSizeDecim);
         }
     }
 

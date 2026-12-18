@@ -4345,7 +4345,8 @@ static bool UiDriver_CheckFrequencyEncoder()
 	   (steps through the list) instead of free tuning */
 	if (pot_diff != 0 && ts.txrx_mode == TRX_MODE_RX && ts.frequency_lock == false &&
 	    (UiModern_RttyDwdEncoderStep(pot_diff > 0 ? 1 : -1) ||
-	     UiModern_NavtexEncoderStep(pot_diff > 0 ? 1 : -1))) {
+	     UiModern_NavtexEncoderStep(pot_diff > 0 ? 1 : -1) ||
+	     UiModern_HfdlEncoderStep(pot_diff > 0 ? 1 : -1))) {
 		return true;
 	}
 	if (pot_diff != 0 &&
@@ -4527,11 +4528,30 @@ static void UiDriver_RotateNormalEncoder(int8_t pot_diff, uint8_t enc) {
        swapped to PEAK / NTCH there too (see UiDriver_GetEncoderDisplay) */
     if (enc == ENC2 && UiModern_IsActive() &&
         (ts.dsp.mode == DSP_SWITCH_PEAK_FILTER || ts.dsp.mode == DSP_SWITCH_NOTCH_MANUAL)) {
-        float32_t* pf = (ts.dsp.mode == DSP_SWITCH_PEAK_FILTER) ? &ts.dsp.peak_frequency : &ts.dsp.notch_frequency;
-        *pf += 5.0f * pot_diff_step;
-        if (*pf > MAX_FREQ) *pf = MAX_FREQ;
-        if (*pf < MIN_PEAK_NOTCH_FREQ) *pf = MIN_PEAK_NOTCH_FREQ;
+        /* notch_frequency / peak_frequency are ulong Hz (NOT float!): integer arithmetic,
+           5 Hz per encoder detent, clamped to the manual notch/peak range */
+        ulong* pf = (ts.dsp.mode == DSP_SWITCH_PEAK_FILTER) ? &ts.dsp.peak_frequency : &ts.dsp.notch_frequency;
+        long v = (long)(*pf) + 5L * (long)pot_diff_step;
+        const long vmax = (long)MAX_FREQ;
+        if (v > vmax) v = vmax;
+        if (v < (long)MIN_PEAK_NOTCH_FREQ) v = (long)MIN_PEAK_NOTCH_FREQ;
+        *pf = (ulong)v;
         AudioDriver_SetProcessingChain(ts.dmod_mode, false);
+        return;
+    }
+
+    /* modern screen: same automatic linking for DSP NR (and NR+NOTCH): the second encoder
+       (normally RFG) becomes the NR strength control, chip label swapped to NR */
+    if (enc == ENC2 && UiModern_IsActive() &&
+        (ts.dsp.mode == DSP_SWITCH_NR || ts.dsp.mode == DSP_SWITCH_NR_AND_NOTCH)) {
+        ts.dsp.nr_strength = change_and_limit_uint(
+                ts.dsp.nr_strength,
+                pot_diff_step * (ts.dsp.nr_strength >= 190 || ts.dsp.nr_strength <= 10 ? 1 : DSP_NR_STRENGTH_STEP),
+                DSP_NR_STRENGTH_MIN, DSP_NR_STRENGTH_MAX
+        );
+        if (ts.dsp.nr_strength == 189) ts.dsp.nr_strength = 185;
+        if (ts.dsp.nr_strength == 11) ts.dsp.nr_strength = 15;
+        nr_params.alpha = 0.799 + ((float32_t)ts.dsp.nr_strength / 1000.0);
         return;
     }
 
@@ -8125,6 +8145,14 @@ void UiDriver_GetEncoderDisplay(uint8_t enc, char* label, size_t nl, char* value
             lab = "NTCH";
             snprintf(temp, sizeof(temp), "%4d", (int)ts.dsp.notch_frequency);
         }
+        val = temp;
+        style = ENC_STATE_TUNE_NORM;
+    }
+    /* modern screen: DSP NR / NR+NOTCH turns the RFG chip into the NR strength control */
+    if (enc == ENC2 && UiModern_IsActive() &&
+        (ts.dsp.mode == DSP_SWITCH_NR || ts.dsp.mode == DSP_SWITCH_NR_AND_NOTCH)) {
+        lab = "NR";
+        snprintf(temp, sizeof(temp), "%4d", (int)ts.dsp.nr_strength);
         val = temp;
         style = ENC_STATE_TUNE_NORM;
     }

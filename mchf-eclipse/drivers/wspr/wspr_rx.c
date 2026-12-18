@@ -31,7 +31,10 @@
 #define WRX_BIN_HZ      (WRX_FS_BB / (float)WRX_FFT)       /* 0.732421875 Hz */
 #define WRX_TONE_HZ     (12000.0f / 8192.0f)               /* 1.46484375 Hz */
 #define WRX_GAIN        60.0f
-#define WRX_TRIG_MS     59700u              /* start capture 0.3 s before the even minute */
+#define WRX_TRIG_MS     150u                /* start capture 0.15 s AFTER the even UTC minute (radio clock) */
+#define WRX_TRIG_LATE_MS 1000u              /* a delayed tick (e.g. decode overrun) still starts within this */
+/* capture start -> nominal WSPR signal start (+1.0 s after the even minute) when the clock is exact UTC */
+#define WRX_NOMINAL_DELAY_MS (1000.0f - (float)WRX_TRIG_MS)
 #define WRX_FILTER_DELAY_MS 266.3f          /* linear-phase delay of the three decimation FIRs */
 
 #define WRX_MAIN_NEED   (WRX_PACKED + 2 + 16 + WRX_FFT * 8 + WRX_NSYM * 4 + 2048 + 32)
@@ -106,8 +109,13 @@ static uint8_t           wrx_pack_nb;
 /* task state */
 static uint8_t  wrx_state;               /* 0 waiting, 1 capturing, 2 decode pending/decoding */
 static uint32_t wrx_slot_min;
+static uint8_t  wrx_slot_hour;
 static wspr_rx_msg_t wrx_msgs[8];
 static uint8_t  wrx_count;
+/* cumulative log of every decode across slots (ring, newest at wrx_log_head-1) */
+static wspr_rx_msg_t wrx_log[WSPR_RX_LOG_MAX];
+static uint8_t  wrx_log_n;
+static uint8_t  wrx_log_head;
 static uint8_t  wrx_have_result;
 static uint8_t  wrx_last_cand;
 static uint8_t  wrx_last_hits[8];
@@ -561,8 +569,9 @@ static void wrx_decode_slot(void)
         wspr_rx_msg_t m;
         if (!wrx_decode_candidate(off, cand[ci].bin, &m)) continue;
         wrx_last_hits[ci < 8 ? ci : 0] = m.hits;
-        /* capture starts 0.3 s before the even minute = 1.3 s before the nominal WSPR start */
-        m.dt_ms = (int16_t)lroundf((float)off * (1000.0f / WRX_FS_BB) - WRX_FILTER_DELAY_MS - 1300.0f);
+        /* capture starts WRX_TRIG_MS after the even minute = WRX_NOMINAL_DELAY_MS before the
+           nominal WSPR start (+1.0 s) when the radio clock is exact UTC */
+        m.dt_ms = (int16_t)lroundf((float)off * (1000.0f / WRX_FS_BB) - WRX_FILTER_DELAY_MS - WRX_NOMINAL_DELAY_MS);
         {
             float fres = (float)cand[ci].bin * WRX_BIN_HZ;
             if (fres > WRX_FS_BB * 0.5f) fres -= WRX_FS_BB;
@@ -580,6 +589,13 @@ static void wrx_decode_slot(void)
     }
     wrx_count = (uint8_t)found;
     wrx_have_result = 1;
+    for (int i = 0; i < found; i++) {
+        wrx_msgs[i].slot_hour = wrx_slot_hour;
+        wrx_msgs[i].slot_min = (uint8_t)(wrx_slot_min & 0xFFu);
+        wrx_log[wrx_log_head] = wrx_msgs[i];
+        wrx_log_head = (uint8_t)((wrx_log_head + 1u) % (uint8_t)WSPR_RX_LOG_MAX);
+        if (wrx_log_n < (uint8_t)WSPR_RX_LOG_MAX) wrx_log_n++;
+    }
     /* clock fine-sync from the decoded stations: DT is the signal start relative to the radio's
        nominal WSPR start, so a positive DT means the UTC clock is ahead by that much (the search
        grid is 42.7 ms, a few tens of ms remain). Correct only on real (Fano/CRC valid) decodes */
@@ -621,6 +637,7 @@ void WsprRxStart(void)
     wrx_count = 0;
     wrx_have_result = 0;
     wrx_nsamp = 0;
+    wrx_slot_min = 0xFF;                    /* no slot triggered yet (minute guard in WsprRxTask) */
     wrx_audio_ok = 0;
     wrx_last_audio_tick = ts.sysclock - 1000u;
 
@@ -690,11 +707,18 @@ void WsprRxTask(void)
     if (wrx_state == 0) {
         uint8_t h = 0, m = 0, s = 0;
         UiSwClock_GetUtc(0, 0, 0, &h, &m, &s);
-        (void)h;
         const uint32_t ms = (uint32_t)s * 1000u + UiSwClock_GetMsFrac();
-        /* last half second of an odd minute = 0.5 s before the next even minute */
-        if ((m & 1u) != 0u && ms >= WRX_TRIG_MS) {
-            wrx_slot_min = (uint8_t)((m + 1u) % 60u);
+        /* WSPR transmissions start at even UTC minutes (+1 s) and last 110.6 s. The capture starts
+           WRX_TRIG_MS INTO the even minute by the radio's UTC clock and lasts 113 s: the buffer has
+           2.39 s of slack after the transmission, so the timing search covers a clock that is about
+           1.1 s BEHIND to 1.3 s AHEAD of real UTC. (Starting 0.3 s BEFORE the even minute left only
+           ~0.8 s for a clock running ahead: a hand-set clock 1 s fast put the signal start past the
+           search span and the slot decoded 0 messages.) The minute guard stops a re-trigger when the
+           decode ends inside the same even minute; a delayed tick (decode overrun) still starts the
+           capture if it is less than WRX_TRIG_LATE_MS into the minute. */
+        if ((m & 1u) == 0u && ms >= WRX_TRIG_MS && ms <= WRX_TRIG_LATE_MS && wrx_slot_min != m) {
+            wrx_slot_min = m;
+            wrx_slot_hour = h;
             wrx_begin_capture();
         }
     } else if (wrx_state == 1) {
@@ -714,6 +738,34 @@ int WsprRxHistory(wspr_rx_msg_t* out, int max)
     if (n > max) n = max;
     if (out == 0) return n;
     for (int i = 0; i < n; i++) out[i] = wrx_msgs[i];
+    return n;
+}
+
+int WsprRxLogCount(void)
+{
+    return (int)wrx_log_n;
+}
+
+void WsprRxClearLog(void)
+{
+    wrx_log_n = 0;
+    wrx_log_head = 0;
+}
+
+int WsprRxLogGet(int idx, wspr_rx_msg_t* msg)
+{
+    if (msg == 0 || idx < 0 || idx >= (int)wrx_log_n) return 0;
+    const int i = ((int)wrx_log_head - 1 - idx + (int)WSPR_RX_LOG_MAX * 2) % (int)WSPR_RX_LOG_MAX;
+    *msg = wrx_log[i];
+    return 1;
+}
+
+int WsprRxLog(wspr_rx_msg_t* out, int max)
+{
+    int n = (int)wrx_log_n;
+    if (n > max) n = max;
+    if (out == 0) return n;
+    for (int i = 0; i < n; i++) WsprRxLogGet(i, &out[i]);
     return n;
 }
 

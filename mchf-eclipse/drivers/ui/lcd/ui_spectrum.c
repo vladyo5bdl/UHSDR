@@ -1827,7 +1827,7 @@ static void UiSpectrum_DrawFrequencyBar() {
 void UiSpectrum_Redraw()
 {
     /* modern UI FT8/SSTV decoder pages own the screen: skip the spectrum engine work (CPU for the decoder) */
-    if (UiModern_Ft8Active() || UiModern_SstvActive() || UiModern_WsprRxActive() || UiModern_RttyActive() || UiModern_NavtexActive()) return;
+    if (UiModern_Ft8Active() || UiModern_SstvActive() || UiModern_WsprRxActive() || UiModern_RttyActive() || UiModern_NavtexActive() || UiModern_HfdlActive()) return;
     // Only in RX mode and NOT while powering down or in menu mode or if displaying memory information
     if (
             (ts.txrx_mode == TRX_MODE_RX)

@@ -9,9 +9,9 @@
  **   and decoded with the Fano sequential decoder (K=32, rate 1/2). The result is   **
  **   call, grid, dBm, SNR, audio frequency and time offset of each station heard.   **
  **   The transmission starts 1 s after an even UTC minute and lasts 110.6 s; the    **
- **   software UTC clock (UiSwClock) starts the capture 0.5 s before the even minute **
- **   so the timing search covers a hand-set clock that is ~1.4 s behind or ~1.7 s   **
- **   ahead. Decoding runs after the slot (a few seconds in the main loop).          **
+ **   software UTC clock (UiSwClock) starts the capture 0.15 s INTO the even minute  **
+ **   so the timing search covers a clock that is ~1.1 s behind or ~1.3 s ahead of   **
+ **   real UTC. Decoding runs after the slot (a few seconds in the main loop).       **
  ************************************************************************************/
 #ifndef WSPR_RX_H_
 #define WSPR_RX_H_
@@ -27,6 +27,8 @@ typedef struct {
     int16_t  dt_ms;         /* signal start relative to the nominal UTC start (even min + 1.0 s) */
     uint16_t audio_hz;      /* centre of the four tones (Hz) */
     uint8_t  hits;          /* sync bits matched (of 162) */
+    uint8_t  slot_hour;     /* UTC hour of the slot in which the station was heard */
+    uint8_t  slot_min;      /* UTC even minute of that slot */
 } wspr_rx_msg_t;
 
 typedef struct {
@@ -50,6 +52,12 @@ uint8_t WsprRxActive(void);
 void WsprRxTask(void);              /* call from the UI tick: slot trigger, capture watch, decode */
 
 int  WsprRxHistory(wspr_rx_msg_t* out, int max);   /* messages of the last decoded slot */
+/* cumulative log of all decoded stations since start / clear, newest first */
+#define WSPR_RX_LOG_MAX 32
+int  WsprRxLog(wspr_rx_msg_t* out, int max);
+int  WsprRxLogGet(int idx, wspr_rx_msg_t* msg);     /* idx 0 = newest; 1 on success */
+int  WsprRxLogCount(void);
+void WsprRxClearLog(void);
 void WsprRxStatus(wspr_rx_status_t* st);
 /* ms by which the software UTC clock should be shifted (from the DT of the decoded stations,
    same idea as the FT8 clock fine-sync); 0 when nothing is pending, clears the value */

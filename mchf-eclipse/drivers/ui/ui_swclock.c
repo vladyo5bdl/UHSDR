@@ -107,12 +107,22 @@ void UiSwClock_AdjustMs(int32_t delta_ms)
     if (ticks != 0) swclock_base_sys -= (uint32_t)ticks;
 }
 
+/* 10 ms ticks since the clock base, signed: after a negative adjustment (clock moved back)
+   swclock_base_sys may sit slightly ahead of ts.sysclock - the old unsigned subtraction
+   wrapped to ~497 days in that case and threw the clock (and FT8/IBP slot phase) off */
+static int32_t swclock_dtick(void)
+{
+    return (int32_t)(ts.sysclock - swclock_base_sys);
+}
+
 uint16_t UiSwClock_GetMsFrac(void)
 {
     if (!swclock_inited) {
         swclock_init();
     }
-    return (uint16_t)(((ts.sysclock - swclock_base_sys) % 100u) * 10u);
+    int32_t rem = swclock_dtick() % 100;
+    if (rem < 0) rem += 100;
+    return (uint16_t)(rem * 10);
 }
 
 uint32_t UiSwClock_GetUtcMs(void)
@@ -120,11 +130,12 @@ uint32_t UiSwClock_GetUtcMs(void)
     if (!swclock_inited) {
         swclock_init();
     }
-    const uint32_t d = ts.sysclock - swclock_base_sys;
-    const uint64_t full_ms = (uint64_t)(swclock_base_secs + d / 100u) * 1000ULL + (uint64_t)((d % 100u) * 10u);
+    int64_t full_ms = (int64_t)swclock_base_secs * 1000LL + (int64_t)swclock_dtick() * 10LL;
     /* 4294950000 is the largest multiple of 15000 below 2^32: keeps the 15 s / 7.5 s slot
        alignment across the 32 bit wrap (the value advances like a normal ms counter) */
-    return (uint32_t)(full_ms % 4294950000ULL);
+    full_ms %= 4294950000LL;
+    if (full_ms < 0) full_ms += 4294950000LL;
+    return (uint32_t)full_ms;
 }
 
 void UiSwClock_GetUtc(uint16_t* year, uint8_t* month, uint8_t* day,
@@ -134,8 +145,12 @@ void UiSwClock_GetUtc(uint16_t* year, uint8_t* month, uint8_t* day,
         swclock_init();
     }
 
-    uint32_t elapsed = (ts.sysclock - swclock_base_sys) / 100u;     /* 10 ms ticks -> seconds */
-    uint32_t secs = swclock_base_secs + elapsed;
+    const int32_t dt = swclock_dtick();
+    int32_t elapsed = dt / 100;                 /* 10 ms ticks -> seconds (floor for negatives) */
+    if ((dt % 100) < 0) elapsed--;
+    int64_t secs64 = (int64_t)swclock_base_secs + elapsed;
+    if (secs64 < 0) secs64 = 0;
+    uint32_t secs = (uint32_t)secs64;
     uint32_t days = secs / 86400u;
     uint32_t rem  = secs % 86400u;
 
