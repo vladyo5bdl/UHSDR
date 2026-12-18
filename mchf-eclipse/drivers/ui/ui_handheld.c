@@ -8794,8 +8794,6 @@ static void lm_ft8_touch(int px, int py, bool long_press)
         int x = lmf.map_view ? 1 : 6;
         for (int i = 0; i < LM_FT8_BTN_NUM; i++) {
             if (px >= x && px < x + (int)bw[i]) {
-                char lab_buf[12];
-                snprintf(lab_buf, sizeof(lab_buf), "%s", lm_ft8_btn_label(i));
                 if (!lmf.map_view) {
                     switch (i) {
                     case 0: lm_ft8_close(); return;
@@ -8814,7 +8812,15 @@ static void lm_ft8_touch(int px, int py, bool long_press)
                     }
                 }
                 if (i == 1 || i == 2 || i == 4) {
-                    lm_tap_flash((uint16_t)x, LM_FT8_BTN_Y, bw[i], LM_FT8_BTN_H, lab_buf, HH_F_SMALL);
+                    /* button geometry and label may have changed (LIST <-> MAP): flash the
+                       pressed button at its NEW position/size so the restore repaints exactly
+                       the same rectangle (no stale amber residue beside the button) */
+                    const uint8_t* nbw = lmf.map_view ? lm_ft8_btn_w_map : lm_ft8_btn_w_list;
+                    int nx = lmf.map_view ? 1 : 6;
+                    for (int k = 0; k < i; k++) nx += (int)nbw[k] + 3;
+                    char lab_buf[12];
+                    snprintf(lab_buf, sizeof(lab_buf), "%s", lm_ft8_btn_label(i));
+                    lm_tap_flash((uint16_t)nx, LM_FT8_BTN_Y, nbw[i], LM_FT8_BTN_H, lab_buf, HH_F_SMALL);
                 }
                 return;
             }
