@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-/* ISO 3166-1 alpha-2 country code of a callsign (e.g. "YO5BDL" -> "RO"), 0 if unknown */
+/* ISO 3166-1 alpha-2 country code of a callsign (e.g. "YO3XYZ" -> "RO"), 0 if unknown */
 const char* Ft8_CountryIso(const char* call);
 /* English country name for an ISO code, 0 if unknown */
 const char* Ft8_CountryName(const char* iso);

@@ -37,7 +37,7 @@ typedef struct {
 } wspr_tx_status_t;
 
 /* Encode a message into 162 channel symbols (0..3). call = standard type 1 callsign
-   (prefix 1-2 chars + digit + 1-3 letter suffix), grid = 4-char Maidenhead (KN27...),
+   (prefix 1-2 chars + digit + 1-3 letter suffix), grid = 4-char Maidenhead (FN42...),
    dBm = 0..60. Returns 1 on success, 0 when the message is not encodable. */
 uint8_t WsprTx_Encode(const char* call, const char* grid, uint8_t dBm, uint8_t* tones);
 

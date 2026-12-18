@@ -47,7 +47,7 @@ def encode_wsprsim(call, grid, dbm):
         i += 1
     return [2*inter[i] + pr3[i] for i in range(162)]
 
-for msg in [("YO5BDL","KN27",37),("K1ABC","FN42",33),("F8CHK","JO22",30)]:
+for msg in [("YO3XYZ","KN34",37),("K1ABC","FN42",33),("F8CHK","JO22",30)]:
     t = encode_wsprsim(*msg)
     print(msg, "".join(str(x) for x in t))
 
@@ -90,6 +90,6 @@ def f8chk(call, loc, dbm):
             inter[j] = sym[p]; p += 1
     return [2*inter[i] + pr3[i] for i in range(162)]
 
-for msg in [("YO5BDL","KN27",37),("K1ABC","FN42",33),("F8CHK","JO22",30)]:
+for msg in [("YO3XYZ","KN34",37),("K1ABC","FN42",33),("F8CHK","JO22",30)]:
     a = encode_wsprsim(*msg); b = f8chk(*msg)
     print(msg, "match:", a == b)

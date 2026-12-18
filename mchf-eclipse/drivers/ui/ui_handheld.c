@@ -3772,7 +3772,7 @@ void UiHandheld_OnMenuExit(void)
 #define LM_SCREEN_BCAST     11
 #define LM_SCREEN_RTTY      12
 #define LM_SCREEN_NAVTEX    13
-#define LM_SCREEN_CWBEACON  14          /* CW beacon (VVV DE YO5BDL KN27 ...) page */
+#define LM_SCREEN_CWBEACON  14          /* CW beacon (VVV DE <call> <grid> ...) page */
 #define LM_SCREEN_IBP       15          /* International Beacon Project monitor / tuning page */
 #define LM_SCREEN_HFDL      16          /* HFDL (aviation high frequency data link) page */
 #define LM_SCREEN_FREQ      17          /* manual frequency entry keypad */
@@ -7834,7 +7834,8 @@ static void lm_myinfo_load(void)
 {
     if (lm_my.loaded) return;
     lm_my.loaded = true;
-    snprintf(lm_my.call, sizeof(lm_my.call), "%s", "YO5BDL");
+    /* no built-in callsign: the operator sets MY CALL / GRID in the MY INFO page */
+    lm_my.call[0] = 0;
     lm_my.grid[0] = 0;
     lm_myinfo_rec_t rec;
     bool ok = lm_myinfo_from_cfg(&rec);          /* main storage: normal config variables */
@@ -8801,7 +8802,7 @@ static void lm_myinfo_touch(int px, int py, bool long_press)
         snprintf(g, sizeof(g), "%s", mie.grid);
         snprintf(c, sizeof(c), "%s", mie.call);
         if (g[0] && !Ft8_LocValid(g)) {
-            snprintf(mie.err, sizeof(mie.err), "GRID invalid (e.g. KN27 or KN27qd)");
+            snprintf(mie.err, sizeof(mie.err), "GRID invalid (e.g. FN42 or FN42qd)");
             lm_myinfo_fields_draw();
             lm_tap_flash(kx, ky, LM_KB_W, LM_KB_H, klab, HH_F_SMALL);
             return;
@@ -9483,7 +9484,7 @@ static void lm_menu_draw_one_tile(uint16_t k, uint16_t idx)
                 /* page 2: NAVTEX (SITOR-B) maritime weather / safety messages page */
                 lm_menu_tile(x, y, "NAVTEX", "518/490", NULL, 14, csel);
             } else if (extra == 9) {
-                /* page 2: CW beacon (VVV DE YO5BDL KN27 ...) automatic transmit page */
+                /* page 2: CW beacon (VVV DE <call> <grid> ...) automatic transmit page */
                 lm_menu_tile(x, y, "CW BEACON", "VVV AUTO", NULL, 3, csel);
             } else if (extra == 10) {
                 /* page 2: International Beacon Project monitor / tuning page */
@@ -11778,7 +11779,7 @@ bool UiModern_WsprRxActive(void)
 
 /* =====================================================================================
  **   CW MESSAGES page (LM_SCREEN_CWMSG): 6 configurable CW keyer messages of the modern
- **   touch UI ("CQ CQ CQ DE YO5BDL ..."). Stored in normal config variables
+ **   touch UI ("CQ CQ CQ DE <call> ..."). Stored in normal config variables
  **   ts.cw_msg_w[] (EEPROM ids 791..910, 2 chars per 16-bit word, CW_MSG_COUNT slots of
  **   CW_MSG_LEN bytes) - they persist across power off like every other setting.
  **   List: tap a message = send it with the CW keyer (digi TX buffer + PTT, the same path
@@ -12000,7 +12001,7 @@ static void lm_cwmsg_edit_field(void)
     lm_pad_field(field, sizeof(field), p, (int)maxch);
     lm_text(12, (uint16_t)(LM_CWMS_EDIT_FY + 9), field, LM_COL_TEXT, LM_COL_CARD, HH_F_TINY);
     /* spaces are made visible: a short amber underline in the character cell (so the operator
-       can see that SPACE was entered, e.g. "CQ_DE_YO5BDL" shows gaps that are real spaces) */
+       can see that SPACE was entered, e.g. "CQ_DE_N0CALL" shows gaps that are real spaces) */
     {
         const int adv = (int)lm_adv(HH_F_TINY);
         const int nch = (int)strlen(p);
@@ -13656,7 +13657,7 @@ bool UiModern_NavtexActive(void)
 }
 
 /* =====================================================================================
- **   CW BEACON page (LM_SCREEN_CWBEACON): automatic CW beacon ("VVV DE YO5BDL KN27").
+ **   CW BEACON page (LM_SCREEN_CWBEACON): automatic CW beacon ("VVV DE <call> <grid>").
  **   Transmits one of the six CW MESSAGES slots (edited on the CW MESSAGES page) at a
  **   fixed interval (1 / 3 / 5 / 10 / 15 minutes) aligned to the UTC clock: the first
  **   transmission starts at the next UTC minute boundary that is a multiple of the

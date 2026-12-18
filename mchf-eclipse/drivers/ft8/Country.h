@@ -9,7 +9,7 @@
 //
 // Portable calls rule, as in the Web Control page: for W1ABC/VP2E the home
 // call is not the country prefix, so a short non-special segment wins over
-// the longest one; for YO5BDL/P the long segment wins.
+// the longest one; for YO3XYZ/P the long segment wins.
 
 #include <string.h>
 #include <ctype.h>
@@ -71,7 +71,7 @@ static inline const char *countryIsoForCall(const char *call)
   if(!n || base[0] == '<') return(NULL);
 
   // A portable call: use the home call unless the country prefix is the
-  // short part (W1ABC/VP2E is Anguilla, YO5BDL/P is Romania)
+  // short part (W1ABC/VP2E is Anguilla, YO3XYZ/P is Romania)
   char *slash = strchr(base, '/');
   if(slash)
   {
