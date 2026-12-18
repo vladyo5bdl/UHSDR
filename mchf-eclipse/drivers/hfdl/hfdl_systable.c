@@ -120,3 +120,35 @@ const char* Hfdl_ChannelStationName(int idx)
 }
 
 int Hfdl_StationCount(void) { return HFDL_STATION_N; }
+
+/* approximate transmitter site coordinates (degrees) for the map view */
+static const struct { uint8_t id; int16_t lat, lon; } hfdl_station_pos[] = {
+    { 1, 37500, -122400 },   /* San Francisco */
+    { 2, 21100, -157000 },   /* Molokai */
+    { 3, 64100,  -21900 },   /* Reykjavik */
+    { 4, 40900,  -72700 },   /* Riverhead */
+    { 5, -37000, 174800 },   /* Auckland */
+    { 6,   7000, 100500 },   /* Hat Yai */
+    { 7, 52700,   -8900 },   /* Shannon */
+    { 8, -26100,  28200 },   /* Johannesburg */
+    { 9, 71300, -156800 },   /* Barrow */
+    { 10, 35000, 126400 },   /* Muan */
+    { 11,   900,  -79500 },  /* Albrook */
+    { 13, -17800, -63200 },  /* Santa Cruz */
+    { 14, 56000,  92900 },   /* Krasnoyarsk */
+    { 15, 26300,  50600 },   /* Al Muharraq */
+    { 16, 13500, 144800 },   /* Agana */
+    { 17, 28000,  -15600 },  /* Canarias */
+};
+
+int Hfdl_StationLatLon(uint8_t id, float* lat, float* lon)
+{
+    for (int i = 0; i < (int)(sizeof(hfdl_station_pos) / sizeof(hfdl_station_pos[0])); i++) {
+        if (hfdl_station_pos[i].id == id) {
+            if (lat != 0) *lat = (float)hfdl_station_pos[i].lat / 1000.0f;
+            if (lon != 0) *lon = (float)hfdl_station_pos[i].lon / 1000.0f;
+            return 1;
+        }
+    }
+    return 0;
+}

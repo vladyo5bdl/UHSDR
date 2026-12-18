@@ -14222,13 +14222,19 @@ static void lm_ibp_touch(int px, int py, bool long_press)
  ** ===================================================================================== */
 #define LM_HFDL_BTN_Y       199
 #define LM_HFDL_BTN_H       35
-#define LM_HFDL_BTN_NUM     3
+#define LM_HFDL_BTN_NUM     4
 #define LM_HFDL_BTN_X0      5
 #define LM_HFDL_BTN_GAP     4
 #define LM_HFDL_ROWS        5
 #define LM_HFDL_ROW_Y0      120
 #define LM_HFDL_ROW_STEP    12
-static const uint8_t lm_hfdl_btn_w[LM_HFDL_BTN_NUM] = { 96, 106, 100 };
+/* map view inside the lower card (aircraft positions on the world map) */
+#define LM_HFDL_MAP_X       6
+#define LM_HFDL_MAP_Y       94
+#define LM_HFDL_MAP_W       308
+#define LM_HFDL_MAP_H       93
+static const uint8_t lm_hfdl_btn_w[LM_HFDL_BTN_NUM] = { 68, 84, 76, 68 };
+static void lm_hfdl_draw_map(bool force);
 
 static struct {
     uint32_t last_tick;
@@ -14238,6 +14244,8 @@ static struct {
     char     ac_sig[320];
     char     bar_sig[24];
     char     cyc_sig[24];
+    char     map_sig[24];
+    uint8_t  map_view;
     uint8_t  pend;
     int16_t  pend_steps;
 } lmh;
@@ -14253,9 +14261,9 @@ static void lm_hfdl_buttons_draw(void)
 {
     for (int i = 0; i < LM_HFDL_BTN_NUM; i++) {
         const uint16_t x = lm_hfdl_btn_x(i), w = lm_hfdl_btn_w[i];
-        const char* lab = (i == 0) ? "BACK" : (i == 1) ? "TUNE" : "CLEAR";
+        const char* lab = (i == 0) ? "BACK" : (i == 1) ? "TUNE" : (i == 2) ? "CLEAR" : (lmh.map_view ? "LIST" : "MAP");
         uint16_t brd = LM_COL_BTNBRD, fg = LM_COL_BTNTXT;
-        if (i == 1) { brd = LM_COL_CYAN; fg = LM_COL_CYAN; }
+        if (i == 1 || i == 3) { brd = LM_COL_CYAN; fg = LM_COL_CYAN; }
         lm_round_panel(x, LM_HFDL_BTN_Y, w, LM_HFDL_BTN_H, 5, brd, LM_COL_BTN, LM_COL_BG);
         lm_text_c(x, (uint16_t)(LM_HFDL_BTN_Y + (LM_HFDL_BTN_H - 12) / 2), w, lab, fg, LM_COL_BTN, HH_F_SMALL);
     }
@@ -14385,6 +14393,7 @@ static void lm_hfdl_draw_sq(bool force)
 
 static void lm_hfdl_draw_ac(bool force)
 {
+    if (lmh.map_view) { lm_hfdl_draw_map(force); return; }
     hfdl_ac_t ac[LM_HFDL_ROWS];
     const int n = Hfdl_AircraftList(ac, LM_HFDL_ROWS);
     static char lines[LM_HFDL_ROWS][48];
@@ -14427,6 +14436,151 @@ static void lm_hfdl_draw_ac(bool force)
     }
 }
 
+/* world map (same bitmap and projection as the FT8 map view) with the HFDL ground
+   station of the last squitter, the decoded aircraft positions and my own grid */
+static void lm_hfdl_map_xy(float lat, float lon, int* px, int* py)
+{
+    float mx = (lon + 180.0f) * 320.0f / 360.0f;
+    float my = (90.0f - lat) * 128.0f / 150.0f;
+    if (mx < 0.0f) mx = 0.0f; else if (mx > 319.9f) mx = 319.9f;
+    if (my < 0.0f) my = 0.0f; else if (my > 127.9f) my = 127.9f;
+    *px = LM_HFDL_MAP_X + (int)(mx * (float)LM_HFDL_MAP_W / 320.0f + 0.5f);
+    *py = LM_HFDL_MAP_Y + (int)(my * (float)LM_HFDL_MAP_H / 128.0f + 0.5f);
+}
+
+static void lm_hfdl_draw_map(bool force)
+{
+    hfdl_squitter_t sq;
+    Hfdl_Squitter(&sq);
+    hfdl_ac_t ac[HFDL_AC_MAX];
+    const int na = Hfdl_AircraftList(ac, HFDL_AC_MAX);
+    lm_myinfo_load();
+    char mygrid[8];
+    snprintf(mygrid, sizeof(mygrid), "%s", lm_my.grid);
+    float mylat = 0.0f, mylon = 0.0f;
+    const bool have_my = Ft8_LocValid(lm_my.grid) && Ft8_LocLatLon(lm_my.grid, &mylat, &mylon);
+    float slat = 0.0f, slon = 0.0f;
+    const bool have_st = sq.valid && Hfdl_StationLatLon(sq.gs_id, &slat, &slon);
+    /* hash: stations + aircraft + my grid */
+    uint32_t hs = 0x4846444Cu ^ (uint32_t)(have_st ? (sq.gs_id + 1) : 0);
+    for (const char* p = mygrid; *p; p++) hs = hs * 31u + (uint8_t)*p;
+    for (int i = 0; i < na; i++) {
+        hs = hs * 33u + (uint32_t)ac[i].lat_mdeg;
+        hs = hs * 33u + (uint32_t)ac[i].lon_mdeg;
+        for (const char* p = ac[i].flight; *p; p++) hs = hs * 29u + (uint8_t)*p;
+    }
+    char msig[24];
+    snprintf(msig, sizeof(msig), "%d|%08lx", na, (unsigned long)hs);
+    if (!force && strcmp(msig, lmh.map_sig) == 0) return;
+    snprintf(lmh.map_sig, sizeof(lmh.map_sig), "%s", msig);
+
+    int sx[HFDL_AC_MAX], sy[HFDL_AC_MAX];
+    for (int i = 0; i < na; i++) {
+        lm_hfdl_map_xy((float)ac[i].lat_mdeg / 1000.0f, (float)ac[i].lon_mdeg / 1000.0f, &sx[i], &sy[i]);
+    }
+    int stx = 0, sty = 0, hx = 0, hy = 0;
+    if (have_st) lm_hfdl_map_xy(slat, slon, &stx, &sty);
+    if (have_my) lm_hfdl_map_xy(mylat, mylon, &hx, &hy);
+
+    const int w = LM_HFDL_MAP_W, h = LM_HFDL_MAP_H, x0 = LM_HFDL_MAP_X, y0 = LM_HFDL_MAP_Y;
+    const int32_t step_x = (int32_t)((320 << 16) / w);
+    const int32_t step_y = (int32_t)((128 << 16) / h);
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite((uint16_t)x0, (uint16_t)w, (uint16_t)y0, (uint16_t)h);
+    for (int j = 0; j < h; j++) {
+        uint16_t* row = lm_rowbuf;
+        const int ysrc = (int)(((int32_t)j * step_y) >> 16);
+        const uint8_t* mrow = (ysrc >= 0 && ysrc < 128) ? ft8_mapLand[ysrc] : 0;
+        const uint8_t* mup = (ysrc > 0 && ysrc <= 128) ? ft8_mapLand[ysrc - 1] : 0;
+        const uint8_t* mdn = (ysrc >= 0 && ysrc < 127) ? ft8_mapLand[ysrc + 1] : 0;
+        int32_t xq = 0;
+        for (int x = 0; x < w; x++, xq += step_x) {
+            const int bx = (int)(xq >> 16);
+            uint16_t c = LM_MAP_SEA;
+            if (mrow != 0 && bx >= 0 && bx < 320) {
+                const uint8_t mask = (uint8_t)(0x80u >> (bx & 7));
+                if (mrow[bx >> 3] & mask) {
+                    const bool land_l = (bx > 0) && ((mrow[(bx - 1) >> 3] & (uint8_t)(0x80u >> ((bx - 1) & 7))) != 0);
+                    const bool land_r = (bx < 319) && ((mrow[(bx + 1) >> 3] & (uint8_t)(0x80u >> ((bx + 1) & 7))) != 0);
+                    const bool land_u = (mup != 0) && ((mup[bx >> 3] & mask) != 0);
+                    const bool land_d = (mdn != 0) && ((mdn[bx >> 3] & mask) != 0);
+                    c = (land_l && land_r && land_u && land_d) ? LM_MAP_LAND : LM_MAP_COAST;
+                }
+            }
+            row[x] = c;
+        }
+        const int sy_disp = y0 + j;
+        /* link lines: ground station -> aircraft */
+        if (have_st) {
+            for (int k = 0; k < na; k++) {
+                const int y1 = sty, y2 = sy[k], x1 = stx, x2 = sx[k];
+                if ((y1 < y2 && sy_disp >= y1 && sy_disp <= y2) || (y1 > y2 && sy_disp <= y1 && sy_disp >= y2)) {
+                    if (y1 != y2) {
+                        const int xl = x1 + (int)(((int32_t)(x2 - x1) * (sy_disp - y1)) / (y2 - y1));
+                        const int xi = xl - x0;
+                        if (xi >= 0 && xi < w) row[xi] = lm_fade565(LM_COL_CYAN, LM_MAP_SEA, 130);
+                    }
+                }
+            }
+        }
+        /* aircraft dots: newest one in amber, the others cyan */
+        for (int k = 0; k < na; k++) {
+            if (sy_disp >= sy[k] - 1 && sy_disp <= sy[k] + 1) {
+                const int half = (sy_disp == sy[k]) ? 2 : 1;
+                for (int dx = -half; dx <= half; dx++) {
+                    const int xi = sx[k] - x0 + dx;
+                    if (xi >= 0 && xi < w) row[xi] = (k == 0) ? LM_COL_VALUE : LM_COL_CYAN;
+                }
+            }
+        }
+        /* ground station marker */
+        if (have_st && sy_disp >= sty - 2 && sy_disp <= sty + 2) {
+            const int half = (sy_disp >= sty - 1 && sy_disp <= sty + 1) ? 2 : 1;
+            for (int dx = -half; dx <= half; dx++) {
+                const int xi = stx - x0 + dx;
+                if (xi >= 0 && xi < w) row[xi] = LM_COL_GREEN;
+            }
+        }
+        /* my position */
+        if (have_my && sy_disp >= hy - 1 && sy_disp <= hy + 1) {
+            const int half = (sy_disp == hy) ? 2 : 1;
+            for (int dx = -half; dx <= half; dx++) {
+                const int xi = hx - x0 + dx;
+                if (xi >= 0 && xi < w) row[xi] = LM_COL_TEXT;
+            }
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)w);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+
+    /* flight labels: newest first, skip overlaps */
+    {
+        struct { int x, y, w; } used[LM_HFDL_ROWS];
+        int nu = 0;
+        for (int k = 0; k < na && nu < LM_HFDL_ROWS; k++) {
+            if (!ac[k].flight[0]) continue;
+            const int tw = (int)lm_text_w(ac[k].flight, HH_F_TINY);
+            int lx = sx[k] + 4;
+            if (lx + tw > x0 + w - 2) lx = sx[k] - 4 - tw;
+            int ly = sy[k] - 8;
+            if (ly < y0 + 2) ly = sy[k] + 4;
+            if (lx < x0 + 2) lx = x0 + 2;
+            bool clash = false;
+            for (int u = 0; u < nu && !clash; u++) {
+                if (lx < used[u].x + used[u].w + 2 && lx + tw + 2 > used[u].x &&
+                    ly < used[u].y + 9 && ly + 9 > used[u].y) clash = true;
+            }
+            if (clash) continue;
+            used[nu].x = lx; used[nu].y = ly; used[nu].w = tw; nu++;
+            lm_text((uint16_t)lx, (uint16_t)ly, ac[k].flight, (k == 0) ? LM_COL_VALUE : LM_COL_TEXT, LM_MAP_SEA, HH_F_TINY);
+        }
+        if (na == 0) {
+            lm_text_c(x0, (uint16_t)(y0 + h / 2 - 6), w, "Waiting for aircraft positions...", LM_COL_DIMTXT, LM_MAP_SEA, HH_F_TINY);
+        }
+    }
+}
+
 static void lm_hfdl_static(void)
 {
     lm.top_sig[0] = 0; lm.dbm_sig[0] = 0; lm.clock_sig[0] = 0;
@@ -14456,7 +14610,7 @@ static void lm_hfdl_static(void)
 static void lm_hfdl_reset_sigs(void)
 {
     lmh.st_sig[0] = 0; lmh.freq_sig[0] = 0; lmh.sq_sig[0] = 0; lmh.ac_sig[0] = 0;
-    lmh.bar_sig[0] = 0; lmh.cyc_sig[0] = 0;
+    lmh.bar_sig[0] = 0; lmh.cyc_sig[0] = 0; lmh.map_sig[0] = 0;
 }
 
 static void lm_hfdl_redraw(void)
@@ -14607,13 +14761,19 @@ static void lm_hfdl_touch(int px, int py, bool long_press)
                 lm_hfdl_tune_step(+1);
                 lm_tap_flash((uint16_t)x, LM_HFDL_BTN_Y, lm_hfdl_btn_w[i], LM_HFDL_BTN_H, "TUNE", HH_F_SMALL);
                 break;
-            default:
+            case 2:
                 Hfdl_Clear();
                 lm_hfdl_reset_sigs();
                 lm_hfdl_draw_status(true);
                 lm_hfdl_draw_sq(true);
                 lm_hfdl_draw_ac(true);
                 lm_tap_flash((uint16_t)x, LM_HFDL_BTN_Y, lm_hfdl_btn_w[i], LM_HFDL_BTN_H, "CLEAR", HH_F_SMALL);
+                break;
+            default:
+                lmh.map_view = (uint8_t)(lmh.map_view ? 0 : 1);
+                lm_hfdl_reset_sigs();
+                lm_hfdl_static();
+                lm_tap_flash((uint16_t)x, LM_HFDL_BTN_Y, lm_hfdl_btn_w[i], LM_HFDL_BTN_H, lmh.map_view ? "MAP" : "LIST", HH_F_SMALL);
                 break;
             }
             return;

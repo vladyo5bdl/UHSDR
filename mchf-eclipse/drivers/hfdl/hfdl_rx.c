@@ -6,8 +6,9 @@
  **   here from scratch without liquid-dsp (no dynamic allocation, fixed-size      **
  **   state in the shared FT8 scratch buffer): 12 kHz USB audio -> mix 1440 Hz ->  **
  **   channel lowpass -> resample to 5400 Hz (3 samples/symbol) -> AGC -> matched  **
- **   filter (19 taps) -> Gardner symbol timing -> Costas loop -> 15 tap LMS       **
- **   equalizer -> BPSK/PSK4/PSK8 demod -> framer (A1/A2/M1 preamble, 9 training   **
+ **   filter (19 taps) -> polyphase interpolator + timing PLL (liquid symsync,     **
+ **   2 samples/symbol, also in dumphfdl) -> Costas loop -> 15 tap NLMS equalizer  **
+ **   -> BPSK/PSK4/PSK8 demod -> framer (A1/A2/M1 preamble, 9 training              **
  **   sequences, 30 data symbols + 15 training symbols per data frame, single or   **
  **   double slot) -> descrambler (LFSR 0x4001) -> soft bits -> deinterleaver ->   **
  **   streaming Viterbi K=7 r=1/2 (polys 0x6d/0x4f) -> CRC-16 FCS -> SPDU squitter **
@@ -45,6 +46,13 @@ extern uint8_t* Ft8_ScratchBuffer(uint32_t* size);
 #define VIT_W            64
 #define VIT_RING         96
 #define RING_MASK_Y      (YRING - 1)
+#define SS_NPFB          16
+#define SS_NTAPS         18
+#define SS_K             3
+#define SS_OUT           2
+/* timing PLL 2nd-order IIR loop filter, bandwidth 0.001 (as liquid symsync_set_lf_bw) */
+#define SS_A1N           (-0.49450549f / 0.5005f)
+#define SS_B0N           (0.00022f / 0.5005f)
 
 /* ---------------------------------------------------------------- tables */
 static const float hfdl_lp_taps[LP_TAPS] = {
@@ -62,6 +70,115 @@ static const float hfdl_mf_taps[MF_TAPS] = {
     -0.005495792933327306f, -0.06451564801420356f, -0.04161644170893816f, 0.009454398851680437f,
     0.03138375667422348f, 0.01148231492068473f, -0.0170974647427123f
 };
+
+static const float hfdl_ss_h[289] = {
+    0.01569961f, 0.01636715f, 0.01688111f, 0.01722144f, 0.01736915f, 0.01730662f,
+    0.01701791f, 0.01648913f, 0.01570870f, 0.01466768f, 0.01336003f, 0.01178287f,
+    0.00993671f, 0.00782562f, 0.00545739f, 0.00284367f, -0.00000000f, -0.00305414f,
+    -0.00629539f, -0.00969654f, -0.01322672f, -0.01685153f, -0.02053332f, -0.02423148f,
+    -0.02790274f, -0.03150162f, -0.03498084f, -0.03829180f, -0.04138513f, -0.04421122f,
+    -0.04672082f, -0.04886566f, -0.05059909f, -0.05187667f, -0.05265688f, -0.05290172f,
+    -0.05257736f, -0.05165472f, -0.05011010f, -0.04792568f, -0.04509003f, -0.04159860f,
+    -0.03745404f, -0.03266661f, -0.02725438f, -0.02124340f, -0.01466783f, -0.00756995f,
+    0.00000000f, 0.00798390f, 0.01631610f, 0.02492375f, 0.03372729f, 0.04264102f,
+    0.05157370f, 0.06042938f, 0.06910816f, 0.07750712f, 0.08552131f, 0.09304476f,
+    0.09997160f, 0.10619721f, 0.11161935f, 0.11613942f, 0.11966360f, 0.12210414f,
+    0.12338049f, 0.12342051f, 0.12216157f, 0.11955166f, 0.11555039f, 0.11012991f,
+    0.10327578f, 0.09498772f, 0.08528021f, 0.07418302f, 0.06174159f, 0.04801728f,
+    0.03308743f, 0.01704533f, -0.00000000f, -0.01792419f, -0.03658803f, -0.05583819f,
+    -0.07550804f, -0.09541867f, -0.11538002f, -0.13519218f, -0.15464679f, -0.17352863f,
+    -0.19161721f, -0.20868857f, -0.22451710f, -0.23887744f, -0.25154645f, -0.26230519f,
+    -0.27094095f, -0.27724925f, -0.28103584f, -0.28211866f, -0.28032974f, -0.27551702f,
+    -0.26754609f, -0.25630181f, -0.24168982f, -0.22363787f, -0.20209703f, -0.17704271f,
+    -0.14847548f, -0.11642173f, -0.08093408f, -0.04209165f, 0.00000000f, 0.04520903f,
+    0.09337778f, 0.14432345f, 0.19783895f, 0.25369405f, 0.31163660f, 0.37139415f,
+    0.43267554f, 0.49517286f, 0.55856346f, 0.62251210f, 0.68667333f, 0.75069388f,
+    0.81421521f, 0.87687606f, 0.93831514f, 0.99817377f, 1.05609856f, 1.11174409f,
+    1.16477547f, 1.21487095f, 1.26172437f, 1.30504748f, 1.34457222f, 1.38005279f,
+    1.41126753f, 1.43802070f, 1.46014399f, 1.47749784f, 1.48997256f, 1.49748916f,
+    1.50000000f, 1.49748916f, 1.48997256f, 1.47749784f, 1.46014399f, 1.43802070f,
+    1.41126753f, 1.38005279f, 1.34457222f, 1.30504748f, 1.26172437f, 1.21487095f,
+    1.16477547f, 1.11174409f, 1.05609856f, 0.99817377f, 0.93831514f, 0.87687606f,
+    0.81421521f, 0.75069388f, 0.68667333f, 0.62251210f, 0.55856346f, 0.49517286f,
+    0.43267554f, 0.37139415f, 0.31163660f, 0.25369405f, 0.19783895f, 0.14432345f,
+    0.09337778f, 0.04520903f, 0.00000000f, -0.04209165f, -0.08093408f, -0.11642173f,
+    -0.14847548f, -0.17704271f, -0.20209703f, -0.22363787f, -0.24168982f, -0.25630181f,
+    -0.26754609f, -0.27551702f, -0.28032974f, -0.28211866f, -0.28103584f, -0.27724925f,
+    -0.27094095f, -0.26230519f, -0.25154645f, -0.23887744f, -0.22451710f, -0.20868857f,
+    -0.19161721f, -0.17352863f, -0.15464679f, -0.13519218f, -0.11538002f, -0.09541867f,
+    -0.07550804f, -0.05583819f, -0.03658803f, -0.01792419f, -0.00000000f, 0.01704533f,
+    0.03308743f, 0.04801728f, 0.06174159f, 0.07418302f, 0.08528021f, 0.09498772f,
+    0.10327578f, 0.11012991f, 0.11555039f, 0.11955166f, 0.12216157f, 0.12342051f,
+    0.12338049f, 0.12210414f, 0.11966360f, 0.11613942f, 0.11161935f, 0.10619721f,
+    0.09997160f, 0.09304476f, 0.08552131f, 0.07750712f, 0.06910816f, 0.06042938f,
+    0.05157370f, 0.04264102f, 0.03372729f, 0.02492375f, 0.01631610f, 0.00798390f,
+    0.00000000f, -0.00756995f, -0.01466783f, -0.02124340f, -0.02725438f, -0.03266661f,
+    -0.03745404f, -0.04159860f, -0.04509003f, -0.04792568f, -0.05011010f, -0.05165472f,
+    -0.05257736f, -0.05290172f, -0.05265688f, -0.05187667f, -0.05059909f, -0.04886566f,
+    -0.04672082f, -0.04421122f, -0.04138513f, -0.03829180f, -0.03498084f, -0.03150162f,
+    -0.02790274f, -0.02423148f, -0.02053332f, -0.01685153f, -0.01322672f, -0.00969654f,
+    -0.00629539f, -0.00305414f, -0.00000000f, 0.00284367f, 0.00545739f, 0.00782562f,
+    0.00993671f, 0.01178287f, 0.01336003f, 0.01466768f, 0.01570870f, 0.01648913f,
+    0.01701791f, 0.01730662f, 0.01736915f, 0.01722144f, 0.01688111f, 0.01636715f,
+    0.01569961f
+};
+static const float hfdl_ss_dh[289] = {
+    0.00033150f, 0.00058673f, 0.00042424f, 0.00024236f, 0.00004230f, -0.00017443f,
+    -0.00040597f, -0.00065016f, -0.00090454f, -0.00116636f, -0.00143260f, -0.00170003f,
+    -0.00196519f, -0.00222444f, -0.00247405f, -0.00271015f, -0.00292887f, -0.00312631f,
+    -0.00329863f, -0.00344212f, -0.00355319f, -0.00362848f, -0.00366490f, -0.00365967f,
+    -0.00361037f, -0.00351500f, -0.00337202f, -0.00318039f, -0.00293960f, -0.00264972f,
+    -0.00231141f, -0.00192596f, -0.00149527f, -0.00102190f, -0.00050904f, 0.00003949f,
+    0.00061926f, 0.00122524f, 0.00185185f, 0.00249298f, 0.00314205f, 0.00379206f,
+    0.00443565f, 0.00506518f, 0.00567280f, 0.00625051f, 0.00679027f, 0.00728409f,
+    0.00772408f, 0.00810262f, 0.00841238f, 0.00864645f, 0.00879844f, 0.00886257f,
+    0.00883375f, 0.00870766f, 0.00848085f, 0.00815082f, 0.00771603f, 0.00717606f,
+    0.00653154f, 0.00578430f, 0.00493733f, 0.00399480f, 0.00296210f, 0.00184582f,
+    0.00065371f, -0.00060532f, -0.00192128f, -0.00328313f, -0.00467887f, -0.00609560f,
+    -0.00751965f, -0.00893665f, -0.01033167f, -0.01168934f, -0.01299398f, -0.01422974f,
+    -0.01538076f, -0.01643131f, -0.01736596f, -0.01816972f, -0.01882820f, -0.01932779f,
+    -0.01965578f, -0.01980054f, -0.01975163f, -0.01949999f, -0.01903799f, -0.01835961f,
+    -0.01746053f, -0.01633818f, -0.01499188f, -0.01342285f, -0.01163429f, -0.00963136f,
+    -0.00742126f, -0.00501315f, -0.00241817f, 0.00035065f, 0.00327839f, 0.00634840f,
+    0.00954233f, 0.01284029f, 0.01622100f, 0.01966189f, 0.02313929f, 0.02662861f,
+    0.03010455f, 0.03354125f, 0.03691253f, 0.04019209f, 0.04335376f, 0.04637167f,
+    0.04922050f, 0.05187571f, 0.05431375f, 0.05651223f, 0.05845020f, 0.06010828f,
+    0.06146886f, 0.06251629f, 0.06323702f, 0.06361972f, 0.06365543f, 0.06333766f,
+    0.06266242f, 0.06162837f, 0.06023678f, 0.05849158f, 0.05639934f, 0.05396925f,
+    0.05121309f, 0.04814510f, 0.04478192f, 0.04114248f, 0.03724785f, 0.03312108f,
+    0.02878703f, 0.02427219f, 0.01960446f, 0.01481295f, 0.00992774f, 0.00497965f,
+    0.00000000f, -0.00497965f, -0.00992774f, -0.01481295f, -0.01960446f, -0.02427219f,
+    -0.02878703f, -0.03312108f, -0.03724785f, -0.04114248f, -0.04478192f, -0.04814510f,
+    -0.05121309f, -0.05396925f, -0.05639934f, -0.05849158f, -0.06023678f, -0.06162837f,
+    -0.06266242f, -0.06333766f, -0.06365543f, -0.06361972f, -0.06323702f, -0.06251629f,
+    -0.06146886f, -0.06010828f, -0.05845020f, -0.05651223f, -0.05431375f, -0.05187571f,
+    -0.04922050f, -0.04637167f, -0.04335376f, -0.04019209f, -0.03691253f, -0.03354125f,
+    -0.03010455f, -0.02662861f, -0.02313929f, -0.01966189f, -0.01622100f, -0.01284029f,
+    -0.00954233f, -0.00634840f, -0.00327839f, -0.00035065f, 0.00241817f, 0.00501315f,
+    0.00742126f, 0.00963136f, 0.01163429f, 0.01342285f, 0.01499188f, 0.01633818f,
+    0.01746053f, 0.01835961f, 0.01903799f, 0.01949999f, 0.01975163f, 0.01980054f,
+    0.01965578f, 0.01932779f, 0.01882820f, 0.01816972f, 0.01736596f, 0.01643131f,
+    0.01538076f, 0.01422974f, 0.01299398f, 0.01168934f, 0.01033167f, 0.00893665f,
+    0.00751965f, 0.00609560f, 0.00467887f, 0.00328313f, 0.00192128f, 0.00060532f,
+    -0.00065371f, -0.00184582f, -0.00296210f, -0.00399480f, -0.00493733f, -0.00578430f,
+    -0.00653154f, -0.00717606f, -0.00771603f, -0.00815082f, -0.00848085f, -0.00870766f,
+    -0.00883375f, -0.00886257f, -0.00879844f, -0.00864645f, -0.00841238f, -0.00810262f,
+    -0.00772408f, -0.00728409f, -0.00679027f, -0.00625051f, -0.00567280f, -0.00506518f,
+    -0.00443565f, -0.00379206f, -0.00314205f, -0.00249298f, -0.00185185f, -0.00122524f,
+    -0.00061926f, -0.00003949f, 0.00050904f, 0.00102190f, 0.00149527f, 0.00192596f,
+    0.00231141f, 0.00264972f, 0.00293960f, 0.00318039f, 0.00337202f, 0.00351500f,
+    0.00361037f, 0.00365967f, 0.00366490f, 0.00362848f, 0.00355319f, 0.00344212f,
+    0.00329863f, 0.00312631f, 0.00292887f, 0.00271015f, 0.00247405f, 0.00222444f,
+    0.00196519f, 0.00170003f, 0.00143260f, 0.00116636f, 0.00090454f, 0.00065016f,
+    0.00040597f, 0.00017443f, -0.00004230f, -0.00024236f, -0.00042424f, -0.00058673f,
+    -0.00033150f
+};
+static const float hfdl_eq_h[15] = {
+    0.00544339f, -0.01436248f, 0.02821424f, -0.04605460f, 0.06549740f, -0.08316441f,
+    0.09554588f, 0.90000000f, 0.09554588f, -0.08316441f, 0.06549740f, -0.04605460f,
+    0.02821424f, -0.01436248f, 0.00544339f
+};
+
 /* training sequence T (row 1 is the negation, selected by the phase ambiguity bitmask) */
 static const int8_t hfdl_tseq[2][T_LEN] = {
     { 1, 1, 1, -1, 1, 1, -1, -1, 1, -1, 1, -1, -1, -1, -1 },
@@ -130,16 +247,22 @@ typedef struct {
     /* ---- audio / DSP ---- */
     float          osc_re, osc_im, osc_n;
     float          lp_re[LP_TAPS], lp_im[LP_TAPS]; uint8_t lp_pos;
-    float          rs_prev_re, rs_prev_im, rs_next_t; uint32_t rs_i; uint8_t rs_first;
-    float          agc_avg;
+    float          rs_prev_re, rs_prev_im; double rs_next_t; uint32_t rs_i; uint8_t rs_first;
+    float          agc_y2, agc_g;
     float          mf_re[MF_TAPS], mf_im[MF_TAPS]; uint8_t mf_pos;
-    float          y_re[YRING], y_im[YRING]; uint32_t y_count;
-    float          tk, t_rate, t_adj;
-    uint8_t        half;
-    float          sym_prev_re, sym_prev_im, mid_re, mid_im; uint8_t have_prev;
+    /* symsync: liquid-dsp compatible polyphase interpolator + timing PLL (as in dumphfdl) */
+    float          ss_wr[SS_NTAPS], ss_wi[SS_NTAPS];
+    float          ss_tau, ss_bf, ss_rate, ss_del, ss_q1;
+    int16_t        ss_b;
+    uint8_t        ss_decim;
+    uint8_t        ss_rst_pend;
+    /* Costas loop */
     float          c_phi, c_dphi;
+    /* equalizer (2 samples per symbol, as in dumphfdl) */
     float          w_re[EQ_TAPS], w_im[EQ_TAPS];
     float          eq_re[EQ_TAPS], eq_im[EQ_TAPS]; uint8_t eq_pos;
+    float          eq_x2ring[EQ_TAPS]; float eq_x2sum; uint16_t eq_count, eq_out_idx;
+    uint32_t       sym_no_frame;
     /* ---- framer ---- */
     uint8_t        fr_state;
     int16_t        symbols_wanted;
@@ -542,6 +665,8 @@ static void hf_dispatch_pdu(const uint8_t* buf, uint32_t len)
 }
 
 /* ---------------------------------------------------------------- framer */
+static void hf_ss_reset(void);
+static void hf_eq_reset(void);
 static void hf_framer_reset(void)
 {
     hf->fr_state = ST_A1;
@@ -552,9 +677,8 @@ static void hf_framer_reset(void)
     hf->eq_train_cnt = 0;
     hf->data_sym_cnt = 0;
     hf->deint_row = hf->deint_col = 0;
-    memset(hf->eq_re, 0, sizeof(hf->eq_re));
-    memset(hf->eq_im, 0, sizeof(hf->eq_im));
-    hf->eq_pos = 0;
+    hf_eq_reset();
+    hf->ss_rst_pend = 1;
     memset(hf->win, 0, sizeof(hf->win));
     hf->dsc_state = hf->dsc_save_state;
     hf->dsc_pos = hf->dsc_save_pos;
@@ -616,68 +740,114 @@ static void hf_data_symbol(float sr, float si)
     hf->data_sym_cnt++;
 }
 
-/* framer state machine at the end of each symbol */
-static void hf_symbol(float sre, float sim)
+/* ---------------------------------------------------------------- symsync (liquid-dumphfdl) */
+static void hf_ss_reset(void)
 {
-    /* Costas loop step / rotate */
+    memset(hf->ss_wr, 0, sizeof(hf->ss_wr));
+    memset(hf->ss_wi, 0, sizeof(hf->ss_wi));
+    hf->ss_rate = (float)SS_K / (float)SS_OUT;
+    hf->ss_del = hf->ss_rate;
+    hf->ss_b = 0;
+    hf->ss_bf = 0.0f;
+    hf->ss_tau = 0.0f;
+    hf->ss_q1 = 0.0f;
+    hf->ss_decim = 0;
+    hf->ss_rst_pend = 0;
+}
+
+static void hf_eq_reset(void)
+{
+    for (int k = 0; k < EQ_TAPS; k++) {
+        hf->w_re[k] = hfdl_eq_h[k];
+        hf->w_im[k] = 0.0f;
+        hf->eq_x2ring[k] = 0.0f;
+    }
+    memset(hf->eq_re, 0, sizeof(hf->eq_re));
+    memset(hf->eq_im, 0, sizeof(hf->eq_im));
+    hf->eq_pos = 0;
+    hf->eq_x2sum = 0.0f;
+    hf->eq_count = 0;
+}
+
+/* one output sample of the symsync (2 samples per symbol, 3600 Hz) */
+static void hf_symsync_out(float sre, float sim)
+{
+    /* Costas loop: step + rotate */
     hf->c_phi += hf->c_dphi;
     if (hf->c_phi > HFDL_PI) hf->c_phi -= 2.0f * HFDL_PI;
     else if (hf->c_phi < -HFDL_PI) hf->c_phi += 2.0f * HFDL_PI;
     const float cp = cosf(hf->c_phi), sp = sinf(hf->c_phi);
-    float rr = sre * cp + sim * sp;                 /* in * exp(-j phi) */
-    float ri = sim * cp - sre * sp;
-    /* push into equalizer delay line */
+    const float rr = sre * cp + sim * sp;
+    const float ri = sim * cp - sre * sp;
+    if (hf->fr_state == ST_A1 && (hf->c_dphi > 0.25f || hf->c_dphi < -0.25f)) {
+        hf->c_phi = 0.0f; hf->c_dphi = 0.0f;
+        hf->ss_rst_pend = 1;
+    }
+    /* equalizer input line: both samples per symbol (like dumphfdl) */
+    const float x2 = rr * rr + ri * ri;
     hf->eq_pos = (uint8_t)((hf->eq_pos + 1) % EQ_TAPS);
+    hf->eq_x2sum += x2 - hf->eq_x2ring[hf->eq_pos];
+    hf->eq_x2ring[hf->eq_pos] = x2;
     hf->eq_re[hf->eq_pos] = rr;
     hf->eq_im[hf->eq_pos] = ri;
-    /* LMS equalizer output */
+    if (hf->eq_count < EQ_TAPS) hf->eq_count++;
+    const uint16_t oidx = hf->eq_out_idx++;
+    if ((oidx & 1u) == 0) return;              /* symbol instants are the odd outputs */
+    /* equalizer output */
     float er = 0.0f, ei = 0.0f;
     for (int k = 0; k < EQ_TAPS; k++) {
-        const int idx = (int)hf->eq_pos - k;
-        const int ii = (idx < 0) ? idx + EQ_TAPS : idx;
-        er += hf->w_re[k] * hf->eq_re[ii] - hf->w_im[k] * hf->eq_im[ii];
-        ei += hf->w_re[k] * hf->eq_im[ii] + hf->w_im[k] * hf->eq_re[ii];
+        int j = (int)hf->eq_pos - k; if (j < 0) j += EQ_TAPS;
+        const float wr = hf->w_re[k], wi = hf->w_im[k];
+        const float hr = hf->eq_re[j], hi = hf->eq_im[j];
+        er += wr * hr - wi * hi;
+        ei += wr * hi + wi * hr;
     }
-    const uint8_t cur_ar = hf->cur_arity;
     if (hf->fr_state == ST_EQT) {
-        /* LMS training toward the known T sequence symbol */
-        const float ref = (float)hfdl_tseq[hf->bitmask & 1u][hf->t_idx];
-        const float d_r = ref - er, d_i = -ei;
-        const float mu = 0.03f;
-        for (int k = 0; k < EQ_TAPS; k++) {
-            const int idx = (int)hf->eq_pos - k;
-            const int ii = (idx < 0) ? idx + EQ_TAPS : idx;
-            const float hr = hf->eq_re[ii], hi = hf->eq_im[ii];
-            hf->w_re[k] += mu * (d_r * hr + d_i * hi);
-            hf->w_im[k] += mu * (d_i * hr - d_r * hi);
+        /* normalized LMS training towards the known T sequence (mu = 0.1) */
+        const float ar = (float)hfdl_tseq[hf->bitmask & 1u][hf->t_idx] - er;
+        const float ai = -ei;
+        if (hf->eq_x2sum > 1e-12f && hf->eq_count >= EQ_TAPS) {
+            const float mu = 0.1f / hf->eq_x2sum;
+            for (int k = 0; k < EQ_TAPS; k++) {
+                int j = (int)hf->eq_pos - k; if (j < 0) j += EQ_TAPS;
+                const float hr = hf->eq_re[j], hi = hf->eq_im[j];
+                hf->w_re[k] += mu * (ar * hr + ai * hi);
+                hf->w_im[k] += mu * (ai * hr - ar * hi);
+            }
         }
         hf->t_idx++;
         if (hf->t_idx >= T_LEN) hf->t_idx = 0;
     }
+    const uint8_t cur_ar = hf->cur_arity;
     uint32_t sym_out = 0; float xhr = 1.0f, xhi = 0.0f, perr = 0.0f;
     hf_demod_hard(cur_ar, er, ei, &sym_out, &xhr, &xhi, &perr);
-    /* Costas loop adjust */
+    /* Costas loop adjust (alpha = 0.1, beta = 0.047 * alpha^2) */
     if (perr > 1.0f) perr = 1.0f; else if (perr < -1.0f) perr = -1.0f;
     hf->c_phi += 0.1f * perr;
-    hf->c_dphi += 0.047f * 0.1f * 0.1f * perr;
+    hf->c_dphi += 0.047f * 0.01f * perr;
     /* signal level averaging while inside a frame */
     if (hf->fr_state > ST_A1) {
         const float mag = sqrtf(sre * sre + sim * sim);
         hf->lvl_acc += mag; hf->lvl_n++;
         if (hf->lvl_n >= 256) {
             const float v = hf->lvl_acc / (float)hf->lvl_n;
-            int pct = (int)(v * 50.0f);
+            int pct = (int)(v * 100.0f);
             if (pct > 100) pct = 100;
             hf->st.level = (int16_t)pct;
             hf->lvl_acc = 0.0f; hf->lvl_n = 0;
         }
     }
-    const uint8_t emitting = (hf->fr_state >= ST_EQT) ? 1 : 0;   /* symbols vs preamble bits */
-    if (!emitting) {
+    hf->sym_no_frame++;
+    /* sampler: bits for the preamble search, equalized symbols for the data frame */
+    if (hf->fr_state == ST_M2) {
+        /* M2 is skipped (no bits, no data symbols) */
+    } else if (hf->fr_state >= ST_EQT) {
+        if ((hf->fr_state == ST_D1 || hf->fr_state == ST_D2) && cur_ar == hf->data_arity) {
+            hf_data_symbol(er, ei);
+        }
+    } else {
         const uint8_t b = (uint8_t)((sym_out & 1u) ^ (hf->bitmask & 1u));
         hf_win_push(b);
-    } else if ((hf->fr_state == ST_D1 || hf->fr_state == ST_D2) && cur_ar == hf->data_arity) {
-        hf_data_symbol(er, ei);
     }
     if (hf->symbols_wanted > 1) { hf->symbols_wanted--; return; }
     switch (hf->fr_state) {
@@ -688,6 +858,11 @@ static void hf_symbol(float sre, float sim)
             hf->symbols_wanted = A_LEN;
             hf->search_retries = 0;
             hf->fr_state = ST_A2;
+            hf->sym_no_frame = 0;
+        } else if (hf->sym_no_frame > 60671u) {
+            hf->sym_no_frame = 0;
+            hf->c_phi = 0.0f; hf->c_dphi = 0.0f;
+            hf->ss_rst_pend = 1;
         }
         break;
     }
@@ -753,6 +928,7 @@ static void hf_symbol(float sre, float sim)
             hf->cur_arity = hf->data_arity;
         } else {
             hf_decode_frame();
+            hf->sym_no_frame = 0;
             hf_framer_reset();
         }
         break;
@@ -774,44 +950,66 @@ static void hf_symbol(float sre, float sim)
     }
 }
 
-/* ---------------------------------------------------------------- timing loop output */
-static void hf_timing_out(float re, float im)
+/* push one 5400 Hz sample into the polyphase interpolator + timing PLL and emit 3600 Hz outputs */
+static void hf_ss_push(float xr, float xi)
 {
-    if (hf->half == 0) {
-        /* symbol instant: Gardner error with previous symbol and the mid sample */
-        if (hf->have_prev) {
-            const float d_re = re - hf->sym_prev_re, d_im = im - hf->sym_prev_im;
-            float e = hf->mid_re * d_re + hf->mid_im * d_im;
-            const float p = re * re + im * im + hf->sym_prev_re * hf->sym_prev_re + hf->sym_prev_im * hf->sym_prev_im
-                          + hf->mid_re * hf->mid_re + hf->mid_im * hf->mid_im + 1e-6f;
-            e /= p;
-            /* negative feedback: e > 0 means the symbol instant is late (simulation: the
-               opposite sign runs the timing loop to the rail and no frame ever locks) */
-            hf->t_rate -= 0.002f * e;
-            if (hf->t_rate > 0.05f) hf->t_rate = 0.05f;
-            else if (hf->t_rate < -0.05f) hf->t_rate = -0.05f;
-            hf->tk -= 0.25f * e;
-        }
-        hf->sym_prev_re = re; hf->sym_prev_im = im; hf->have_prev = 1;
-        hf->half = 1;
-        hf_symbol(re, im);
-    } else {
-        hf->mid_re = re; hf->mid_im = im;
-        hf->half = 0;
+    for (int k = SS_NTAPS - 1; k > 0; k--) {
+        hf->ss_wr[k] = hf->ss_wr[k - 1];
+        hf->ss_wi[k] = hf->ss_wi[k - 1];
     }
+    hf->ss_wr[0] = xr;
+    hf->ss_wi[0] = xi;
+    int guard = 0;
+    while (hf->ss_b < SS_NPFB && guard++ < 8) {
+        const int b = hf->ss_b;
+        float mr = 0.0f, mi = 0.0f;
+        for (int m = 0; m < SS_NTAPS; m++) {
+            const float h = hfdl_ss_h[b + SS_NPFB * m];
+            mr += h * hf->ss_wr[m];
+            mi += h * hf->ss_wi[m];
+        }
+        const float out_r = mr * (1.0f / (float)SS_K), out_i = mi * (1.0f / (float)SS_K);
+        if (hf->ss_decim == SS_OUT) {
+            hf->ss_decim = 0;
+            float dr = 0.0f, di = 0.0f;
+            for (int m = 0; m < SS_NTAPS; m++) {
+                const float h = hfdl_ss_dh[b + SS_NPFB * m];
+                dr += h * hf->ss_wr[m];
+                di += h * hf->ss_wi[m];
+            }
+            float q = mr * dr + mi * di;        /* Re{conj(mf) * dmf} */
+            if (q > 1.0f) q = 1.0f; else if (q < -1.0f) q = -1.0f;
+            /* 2nd order IIR loop filter, bandwidth 0.001 (liquid symsync_set_lf_bw) */
+            const float v = q - SS_A1N * hf->ss_q1;
+            hf->ss_q1 = v;
+            const float qhat = SS_B0N * v;
+            hf->ss_rate += 0.0005f * qhat;
+            hf->ss_del = hf->ss_rate + qhat;
+        }
+        hf->ss_decim++;
+        hf->ss_tau += hf->ss_del;
+        hf->ss_bf = hf->ss_tau * (float)SS_NPFB;
+        hf->ss_b = (int16_t)(hf->ss_bf >= 0.0f ? (int)(hf->ss_bf + 0.5f) : (int)(hf->ss_bf - 0.5f));
+        hf_symsync_out(out_r, out_i);
+    }
+    hf->ss_tau -= 1.0f;
+    hf->ss_bf -= (float)SS_NPFB;
+    hf->ss_b = (int16_t)(hf->ss_b - SS_NPFB);
+    if (hf->ss_rst_pend) { hf->ss_rst_pend = 0; hf_ss_reset(); }
 }
 
 /* ---------------------------------------------------------------- DSP chain */
-static float hf_y_get(uint32_t idx) { return hf->y_re[idx & RING_MASK_Y]; }
-
 static void hf_process_bb(float zr, float zi)
 {
-    /* AGC */
-    const float mag = fabsf(zr) + fabsf(zi);
-    hf->agc_avg += (mag - hf->agc_avg) * 0.001f;
-    const float g = 1.0f / (hf->agc_avg + 0.02f);
-    zr *= g; zi *= g;
-    /* matched filter */
+    /* AGC: normalise the channel power to about 1 */
+    const float p = zr * zr + zi * zi;
+    hf->agc_y2 += (p - hf->agc_y2) * 0.01f;
+    float tgt = 1.0f / sqrtf(hf->agc_y2 + 1e-9f);
+    if (tgt > 1.0e4f) tgt = 1.0e4f;
+    hf->agc_g += (tgt - hf->agc_g) * 0.01f;
+    zr *= hf->agc_g;
+    zi *= hf->agc_g;
+    /* matched filter (19 taps, 3 samples per symbol at 5400 Hz) */
     hf->mf_pos = (uint8_t)((hf->mf_pos + 1) % MF_TAPS);
     hf->mf_re[hf->mf_pos] = zr; hf->mf_im[hf->mf_pos] = zi;
     float yr = 0.0f, yi = 0.0f;
@@ -821,21 +1019,7 @@ static void hf_process_bb(float zr, float zi)
         yr += hfdl_mf_taps[k] * hf->mf_re[idx];
         yi += hfdl_mf_taps[k] * hf->mf_im[idx];
     }
-    hf->y_re[hf->y_count & RING_MASK_Y] = yr;
-    hf->y_im[hf->y_count & RING_MASK_Y] = yi;
-    hf->y_count++;
-    /* timing interpolator: emit outputs (2 per symbol) at fractional positions tk */
-    while ((uint32_t)hf->tk + 1u < hf->y_count) {
-        const uint32_t i0 = (uint32_t)hf->tk;
-        const float f = hf->tk - (float)i0;
-        const float a_re = hf_y_get(i0), a_im = hf->y_im[i0 & RING_MASK_Y];
-        const float b_re = hf_y_get(i0 + 1u), b_im = hf->y_im[(i0 + 1u) & RING_MASK_Y];
-        const float re = a_re + (b_re - a_re) * f;
-        const float im = a_im + (b_im - a_im) * f;
-        hf_timing_out(re, im);
-        hf->tk += 1.5f + hf->t_rate * 0.5f;
-        if (hf->tk < 0.0f) hf->tk = 0.0f;
-    }
+    hf_ss_push(yr, yi);
 }
 
 static void hf_process_sample(float x)
@@ -865,17 +1049,17 @@ static void hf_process_sample(float x)
     if (!hf->rs_first) {
         hf->rs_first = 1;
         hf->rs_prev_re = fr; hf->rs_prev_im = fi;
-        hf->rs_i = 0; hf->rs_next_t = 0.0f;
+        hf->rs_i = 0; hf->rs_next_t = 0.0;
         hf_process_bb(fr, fi);
-        hf->rs_next_t += HFDL_FS_IN / HFDL_FS_BB;
+        hf->rs_next_t += (double)HFDL_FS_IN / (double)HFDL_FS_BB;
     } else {
         hf->rs_i++;
-        while (hf->rs_next_t <= (float)hf->rs_i) {
-            float f = hf->rs_next_t - (float)(hf->rs_i - 1u);
+        while (hf->rs_next_t <= (double)hf->rs_i) {
+            float f = (float)(hf->rs_next_t - (double)(hf->rs_i - 1u));
             if (f < 0.0f) f = 0.0f; else if (f > 1.0f) f = 1.0f;
             hf_process_bb(hf->rs_prev_re + (fr - hf->rs_prev_re) * f,
                           hf->rs_prev_im + (fi - hf->rs_prev_im) * f);
-            hf->rs_next_t += HFDL_FS_IN / HFDL_FS_BB;
+            hf->rs_next_t += (double)HFDL_FS_IN / (double)HFDL_FS_BB;
         }
         hf->rs_prev_re = fr; hf->rs_prev_im = fi;
     }
@@ -928,9 +1112,11 @@ void Hfdl_Start(void)
     memset(hf, 0, sizeof(*hf));
     hf_init_tables();
     hf->osc_re = 1.0f; hf->osc_im = 0.0f;
-    hf->tk = 0.0f; hf->t_rate = 0.0f; hf->half = 0;
-    for (int k = 0; k < EQ_TAPS; k++) { hf->w_re[k] = 0.0f; hf->w_im[k] = 0.0f; }
-    hf->w_re[EQ_TAPS / 2] = 1.0f;
+    hf->agc_y2 = 0.01f; hf->agc_g = 1.0f;
+    hf->c_phi = 0.0f; hf->c_dphi = 0.0f;
+    hf->eq_out_idx = 0;
+    hf_ss_reset();
+    hf_eq_reset();
     hf->dsc_state = 0x4D4Bu; hf->dsc_pos = 0; hf->dsc_save_state = hf->dsc_state; hf->dsc_save_pos = 0;
     hf_framer_reset();
     hf_rhead = hf_rtail = 0;
@@ -977,7 +1163,7 @@ void Hfdl_Task(void)
         const float x = hf_ring[hf_rtail];
         hf_rtail = (uint16_t)((hf_rtail + 1u) % AUD_RING_N);
         hf_process_sample(x);
-        if (++n >= 512) break;                      /* yield to the main loop */
+        if (++n >= 1024) break;                     /* yield to the main loop */
     }
 }
 

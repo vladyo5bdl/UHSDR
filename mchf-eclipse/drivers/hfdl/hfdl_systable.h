@@ -21,5 +21,7 @@ int         Hfdl_ChannelCount(void);
 uint32_t    Hfdl_ChannelFreq(int idx);
 const char* Hfdl_ChannelStationName(int idx);   /* first ground station using this channel, 0 if none */
 int         Hfdl_ChannelStationCount(int idx);  /* how many ground stations share this channel */
+/* approximate ground station coordinates (degrees, 0 if unknown) for the map view */
+int         Hfdl_StationLatLon(uint8_t id, float* lat, float* lon);
 
 #endif /* HFDL_SYSTABLE_H_ */

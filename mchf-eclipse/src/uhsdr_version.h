@@ -1,4 +1,4 @@
-/*  -*-  mode: c; tab-width: 4; indent-tabs-mode: t; c-basic-offset: 4; coding: utf-8  -*-  */
+﻿/*  -*-  mode: c; tab-width: 4; indent-tabs-mode: t; c-basic-offset: 4; coding: utf-8  -*-  */
 /************************************************************************************
  **                                                                                 **
  **                                        UHSDR                                    **
@@ -18,7 +18,7 @@
 
 /* custom modern-UI variant shown on the boot splash so the operator can tell which
    firmware is flashed (update this tag for every released build) */
-#define 	UHSDR_MODERN_UI_VERSION	"3.3.0-modern-v89"
+#define 	UHSDR_MODERN_UI_VERSION	"3.3.0-modern-v91"
 
 
 #define		UHSDR_BOOT_VERS			"5.0.4m"
