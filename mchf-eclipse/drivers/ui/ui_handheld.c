@@ -10491,10 +10491,13 @@ static struct {
     uint32_t last_tick;
     uint8_t  inited;
     uint8_t  dbm_idx;
+    uint8_t  dbm_manual;      /* 1 = dBm chosen by hand (kept until the radio PWR changes) */
+    uint8_t  pwr_seen_valid;
+    int32_t  pwr_seen;        /* ts.power (mW, 0 = FULL) the reported dBm was synced to */
     char     hdr_sig[64];
     char     f_sig[24];
     char     mode_sig[16];
-    char     dbm_sig[24];
+    char     dbm_sig[64];
     char     next_sig[24];
     char     msg_sig[64];
     char     mode_line_sig[64];
@@ -10541,6 +10544,31 @@ static void lm_wspr_sync_msg(void)
     WsprTx_SetMessage(lm_my.call, lm_my.grid, lm_wspr_dbms[lmw.dbm_idx].dbm);
 }
 
+/* reported dBm matching the radio PWR level: FULL/5W -> 37 dBm (5W), 2W -> 33 dBm,
+   1W -> 30 dBm, 0.5W -> 27 dBm. (The dBm button only sets the power CLAIMED in the WSPR
+   message; the real output power is the radio PWR level.) */
+static uint8_t lm_wspr_dbm_for_power(void)
+{
+    uint32_t mw = 0;
+    if (ts.power_level < mchf_power_levelsInfo.count) mw = mchf_power_levelsInfo.levels[ts.power_level].mW;
+    if (mw == 0u || mw >= 4000u) return 0u;     /* FULL or 5 W -> 37 dBm / 5W */
+    if (mw >= 1800u) return 3u;                 /* 2 W -> 33 dBm / 2W */
+    if (mw >= 900u) return 4u;                  /* 1 W -> 30 dBm / 1W */
+    return 5u;                                  /* 0.5 W -> 27 dBm / 0.5W */
+}
+
+/* state-only follow (no drawing): used when the page is opened, before the full redraw */
+static void lm_wspr_power_apply_state(void)
+{
+    const int32_t p = ts.power;
+    if (lmw.pwr_seen_valid && p == lmw.pwr_seen) return;
+    lmw.pwr_seen_valid = 1;
+    lmw.pwr_seen = p;
+    lmw.dbm_idx = lm_wspr_dbm_for_power();
+    lmw.dbm_manual = 0;
+    lmw.msg_sync_sig[0] = 0;                    /* force WsprTx_SetMessage */
+}
+
 static void lm_wspr_btn_label(int i, char* out, size_t n)
 {
     switch (i) {
@@ -10567,8 +10595,9 @@ static void lm_wspr_draw_button(int i, bool force)
     /* TX ON is solid yellow while the transmitter is armed (pressed/on); all other states
        stay normal (TUNE keeps its cyan accent, TX NOW uses the amber tap flash) */
     const uint8_t style = (i == 4 && st.armed) ? 2u : 0u;
+    const uint8_t man = (i == 3 && lmw.dbm_manual) ? 1u : 0u;
     char sig[24];
-    snprintf(sig, sizeof(sig), "%s|%u", lab, (unsigned)style);
+    snprintf(sig, sizeof(sig), "%s|%u|%u", lab, (unsigned)style, (unsigned)man);
     if (!force && strcmp(sig, lmw.btn_sig[i]) == 0) return;
     snprintf(lmw.btn_sig[i], sizeof(lmw.btn_sig[i]), "%s", sig);
     int x = LM_WSPR_BTN_X0;
@@ -10579,6 +10608,7 @@ static void lm_wspr_draw_button(int i, bool force)
     else if (style == 2) { brd = LM_COL_VALUE; fill = LM_COL_VALUE; fg = LM_COL_BG; }
     else if (style == 3) { brd = LM_COL_RED; fill = LM_COL_BTN; fg = LM_COL_RED; }
     else if (i == 1) { brd = LM_COL_CYAN; fg = LM_COL_CYAN; }
+    else if (man) { brd = LM_COL_CYAN; fg = LM_COL_CYAN; }   /* manual dBm override */
     lm_round_panel((uint16_t)x, LM_WSPR_BTN_Y, w, LM_WSPR_BTN_H, 5, brd, fill, LM_COL_BG);
     lm_text_c((uint16_t)x, (uint16_t)(LM_WSPR_BTN_Y + (LM_WSPR_BTN_H - 8) / 2), w, lab, fg, fill, HH_F_TINY);
 }
@@ -10626,12 +10656,13 @@ static void lm_wspr_draw_card(bool force)
     }
     /* reported power */
     {
-        char t[24], f[24], t2[24], f2[24];
+        char t[24], f[16], t2[40], f2[36];
         snprintf(t, sizeof(t), "%u dBm / %s", (unsigned)lm_wspr_dbms[lmw.dbm_idx].dbm, lm_wspr_dbms[lmw.dbm_idx].w);
         lm_pad_field(f, sizeof(f), t, 12);
-        snprintf(t2, sizeof(t2), "SET %u dBm / %s", (unsigned)lm_wspr_dbms[lmw.dbm_idx].dbm, lm_wspr_dbms[lmw.dbm_idx].w);
-        lm_pad_field(f2, sizeof(f2), t2, 22);
-        char dsig[64];
+        snprintf(t2, sizeof(t2), "SET %u dBm / %s %s", (unsigned)lm_wspr_dbms[lmw.dbm_idx].dbm, lm_wspr_dbms[lmw.dbm_idx].w,
+                 lmw.dbm_manual ? "(MANUAL)" : "(follows PWR)");
+        lm_pad_field(f2, sizeof(f2), t2, 29);
+        char dsig[80];
         snprintf(dsig, sizeof(dsig), "%s|%s", f, f2);
         if (force || strcmp(dsig, lmw.dbm_sig) != 0) {
             snprintf(lmw.dbm_sig, sizeof(lmw.dbm_sig), "%s", dsig);
@@ -10820,6 +10851,7 @@ static void lm_wspr_draw_status(bool force)
         w[0] = 0;
         if (ts.dmod_mode != DEMOD_USB) snprintf(w, sizeof(w), "Select USB to transmit (tap TUNE)");
         else if (!st.valid) snprintf(w, sizeof(w), "Set MY CALL / GRID in MY INFO");
+        else snprintf(w, sizeof(w), "dBm follows PWR: tap=manual, hold=auto");
         lm_pad_field(fld, sizeof(fld), w, 44);
         if (strcmp(fld, lmw.warn_sig) != 0) {
             snprintf(lmw.warn_sig, sizeof(lmw.warn_sig), "%s", fld);
@@ -10834,6 +10866,36 @@ static void lm_wspr_draw_status(bool force)
             lm_text(6, 131, "Tap TX ON = schedule  TX NOW = test frame", LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
         }
     }
+}
+
+/* apply a dBm choice (manual = 1 when picked with the dBm button) and refresh its fields */
+static void lm_wspr_set_dbm(uint8_t idx, uint8_t manual)
+{
+    lmw.dbm_idx = idx;
+    lmw.dbm_manual = manual;
+    lmw.msg_sync_sig[0] = 0;
+    lm_wspr_sync_msg();
+    lm_wspr_draw_button(3, true);
+    lm_wspr_draw_card(true);
+    lm_wspr_draw_status(true);
+}
+
+/* page tick: when the radio PWR level changes the reported dBm follows it; a manual dBm choice
+   (dBm button) is kept only while the radio PWR stays unchanged, so a mismatch between the
+   real output power and the power claimed in the WSPR message cannot reappear silently */
+static void lm_wspr_power_follow(void)
+{
+    if (lmw.pwr_seen_valid && ts.power == lmw.pwr_seen) return;
+    lm_wspr_power_apply_state();
+    lm_wspr_set_dbm(lmw.dbm_idx, 0);
+}
+
+/* long-press on the dBm button: back to following the radio PWR level */
+static void lm_wspr_dbm_auto(void)
+{
+    lmw.pwr_seen_valid = 1;
+    lmw.pwr_seen = ts.power;
+    lm_wspr_set_dbm(lm_wspr_dbm_for_power(), 0);
 }
 
 static void lm_wspr_static(void)
@@ -10899,6 +10961,7 @@ static void lm_wspr_open(void)
         lmw.inited = 1;
         lmw.dbm_idx = LM_WSPR_DBM_DEF;
     }
+    lm_wspr_power_apply_state();            /* reported dBm = radio PWR (manual kept if PWR unchanged) */
     if (ts.txrx_mode != TRX_MODE_TX) {
         const uint32_t f = lm_wspr_dial_freq();
         if (f != 0) df.tune_new = f;
@@ -10914,10 +10977,7 @@ static void lm_wspr_bump_dbm(int dir)
     int idx = (int)lmw.dbm_idx + dir;
     if (idx < 0) idx = LM_WSPR_DBM_N - 1;
     if (idx >= LM_WSPR_DBM_N) idx = 0;
-    lmw.dbm_idx = (uint8_t)idx;
-    lm_wspr_sync_msg();
-    lm_wspr_draw_button(3, true);
-    lm_wspr_draw_status(true);
+    lm_wspr_set_dbm((uint8_t)idx, 1);       /* manual override (e.g. 36 dBm / 4W on a 5W level) */
 }
 
 static void lm_wspr_touch(int px, int py, bool long_press)
@@ -10934,7 +10994,7 @@ static void lm_wspr_touch(int px, int py, bool long_press)
     for (int i = 0; i < LM_WSPR_BTN_NUM; i++) {
         if (px >= x && px < x + (int)lm_wspr_btn_w[i]) {
             if (long_press) {
-                if (i == 3) lm_wspr_bump_dbm(-1);
+                if (i == 3) lm_wspr_dbm_auto();     /* back to following the radio PWR */
                 return;
             }
             switch (i) {
@@ -10987,6 +11047,7 @@ static void lm_wspr_touch(int px, int py, bool long_press)
 static void lm_wspr_tick(void)
 {
     lm_myinfo_load();
+    lm_wspr_power_follow();
     lm_wspr_sync_msg();
     WsprTx_Tick();
     const uint32_t now = ts.sysclock;
