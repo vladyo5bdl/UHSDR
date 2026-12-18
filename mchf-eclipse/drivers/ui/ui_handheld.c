@@ -6493,6 +6493,21 @@ static void lm_freq_touch(int px, int py, bool long_press)
             UiDriver_SelectBand((uint8_t)b->band_mode);
         }
         df.tune_new = f;
+        /* CW RX-offset modes show the signal frequency = VFO +/- sidetone (hh_display_freq):
+           compensate the VFO so the frequency typed is exactly what the screen shows
+           (14010.000, not 14010.600) */
+        if (ts.dmod_mode == DEMOD_CW) {
+            switch (ts.cw_offset_mode) {
+            case CW_OFFSET_LSB_RX:
+            case CW_OFFSET_USB_RX:
+            case CW_OFFSET_AUTO_RX:
+                if (ts.cw_lsb) df.tune_new = f + ts.cw_sidetone_freq;
+                else df.tune_new = f - ts.cw_sidetone_freq;
+                break;
+            default:
+                break;
+            }
+        }
         lm_band_close();
         return;
     }
