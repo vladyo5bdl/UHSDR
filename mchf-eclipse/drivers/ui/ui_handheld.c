@@ -10478,7 +10478,10 @@ bool UiModern_SstvActive(void)
 #define LM_WSPR_BTN_X0     1
 #define LM_WSPR_BTN_GAP    2
 
-static const uint8_t lm_wspr_btn_w[LM_WSPR_BTN_NUM] = { 44, 44, 56, 60, 50, 54 };
+/* the dBm button (3) must hold the longest label "24dBm 0.25W" = 78 px in the 8x8 font
+   ("27dBm 0.5W"/"20dBm 0.1W" = 71 px, "37dBm 5W" = 57 px), so it gets the room taken from
+   BACK/TUNE (29 px labels) and TX ON/TX NOW (43 px labels) */
+static const uint8_t lm_wspr_btn_w[LM_WSPR_BTN_NUM] = { 36, 36, 56, 84, 48, 48 };
 /* dBm choices with their approximate power in watts (what the operator selects and reports) */
 static const struct { uint8_t dbm; const char* w; } lm_wspr_dbms[] = {
     { 37, "5W" }, { 36, "4W" }, { 35, "3W" }, { 33, "2W" }, { 30, "1W" },
@@ -10512,18 +10515,21 @@ static struct {
     char     msg_sync_sig[40];
 } lmw;
 
-/* standard WSPR dial frequencies (USB, signal centred at +1500 Hz) */
+/* standard WSPR dial frequencies (USB, signal centred at +1500 Hz); also the entries of the
+   WSPR TX frequency list */
+static const struct { const char* name; uint32_t freq; } lm_wspr_tab[] = {
+    { "160m", 1836600u }, { "80m", 3568600u }, { "60m", 5287200u }, { "40m", 7038600u },
+    { "30m", 10138700u }, { "20m", 14095600u }, { "17m", 18104600u }, { "15m", 21094600u },
+    { "12m", 24924600u }, { "10m", 28124600u }, { "6m", 50293000u }, { "2m", 144489000u },
+};
+#define LM_WSPR_TAB_N ((int)(sizeof(lm_wspr_tab) / sizeof(lm_wspr_tab[0])))
+
 static uint32_t lm_wspr_dial_freq(void)
 {
-    static const struct { const char* name; uint32_t freq; } tab[] = {
-        { "160m", 1836600u }, { "80m", 3568600u }, { "60m", 5287200u }, { "40m", 7038600u },
-        { "30m", 10138700u }, { "20m", 14095600u }, { "17m", 18104600u }, { "15m", 21094600u },
-        { "12m", 24924600u }, { "10m", 28124600u }, { "6m", 50293000u }, { "2m", 144489000u },
-    };
     const BandInfo* b = (ts.band_effective != NULL) ? ts.band_effective : ts.band;
     if (b == NULL || b->name == NULL) return 0;
-    for (unsigned i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
-        if (strcmp(b->name, tab[i].name) == 0) return tab[i].freq;
+    for (int i = 0; i < LM_WSPR_TAB_N; i++) {
+        if (strcmp(b->name, lm_wspr_tab[i].name) == 0) return lm_wspr_tab[i].freq;
     }
     return 0;
 }
@@ -10658,15 +10664,16 @@ static void lm_wspr_draw_card(bool force)
     {
         char t[24], f[16], t2[40], f2[36];
         snprintf(t, sizeof(t), "%u dBm / %s", (unsigned)lm_wspr_dbms[lmw.dbm_idx].dbm, lm_wspr_dbms[lmw.dbm_idx].w);
-        lm_pad_field(f, sizeof(f), t, 12);
+        lm_pad_field(f, sizeof(f), t, 14);      /* "24 dBm / 0.25W" = 14 chars (112 px, bold 8x12) */
         snprintf(t2, sizeof(t2), "SET %u dBm / %s %s", (unsigned)lm_wspr_dbms[lmw.dbm_idx].dbm, lm_wspr_dbms[lmw.dbm_idx].w,
                  lmw.dbm_manual ? "(MANUAL)" : "(follows PWR)");
-        lm_pad_field(f2, sizeof(f2), t2, 29);
+        lm_pad_field(f2, sizeof(f2), t2, 34);   /* "SET 24 dBm / 0.25W (follows PWR)" = 32 chars (225 px) */
         char dsig[80];
         snprintf(dsig, sizeof(dsig), "%s|%s", f, f2);
         if (force || strcmp(dsig, lmw.dbm_sig) != 0) {
             snprintf(lmw.dbm_sig, sizeof(lmw.dbm_sig), "%s", dsig);
-            lm_text(206, 35, f, LM_COL_VALUE, LM_COL_CARD, HH_F_SMALL);
+            /* x=200 instead of 206 so the 112 px widest field ends at 311, inside the card (inner 5..314) */
+            lm_text(200, 35, f, LM_COL_VALUE, LM_COL_CARD, HH_F_SMALL);
             lm_text(8, 159, f2, LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
         }
     }
@@ -10868,6 +10875,48 @@ static void lm_wspr_draw_status(bool force)
     }
 }
 
+/* frequency chooser: WSPR dial frequencies of every band - the same overlay as the other
+   decoder pages (FT8/FT4, SSTV, RTTY, NAVTEX, HFDL): tap a row, or move the encoder cursor and
+   press the encoder, to pick one; long press on the encoder / BACK closes. Picking a row does
+   exactly what the TUNE button does (switch band, tune to its WSPR dial frequency, select USB);
+   the WSPR TX scheduler state (armed / period / message / an ongoing transmission) is NOT
+   touched - WsprTx_Tick keeps running while the list is open. */
+static void lm_wspr_fs_apply(uint8_t arg, uint8_t arg2)
+{
+    (void)arg2;
+    if (arg >= (uint8_t)LM_WSPR_TAB_N) return;
+    const char* bn = lm_wspr_tab[arg].name;
+    for (int i = 0; i < MAX_BANDS; i++) {
+        if (bandInfo[i] != NULL && bandInfo[i]->name != NULL && strcmp(bandInfo[i]->name, bn) == 0) {
+            if (ts.band != NULL && bandInfo[i]->band_mode != ts.band->band_mode) {
+                UiDriver_SelectBand((uint8_t)bandInfo[i]->band_mode);
+            }
+            break;
+        }
+    }
+    df.tune_new = lm_wspr_tab[arg].freq;
+    lm_wspr_force_usb();
+    lmw.hdr_sig[0] = 0; lmw.f_sig[0] = 0; lmw.mode_sig[0] = 0; lmw.warn_sig[0] = 0;
+}
+
+static void lm_wspr_fs_get(int idx, char* text, size_t n, uint32_t* freq, uint8_t* arg, uint8_t* arg2)
+{
+    if (idx < 0 || idx >= LM_WSPR_TAB_N) return;
+    const uint32_t f = lm_wspr_tab[idx].freq;
+    char fs[16];
+    hh_fmt_freq_dots(f, fs, sizeof(fs));
+    snprintf(text, n, "%-4s WSPR %s USB", lm_wspr_tab[idx].name, fs);
+    *freq = f;
+    *arg = (uint8_t)idx;
+    *arg2 = 0;
+}
+
+static void lm_wspr_open_fsel(void)
+{
+    lm_fsel_open(LM_SCREEN_WSPR, "WSPR FREQUENCIES", LM_WSPR_TAB_N, lm_wspr_fs_get, lm_wspr_fs_apply);
+    lm_fsel_draw();
+}
+
 /* apply a dBm choice (manual = 1 when picked with the dBm button) and refresh its fields */
 static void lm_wspr_set_dbm(uint8_t idx, uint8_t manual)
 {
@@ -10982,11 +11031,22 @@ static void lm_wspr_bump_dbm(int dir)
 
 static void lm_wspr_touch(int px, int py, bool long_press)
 {
+    if (fsel.active) {
+        if (lm_fsel_touch(px, py)) lm_wspr_draw_all();
+        return;
+    }
     /* tap on the right side of the frequency card: toggle 10 minutes <-> every even minute (2 min) */
     if (!long_press && px >= 204 && py >= LM_WSPR_CARD_Y && py < LM_WSPR_CARD_Y + LM_WSPR_CARD_H) {
         WsprTx_SetPeriod((WsprTx_GetPeriod() == 10u) ? 2u : 10u);
         lmw.next_sig[0] = 0;
         lm_wspr_draw_card(true);
+        return;
+    }
+    /* tap on the frequency (big frequency in the card, left of the NEXT TX side, or the
+       band + WSPR frequency text in the title bar): WSPR frequency list of every band */
+    if (!long_press && ((py >= LM_WSPR_CARD_Y && py < LM_WSPR_CARD_Y + LM_WSPR_CARD_H) ||
+                        (py >= 13 && py < 31 && px >= 140))) {
+        lm_wspr_open_fsel();
         return;
     }
     if (py < LM_WSPR_BTN_Y || py >= LM_WSPR_BTN_Y + LM_WSPR_BTN_H) return;
@@ -11054,6 +11114,7 @@ static void lm_wspr_tick(void)
     if ((uint32_t)(now - lmw.last_tick) < 4U) return;      /* ~40 ms status refresh */
     lmw.last_tick = now;
     lm_draw_top(false);
+    if (fsel.active) return;                /* frequency list overlay on top: keep the page frozen */
     lm_wspr_draw_button(4, false);
     lm_wspr_draw_hdr(false);
     lm_wspr_draw_card(false);
@@ -14881,6 +14942,9 @@ static void lm_fsel_redraw_owner(void)
         break;
     case LM_SCREEN_HFDL:
         lm_hfdl_redraw();
+        break;
+    case LM_SCREEN_WSPR:
+        lm_wspr_draw_all();
         break;
     default:
         break;
