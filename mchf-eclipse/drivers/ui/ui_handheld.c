@@ -3684,44 +3684,46 @@ void UiHandheld_OnMenuExit(void)
 #define LM_H                240
 #define LM_TOP_H            12
 
-#define LM_COL_BG           HH_RGB565(8, 8, 10)
-#define LM_COL_CARD         HH_RGB565(28, 28, 32)
-#define LM_COL_CARDBRD      HH_RGB565(96, 98, 106)
-#define LM_COL_SEP          HH_RGB565(62, 63, 70)
-#define LM_COL_TRACK        HH_RGB565(46, 47, 53)
-#define LM_COL_TICK         HH_RGB565(140, 142, 148)
-#define LM_COL_BTN          HH_RGB565(32, 32, 37)
-#define LM_COL_BTNBRD       HH_RGB565(112, 114, 122)
-#define LM_COL_BTNTXT       HH_RGB565(240, 241, 244)
-#define LM_COL_TITLE        HH_RGB565(38, 38, 44)
-#define LM_COL_SPECBG       HH_RGB565(4, 4, 6)
-#define LM_COL_GRID         HH_RGB565(38, 40, 46)
-#define LM_COL_PASSBG       HH_RGB565(22, 26, 32)
-#define LM_COL_PASSEDGE     HH_RGB565(88, 100, 112)
-#define LM_COL_RULBG        HH_RGB565(16, 16, 20)
-#define LM_COL_RULBRD       HH_RGB565(60, 62, 68)
+/* dark slate-navy theme (calm, low-glare colours - NOT the old saturated bright blue): the
+   surfaces are tinted blue-slate instead of neutral grey and the accents (cyan labels, amber
+   values, green/red status) are more present, so the screen no longer looks monochrome grey */
+#define LM_COL_BG           HH_RGB565(14, 20, 34)
+#define LM_COL_CARD         HH_RGB565(26, 36, 56)
+#define LM_COL_CARDBRD      HH_RGB565(80, 102, 138)
+#define LM_COL_SEP          HH_RGB565(52, 68, 98)
+#define LM_COL_TRACK        HH_RGB565(42, 56, 84)
+#define LM_COL_TICK         HH_RGB565(140, 160, 190)
+#define LM_COL_BTN          HH_RGB565(34, 48, 76)
+#define LM_COL_BTNBRD       HH_RGB565(92, 118, 160)
+#define LM_COL_BTNTXT       HH_RGB565(240, 244, 252)
+#define LM_COL_TITLE        HH_RGB565(24, 40, 74)
+#define LM_COL_SPECBG       HH_RGB565(6, 10, 20)
+#define LM_COL_GRID         HH_RGB565(34, 50, 80)
+#define LM_COL_PASSBG       HH_RGB565(16, 30, 56)
+#define LM_COL_PASSEDGE     HH_RGB565(74, 108, 156)
+#define LM_COL_RULBG        HH_RGB565(12, 18, 34)
+#define LM_COL_RULBRD       HH_RGB565(50, 70, 104)
 #define LM_COL_MARK         HH_RGB565(255, 120, 60)
-#define LM_COL_RXBG         HH_RGB565(12, 42, 26)
-#define LM_COL_TXBG         HH_RGB565(54, 18, 16)
-#define LM_COL_DEC          HH_RGB565(150, 225, 160)
-#define LM_COL_TRC0A        HH_RGB565(16, 54, 100)
-#define LM_COL_TRC0B        HH_RGB565(34, 112, 190)
+#define LM_COL_RXBG         HH_RGB565(12, 46, 34)
+#define LM_COL_TXBG         HH_RGB565(60, 20, 18)
+#define LM_COL_DEC          HH_RGB565(150, 226, 170)
+#define LM_COL_TRC0A        HH_RGB565(18, 56, 104)
+#define LM_COL_TRC0B        HH_RGB565(36, 116, 196)
 #define LM_COL_TRC1B        HH_RGB565(96, 190, 238)
 #define LM_COL_TRCBR        HH_RGB565(200, 235, 248)
-#define LM_COL_SMFILL       HH_RGB565(228, 232, 238)
+#define LM_COL_SMFILL       HH_RGB565(228, 234, 246)
 #define LM_COL_SMRED        HH_RGB565(240, 110, 84)
-#define LM_COL_OK           HH_RGB565(32, 104, 62)
-/* IC-7300 style neutrals + amber accent (replaces the old bright blue palette) */
-#define LM_COL_TEXT         HH_RGB565(240, 241, 244)
-#define LM_COL_LABEL        HH_RGB565(158, 162, 170)
-#define LM_COL_VALUE        HH_RGB565(255, 176, 62)
-#define LM_COL_CYAN         HH_RGB565(132, 186, 220)
-#define LM_COL_GREEN        HH_RGB565(110, 214, 126)
+#define LM_COL_OK           HH_RGB565(32, 108, 68)
+#define LM_COL_TEXT         HH_RGB565(238, 242, 250)
+#define LM_COL_LABEL        HH_RGB565(152, 180, 212)
+#define LM_COL_VALUE        HH_RGB565(255, 180, 70)
+#define LM_COL_CYAN         HH_RGB565(96, 198, 244)
+#define LM_COL_GREEN        HH_RGB565(110, 214, 130)
 #define LM_COL_RED          HH_RGB565(242, 92, 82)
 #define LM_COL_ORANGE       HH_RGB565(255, 152, 52)
-#define LM_COL_YELLOW       HH_RGB565(248, 198, 92)
-#define LM_COL_HINT         HH_RGB565(255, 176, 62)
-#define LM_COL_DIMTXT       HH_RGB565(146, 148, 154)
+#define LM_COL_YELLOW       HH_RGB565(248, 200, 96)
+#define LM_COL_HINT         HH_RGB565(255, 180, 70)
+#define LM_COL_DIMTXT       HH_RGB565(126, 140, 164)
 
 /* geometry */
 #define LM_PANEL_X          2
@@ -3874,9 +3876,9 @@ static uint16_t lm_btn_h(void) { return (ts.modern_ui_style != 0) ? LM_BTN_H_CL 
 static uint8_t  lm_btn_wd(int i) { return (ts.modern_ui_style != 0) ? lm_btn_w_cl[i] : lm_btn_w[i]; }
 
 /* ---- main-screen style palettes ----
-   ts.modern_ui_style: 1 = classic navy-blue look (photo / v12 style, default), 0 = the dark
-   grey/amber look. Only the main screen (and the band/mode chooser popup) follows the style;
-   the tile menu and the FT8/FT4/SSTV/WSPR/COLOURS pages keep the LM_COL_* palette. */
+   ts.modern_ui_style: 1 = dark slate-navy look (default: tinted surfaces, cyan labels, amber
+   accents), 0 = the neutral grey/amber look. The main screen, the band/mode chooser popup and
+   the tile menu follow the style; the decoder pages use the same LM_COL_* slate-navy palette. */
 typedef struct {
     uint16_t bg, card, cardbrd, sep, track, tick, btn, btnbrd, btntxt, title;
     uint16_t specbg, grid, passbg, passedge, rulbg, rulbrd, mark;
@@ -3885,58 +3887,30 @@ typedef struct {
     uint16_t smfill, smred, ok, text, label, value, cyan, green, red, orange, yellow, dimtxt, hint;
 } lm_cols_t;
 
+/* style OFF (ts.modern_ui_style = 0): the previous neutral grey/amber look */
 static const lm_cols_t lm_cols_dark = {
+    HH_RGB565(8, 8, 10), HH_RGB565(28, 28, 32), HH_RGB565(96, 98, 106), HH_RGB565(62, 63, 70),
+    HH_RGB565(46, 47, 53), HH_RGB565(140, 142, 148), HH_RGB565(32, 32, 37), HH_RGB565(112, 114, 122),
+    HH_RGB565(240, 241, 244), HH_RGB565(38, 38, 44), HH_RGB565(4, 4, 6), HH_RGB565(38, 40, 46),
+    HH_RGB565(22, 26, 32), HH_RGB565(88, 100, 112), HH_RGB565(16, 16, 20), HH_RGB565(60, 62, 68),
+    HH_RGB565(255, 120, 60), HH_RGB565(12, 42, 26), HH_RGB565(54, 18, 16), HH_RGB565(150, 225, 160),
+    HH_RGB565(16, 54, 100), HH_RGB565(34, 112, 190), HH_RGB565(96, 190, 238), HH_RGB565(200, 235, 248),
+    HH_RGB565(14, 30, 50), HH_RGB565(228, 232, 238), HH_RGB565(240, 110, 84), HH_RGB565(32, 104, 62),
+    HH_RGB565(240, 241, 244), HH_RGB565(158, 162, 170), HH_RGB565(255, 176, 62), HH_RGB565(132, 186, 220),
+    HH_RGB565(110, 214, 126), HH_RGB565(242, 92, 82), HH_RGB565(255, 152, 52), HH_RGB565(248, 198, 92),
+    HH_RGB565(146, 148, 154), HH_RGB565(255, 176, 62)
+};
+
+/* main-screen style ON (ts.modern_ui_style = 1, default): dark slate-navy surfaces with cyan
+   labels and amber accents - the same calm palette as the decoder pages (LM_COL_*) */
+static const lm_cols_t lm_cols_blue = {
     LM_COL_BG, LM_COL_CARD, LM_COL_CARDBRD, LM_COL_SEP, LM_COL_TRACK, LM_COL_TICK,
     LM_COL_BTN, LM_COL_BTNBRD, LM_COL_BTNTXT, LM_COL_TITLE,
     LM_COL_SPECBG, LM_COL_GRID, LM_COL_PASSBG, LM_COL_PASSEDGE, LM_COL_RULBG, LM_COL_RULBRD, LM_COL_MARK,
     LM_COL_RXBG, LM_COL_TXBG, LM_COL_DEC,
-    LM_COL_TRC0A, LM_COL_TRC0B, LM_COL_TRC1B, LM_COL_TRCBR, HH_RGB565(14, 30, 50),
+    LM_COL_TRC0A, LM_COL_TRC0B, LM_COL_TRC1B, LM_COL_TRCBR, HH_RGB565(20, 34, 58),
     LM_COL_SMFILL, LM_COL_SMRED, LM_COL_OK, LM_COL_TEXT, LM_COL_LABEL, LM_COL_VALUE, LM_COL_CYAN,
     LM_COL_GREEN, LM_COL_RED, LM_COL_ORANGE, LM_COL_YELLOW, LM_COL_DIMTXT, LM_COL_HINT
-};
-
-/* classic "IC-7300" palette (ts.modern_ui_style = 1, default): black background, dark grey
-   cards/buttons with grey borders, grey-white text, amber accents and the default IC-7300
-   grey-cyan spectrum trace (Display Type A: black background) */
-static const lm_cols_t lm_cols_blue = {
-    HH_RGB565(8, 8, 10),       /* bg */
-    HH_RGB565(24, 24, 28),     /* card */
-    HH_RGB565(104, 106, 114),  /* cardbrd */
-    HH_RGB565(72, 74, 80),     /* sep */
-    HH_RGB565(46, 47, 53),     /* track */
-    HH_RGB565(150, 152, 158),  /* tick */
-    HH_RGB565(22, 22, 26),     /* btn */
-    HH_RGB565(124, 126, 134),  /* btnbrd */
-    HH_RGB565(240, 241, 244),  /* btntxt */
-    HH_RGB565(38, 38, 44),     /* title */
-    HH_RGB565(2, 2, 4),        /* specbg */
-    HH_RGB565(56, 58, 64),     /* grid */
-    HH_RGB565(22, 24, 28),     /* passbg */
-    HH_RGB565(100, 104, 112),  /* passedge */
-    HH_RGB565(10, 10, 12),     /* rulbg */
-    HH_RGB565(64, 66, 72),     /* rulbrd */
-    HH_RGB565(255, 120, 60),   /* mark (orange centre line like photo 1000178276) */
-    HH_RGB565(12, 42, 26),     /* rxbg */
-    HH_RGB565(54, 18, 16),     /* txbg */
-    HH_RGB565(150, 225, 160),  /* dec */
-    HH_RGB565(112, 132, 134),  /* trc0a */
-    HH_RGB565(160, 184, 186),  /* trc0b */
-    HH_RGB565(200, 216, 218),  /* trc1b */
-    HH_RGB565(238, 246, 248),  /* trcbr */
-    HH_RGB565(52, 62, 64),     /* bodybase */
-    HH_RGB565(228, 232, 238),  /* smfill */
-    HH_RGB565(240, 110, 84),   /* smred */
-    HH_RGB565(32, 104, 62),    /* ok */
-    HH_RGB565(240, 241, 244),  /* text */
-    HH_RGB565(176, 180, 188),  /* label */
-    HH_RGB565(255, 176, 62),   /* value (amber accent) */
-    HH_RGB565(170, 196, 214),  /* cyan */
-    HH_RGB565(110, 214, 126),  /* green */
-    HH_RGB565(242, 92, 82),    /* red */
-    HH_RGB565(255, 152, 52),   /* orange */
-    HH_RGB565(248, 198, 92),   /* yellow */
-    HH_RGB565(140, 142, 148),  /* dimtxt */
-    HH_RGB565(255, 176, 62)    /* hint */
 };
 
 /* palette selected by the style setting alone (used by the scope/waterfall DEFAULT preset so the
@@ -3951,9 +3925,8 @@ static bool lm_style_blue(void)
     return ts.modern_ui_style != 0;
 }
 
-/* palette for the main-screen drawing functions: the main-screen style palette (IC-7300
-   black/grey/amber by default) on the main screen / band chooser popup and in the tile menu
-   (the menu follows the main screen look, no separate navy/blue theme), dark grey/amber elsewhere */
+/* palette for the main-screen drawing functions: the main-screen style palette (dark
+   slate-navy by default) on the main screen / band chooser popup and in the tile menu */
 static const lm_cols_t* lm_cols_main(void)
 {
     return (lm_style_blue() && (lm.screen == LM_SCREEN_MAIN || lm.screen == LM_SCREEN_BAND || lm.screen == LM_SCREEN_MENU))
@@ -9184,8 +9157,8 @@ static void lm_menu_tile_rect(uint16_t k, uint16_t* x, uint16_t* y)
 #define LM_MENU_TXT_CH  12              /* chars per line on an item tile (8x12 font, 8 px advance) */
 #define LM_MENU_SUB_CH  10              /* chars on the category sub line (x+22 .. tile edge) */
 
-/* palette of the tile menu: the same palette as the main screen (IC-7300 black/grey/amber by
-   default), so the menu integrates with the selected main-screen style (no separate blue theme) */
+/* palette of the tile menu: the same palette as the main screen (dark slate-navy by default),
+   so the menu integrates with the selected main-screen style */
 static const lm_cols_t* lm_menu_cols(void)
 {
     return lm_cols_style();
