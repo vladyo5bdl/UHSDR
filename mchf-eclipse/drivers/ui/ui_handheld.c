@@ -11801,19 +11801,63 @@ static void lm_cwmsg_send(const char* txt)
     lmcw.status[0] = 0;
 }
 
-static void lm_cwmsg_draw_header(void)
+/* right side of the CW MESSAGES title bar (SENDING / CW nWPM / error hint), padded to a fixed
+   width so it can be updated in place over the title band without clearing it */
+static void lm_cwmsg_draw_status(void)
 {
     char right[28];
     if (lmcw.status[0]) snprintf(right, sizeof(right), "%s", lmcw.status);
     else if (lmcw.tx_active) snprintf(right, sizeof(right), "%s", "SENDING");
     else snprintf(right, sizeof(right), "CW %uWPM", (unsigned)(ts.cw_keyer_speed & 0xFF));
+    char field[28];
+    lm_pad_field(field, sizeof(field), right, 12);
+    lm_text_r(314, 16, field, lmcw.status[0] ? LM_COL_ORANGE : (lmcw.tx_active ? LM_COL_VALUE : LM_COL_LABEL),
+              LM_COL_TITLE, HH_F_SMALL);
+}
+
+static void lm_cwmsg_draw_header(void)
+{
     hh_begin();
     lm_fill(0, LM_CWMS_HDR_Y, LM_W, 18, LM_COL_TITLE);
     lm_fill(0, LM_CWMS_HDR_Y, LM_W, 1, LM_COL_CARDBRD);
     lm_fill(0, 31, LM_W, 1, LM_COL_RULBRD);
     lm_text(6, 16, "CW MESSAGES", LM_COL_TEXT, LM_COL_TITLE, HH_F_SMALL);
-    lm_text_r(314, 16, right, lmcw.status[0] ? LM_COL_ORANGE : (lmcw.tx_active ? LM_COL_VALUE : LM_COL_LABEL), LM_COL_TITLE, HH_F_SMALL);
+    lm_cwmsg_draw_status();
     hh_end();
+}
+
+/* one message row of the list (opaque rounded panel: used both by the full redraw and to
+   update just one row in place when the selection / sending state changes) */
+static void lm_cwmsg_draw_row(uint8_t i)
+{
+    if (i >= CW_MSG_COUNT) return;
+    const uint16_t y = (uint16_t)(LM_CWMS_ROW_Y0 + i * (LM_CWMS_ROW_H + LM_CWMS_ROW_GAP));
+    char txt[CW_MSG_LEN + 2];
+    lm_cwmsg_read_slot(i, txt, sizeof(txt));
+    const bool is_send = lmcw.tx_active && lmcw.playing == i;
+    const bool hl = (i == lmcw.sel) || is_send;
+    lm_round_panel(6, y, 308, LM_CWMS_ROW_H, 4, hl ? LM_COL_VALUE : LM_COL_CARDBRD, LM_COL_CARD, LM_COL_BG);
+    char num[4];
+    snprintf(num, sizeof(num), "%u", (unsigned)(i + 1u));
+    lm_text(12, (uint16_t)(y + 7), num, hl ? LM_COL_VALUE : LM_COL_LABEL, LM_COL_CARD, HH_F_SMALL);
+    if (txt[0]) {
+        lm_text(30, (uint16_t)(y + 9), txt, is_send ? LM_COL_VALUE : LM_COL_TEXT, LM_COL_CARD, HH_F_TINY);
+    } else {
+        lm_text(30, (uint16_t)(y + 9), "(empty)", LM_COL_DIMTXT, LM_COL_CARD, HH_F_TINY);
+    }
+}
+
+/* one bottom button of the list (EDIT / STOP / BACK) */
+static void lm_cwmsg_draw_button(int i)
+{
+    static const char* const bt[3] = { "EDIT", "STOP", "BACK" };
+    if (i < 0 || i > 2) return;
+    const uint16_t x = (uint16_t)(LM_CWMS_BTN_X0 + i * (LM_CWMS_BTN_W + 4));
+    const bool lit = (i == 1) && lmcw.tx_active;
+    lm_round_panel(x, LM_CWMS_BTN_Y, LM_CWMS_BTN_W, LM_CWMS_BTN_H, 5,
+                   lit ? LM_COL_VALUE : LM_COL_BTNBRD, LM_COL_BTN, LM_COL_BG);
+    lm_text_c(x, (uint16_t)(LM_CWMS_BTN_Y + (LM_CWMS_BTN_H - 12) / 2), LM_CWMS_BTN_W, bt[i],
+              lit ? LM_COL_VALUE : LM_COL_BTNTXT, LM_COL_BTN, HH_F_SMALL);
 }
 
 /* full redraw of the CW MESSAGES list page */
@@ -11825,34 +11869,8 @@ static void lm_cwmsg_draw_list(void)
     hh_end();
     lm_draw_top(true);
     lm_cwmsg_draw_header();
-    for (uint8_t i = 0; i < CW_MSG_COUNT; i++) {
-        const uint16_t y = (uint16_t)(LM_CWMS_ROW_Y0 + i * (LM_CWMS_ROW_H + LM_CWMS_ROW_GAP));
-        char txt[CW_MSG_LEN + 2];
-        lm_cwmsg_read_slot(i, txt, sizeof(txt));
-        const bool is_send = lmcw.tx_active && lmcw.playing == i;
-        const bool hl = (i == lmcw.sel) || is_send;
-        lm_round_panel(6, y, 308, LM_CWMS_ROW_H, 4, hl ? LM_COL_VALUE : LM_COL_CARDBRD, LM_COL_CARD, LM_COL_BG);
-        char num[4];
-        snprintf(num, sizeof(num), "%u", (unsigned)(i + 1u));
-        lm_text(12, (uint16_t)(y + 7), num, hl ? LM_COL_VALUE : LM_COL_LABEL, LM_COL_CARD, HH_F_SMALL);
-        if (txt[0]) {
-            lm_text(30, (uint16_t)(y + 9), txt, is_send ? LM_COL_VALUE : LM_COL_TEXT, LM_COL_CARD, HH_F_TINY);
-        } else {
-            lm_text(30, (uint16_t)(y + 9), "(empty)", LM_COL_DIMTXT, LM_COL_CARD, HH_F_TINY);
-        }
-    }
-    {
-        static const char* const bt[3] = { "EDIT", "STOP", "BACK" };
-        uint16_t x = LM_CWMS_BTN_X0;
-        for (int i = 0; i < 3; i++) {
-            const bool lit = (i == 1) && lmcw.tx_active;
-            lm_round_panel(x, LM_CWMS_BTN_Y, LM_CWMS_BTN_W, LM_CWMS_BTN_H, 5,
-                           lit ? LM_COL_VALUE : LM_COL_BTNBRD, LM_COL_BTN, LM_COL_BG);
-            lm_text_c(x, (uint16_t)(LM_CWMS_BTN_Y + (LM_CWMS_BTN_H - 12) / 2), LM_CWMS_BTN_W, bt[i],
-                      lit ? LM_COL_VALUE : LM_COL_BTNTXT, LM_COL_BTN, HH_F_SMALL);
-            x = (uint16_t)(x + LM_CWMS_BTN_W + 4);
-        }
-    }
+    for (uint8_t i = 0; i < CW_MSG_COUNT; i++) lm_cwmsg_draw_row(i);
+    for (int i = 0; i < 3; i++) lm_cwmsg_draw_button(i);
 }
 
 /* ------------------------------------------------------------- CW message editor */
@@ -11943,9 +11961,43 @@ static void lm_cwmsg_edit_draw(void)
     }
 }
 
+/* repaint ONLY the keypad key that carried the tap highlight (normal state): the generic
+   lm_tap_restore() fell back to lm_cwmsg_edit_draw() = full screen clear + redraw 30 ms
+   after every tap, which made the whole screen flicker on every typed character */
+static void lm_cwmsg_edit_key_restore(void)
+{
+    const int px = (int)lm_tap.x, py = (int)lm_tap.y;
+    if (py < LM_CWKB_Y0 || py >= LM_CWKB_Y0 + 4 * LM_CWKB_YS) return;
+    const int row = (py - LM_CWKB_Y0) / LM_CWKB_YS;
+    const int col = (px - LM_CWKB_X0) / LM_CWKB_XS;
+    if (col < 0 || col >= 10) return;
+    if (row == 3 && (col == 7 || col == 8)) {                                       /* wide SPACE */
+        lm_cwmsg_key((uint16_t)(LM_CWKB_X0 + 7 * LM_CWKB_XS), (uint16_t)(LM_CWKB_Y0 + 3 * LM_CWKB_YS),
+                     (uint16_t)(LM_CWKB_XS + LM_CWKB_W), LM_CWKB_H, "SPACE", 0);
+        return;
+    }
+    char label[2] = { 0, 0 };
+    if (row < 3) label[0] = lm_kb_rows[row][col];
+    else if (col < 7) label[0] = "ZXCVBNM"[col];
+    else label[0] = '.';
+    lm_cwmsg_key((uint16_t)(LM_CWKB_X0 + col * LM_CWKB_XS), (uint16_t)(LM_CWKB_Y0 + row * LM_CWKB_YS),
+                 LM_CWKB_W, LM_CWKB_H, label, 0);
+}
+
+/* repaint ONLY one bottom button (DEL / CLR / CANCEL / SAVE) of the editor */
+static void lm_cwmsg_edit_bot_restore(void)
+{
+    const int idx = ((int)lm_tap.x - LM_CWMS_BOT_X0) / (LM_CWMS_BOT_W + LM_CWMS_BOT_GAP);
+    if (idx < 0 || idx > 3) return;
+    static const char* const bl[4] = { "DEL", "CLR", "CANCEL", "SAVE" };
+    lm_cwmsg_key((uint16_t)(LM_CWMS_BOT_X0 + idx * (LM_CWMS_BOT_W + LM_CWMS_BOT_GAP)), LM_CWMS_BOT_Y,
+                 LM_CWMS_BOT_W, LM_CWMS_BOT_H, bl[idx], (idx == 3) ? 1 : ((idx == 2) ? 2 : 0));
+}
+
 static void lm_cwmsg_edit_open(uint8_t slot)
 {
     if (slot >= CW_MSG_COUNT) slot = 0;
+    lm_tap.active = 0;              /* drop any pending tap highlight restore of the list */
     lm_cwmsg_read_slot(slot, lmcw.edit, sizeof(lmcw.edit));
     lmcw.edit_slot = slot;
     lmcw.editing = 1;
@@ -12017,11 +12069,13 @@ static void lm_cwmsg_edit_touch(int px, int py)
             lm_cwmsg_edit_field();
             lm_cwmsg_edit_hint();
         } else if (idx == 2) {                          /* CANCEL */
+            lm_tap.active = 0;                          /* view change: no key restore on the list */
             lmcw.editing = 0;
             lmcw.status[0] = 0;
             lm_cwmsg_draw_list();
         } else {                                        /* SAVE */
             lm_cwmsg_save_slot(lmcw.edit_slot, lmcw.edit);
+            lm_tap.active = 0;
             lmcw.editing = 0;
             lmcw.status[0] = 0;
             lm_cwmsg_draw_list();
@@ -12041,13 +12095,21 @@ static void lm_cwmsg_touch(int px, int py, bool long_press)
         if (row >= 0 && row < CW_MSG_COUNT && iny < LM_CWMS_ROW_H) {
             char txt[CW_MSG_LEN + 2];
             lm_cwmsg_read_slot((uint8_t)row, txt, sizeof(txt));
+            const uint8_t prev_sel = lmcw.sel;
+            const uint8_t prev_play = lmcw.playing;
             lmcw.sel = (uint8_t)row;
             if (long_press || txt[0] == 0) {
                 lm_cwmsg_edit_open((uint8_t)row);
             } else {
                 lm_cwmsg_send(txt);
-                if (lmcw.tx_active) lmcw.playing = (uint8_t)row;
-                lm_cwmsg_draw_list();
+                lmcw.playing = lmcw.tx_active ? (uint8_t)row : 0xFF;
+                /* update only what changed (selection frame, sending row, header status, STOP
+                   button) - no full-page clear + redraw = no flicker */
+                lm_cwmsg_draw_status();
+                lm_cwmsg_draw_row(prev_sel);
+                if (prev_play < CW_MSG_COUNT && prev_play != prev_sel && prev_play != row) lm_cwmsg_draw_row(prev_play);
+                lm_cwmsg_draw_row((uint8_t)row);
+                lm_cwmsg_draw_button(1);
             }
             return;
         }
@@ -12059,10 +12121,13 @@ static void lm_cwmsg_touch(int px, int py, bool long_press)
         if (idx == 0) {
             lm_cwmsg_edit_open(lmcw.sel);
         } else if (idx == 1) {
+            const uint8_t pl = lmcw.playing;
             lm_cwmsg_stop();
             lmcw.playing = 0xFF;
             lmcw.status[0] = 0;
-            lm_cwmsg_draw_list();
+            lm_cwmsg_draw_status();
+            if (pl < CW_MSG_COUNT) lm_cwmsg_draw_row(pl);
+            lm_cwmsg_draw_button(1);
             lm_tap_flash((uint16_t)(LM_CWMS_BTN_X0 + (LM_CWMS_BTN_W + 4)), LM_CWMS_BTN_Y,
                          LM_CWMS_BTN_W, LM_CWMS_BTN_H, "STOP", HH_F_SMALL);
         } else {
@@ -12079,10 +12144,14 @@ static void lm_cwmsg_tick(void)
     lm_draw_top(false);             /* keep the top bar clock (HH:MM:SS) running on both views */
     if (lmcw.editing) return;
     if (lmcw.tx_active && ts.txrx_mode != TRX_MODE_TX && !DigiModes_TxBufferHasData()) {
-        /* the keyer has sent the whole message and the radio is back in RX */
+        /* the keyer has sent the whole message and the radio is back in RX: update only the
+           sending row, the header status and the STOP button (no full-page flicker) */
+        const uint8_t pl = lmcw.playing;
         lmcw.tx_active = 0;
         lmcw.playing = 0xFF;
-        lm_cwmsg_draw_list();
+        lm_cwmsg_draw_status();
+        if (pl < CW_MSG_COUNT) lm_cwmsg_draw_row(pl);
+        lm_cwmsg_draw_button(1);
     }
 }
 
@@ -14548,7 +14617,21 @@ static void lm_tap_restore(void)
     case LM_SCREEN_NAVTEX: lm_nav_buttons_draw(); break;
     case LM_SCREEN_CWBEACON: lm_cwb_draw_buttons(true); break;
     case LM_SCREEN_HFDL: lm_hfdl_buttons_draw(); break;
-    case LM_SCREEN_CWMSG: if (lmcw.editing) lm_cwmsg_edit_draw(); else lm_cwmsg_draw_list(); break;
+    case LM_SCREEN_CWMSG:
+        if (lmcw.editing) {
+            /* repaint just the key / button that was highlighted - a full editor redraw here
+               cleared the screen 30 ms after every tap (visible flicker on every character) */
+            if (lm_tap.y >= LM_CWMS_BOT_Y && lm_tap.y < LM_CWMS_BOT_Y + LM_CWMS_BOT_H) lm_cwmsg_edit_bot_restore();
+            else lm_cwmsg_edit_key_restore();
+        } else {
+            const int idx = ((int)lm_tap.x - LM_CWMS_BTN_X0) / (LM_CWMS_BTN_W + 4);
+            if (lm_tap.y >= LM_CWMS_BTN_Y && lm_tap.y < LM_CWMS_BTN_Y + LM_CWMS_BTN_H && idx >= 0 && idx < 3) {
+                lm_cwmsg_draw_button(idx);
+            } else {
+                lm_cwmsg_draw_list();
+            }
+        }
+        break;
     case LM_SCREEN_MAIN: lm_draw_buttons(true); break;
     default: break;
     }
