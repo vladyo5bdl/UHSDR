@@ -6912,6 +6912,8 @@ void UiDriver_StartUpScreenInit()
 	snprintf(tx,100,"%s%s","UHSDR Vers. ",UiMenu_GetSystemInfo(&clr,INFO_FW_VERSION));
 //	nextY = UiLcdHy28_PrintTextCentered(ts.Layout->StartUpScreen_START.x, nextY + 8, 320, tx, Yellow, Black, 1);
 	nextY = UiLcdHy28_PrintTextCentered(posX, nextY + 8, 320, tx, Yellow, Black, 0);
+	snprintf(tx,100,"MODERN UI  %s", UHSDR_MODERN_UI_VERSION);
+	nextY = UiLcdHy28_PrintTextCentered(posX, nextY + 2, 320, tx, Cyan, Black, 0);
 	nextY = UiLcdHy28_PrintTextCentered(posX, nextY + 3, 320, "Firmware License: " UHSDR_LICENCE "\n" UHSDR_REPO, White, Black, 0);
 
 	// show important error status

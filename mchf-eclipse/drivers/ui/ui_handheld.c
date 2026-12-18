@@ -174,7 +174,8 @@ typedef struct {
 #define HH_SCOPE_MAX_H      128         /* >= HH_SPEC_BIG_H (117) and all other boxes */
 #define HH3D_DEPTH          44          /* number of history lines in the 3D waterfall surface */
 #define HH3D_MAXWALL        16          /* vertical grid lines of the two perspective side walls */
-#define HH3D_STRIP          16          /* classic screen: columns per LCD window in 3D mode */
+#define HH3D_STRIP          8           /* classic screen: columns per LCD window in 3D mode
+                                           (8 keeps the strip buffer small: stack headroom) */
 #define HH3D_CLASSIC_MAXH   112         /* classic waterfall-only area is up to 104 px high (SPECTRUM_BIG) */
 
 static uint16_t hh_scope_hgt[HH_SPEC_W];
@@ -182,7 +183,7 @@ static uint16_t hh_scope_tcol[HH_SPEC_W];
 static const uint8_t* hh_wf_lines[HH_SCOPE_MAX_H];
 static int16_t  hh_wf_off[HH_SCOPE_MAX_H];
 static uint16_t hh_rowbuf[HH_SCOPE_MAX_H];
-static uint16_t hh_fillbuf[512];
+static uint16_t hh_fillbuf[256];
 static uint16_t hh3d_col[HH_SCOPE_MAX_H];
 static uint16_t hh3d_strip[HH3D_STRIP * HH3D_CLASSIC_MAXH];
 
@@ -3752,7 +3753,7 @@ void UiHandheld_OnMenuExit(void)
 #define LM_RULER_H          14
 #define LM_BIG_H            (LM_SPEC_BOTTOM - LM_SPEC_Y - LM_RULER_H)
 #define LM_RULER_SINGLE_Y   (LM_SPEC_Y + LM_BIG_H)
-#define LM_WF_LINES_MAX     128
+#define LM_WF_LINES_MAX     96
 
 /* screens of the modern renderer */
 #define LM_SCREEN_MAIN      0
@@ -3795,7 +3796,8 @@ typedef struct {
     uint16_t enc_last_x[3];
     uint8_t  enc_last_style[3], enc_last_len[3], enc_has_last;
     uint8_t  chip_rects_valid;
-    char     bchip_sig[7][36];      /* classic-blue single chip row: per-chip signature (only changed chips redraw) */
+    uint32_t bchip_sig[7];          /* classic-blue single chip row: per-chip content hash (only changed chips redraw) */
+    uint8_t  bchip_valid;           /* bit i = bchip_sig[i] holds a drawn chip */
     char     meter_bar_sig[24];
     char     meter_txt_sig[48];
     uint8_t  meter_lab_seen;
@@ -3821,7 +3823,8 @@ typedef struct {
 } lm_state_t;
 
 /* chips that light up as a solid amber pill when selected/tapped */
-enum { LM_CHIP_NONE = 0, LM_CHIP_BW, LM_CHIP_AGC, LM_CHIP_DSP, LM_CHIP_STEP };
+enum { LM_CHIP_NONE = 0, LM_CHIP_BW, LM_CHIP_AGC, LM_CHIP_DSP, LM_CHIP_STEP,
+       LM_CHIP_ENC0, LM_CHIP_ENC1, LM_CHIP_ENC2 };
 
 static lm_state_t lm;
 
@@ -3847,13 +3850,12 @@ static lm_cwb_t cwb;
 
 /* scratch buffers of the modern renderer (kept off the stack) */
 static uint16_t lm_rowbuf[LM_W];                    /* one 320 px display row */
-static uint16_t lm_col_h[LM_W];                     /* scope: column height in px */
+static uint8_t  lm_col_h[LM_W];                     /* scope: column height in px (max 86) */
 static uint16_t lm_col_c[LM_W];                     /* scope: column trace colour */
 static uint16_t lm_col_b[LM_W];                     /* scope: column body colour */
-static uint16_t lm_scope_hold[LM_W];                /* scope: smoothed display height per column (anti-flicker) */
+static uint8_t  lm_scope_hold[LM_W];                /* scope: smoothed display height per column (anti-flicker) */
 static uint16_t lm_scope_hold_h;
 static uint8_t  lm_scope_hold_valid;
-static uint8_t  lm_col_m[LM_W];                     /* scope: column is a tone/carrier marker */
 static const uint8_t* lm_wf_lines[LM_WF_LINES_MAX];
 static int16_t  lm_wf_off[LM_WF_LINES_MAX];
 static uint16_t lm_freq_x[12];
@@ -4441,6 +4443,13 @@ static void lm_tap_restore(void);
 static void lm_tap_flash(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const char* label, uint8_t font)
 {
     if (label == NULL || label[0] == 0 || x >= LM_W || y >= LM_H) return;
+    /* a previous press highlight still showing: repaint that control first so rapid taps on
+       different keys/buttons do not leave an old amber pill behind */
+    if (lm_tap.active) {
+        const uint8_t prev_screen = lm_tap.screen;
+        lm_tap.active = 0;
+        if (prev_screen == lm.screen) lm_tap_restore();
+    }
     hh_begin();
     lm_round_panel(x, y, w, h, (h >= 30) ? 5 : 4, LM_COL_VALUE, LM_COL_VALUE, LM_COL_BG);
     lm_text_c(x, (uint16_t)(y + ((int)h - ((font == HH_F_TINY) ? 8 : 12)) / 2), w, label,
@@ -5275,7 +5284,7 @@ static void lm_chips_invalidate_sigs(void)
     lm.bw_sig[0] = 0; lm.st_sig[0] = 0; lm.agc_sig[0] = 0; lm.dsp_sig[0] = 0;
     lm.encsig[0][0] = 0; lm.encsig[1][0] = 0; lm.encsig[2][0] = 0;
     lm.enc_grp_sig[0] = 0;
-    for (int i = 0; i < 7; i++) lm.bchip_sig[i][0] = 0;
+    lm.bchip_valid = 0;
     lm.enc_has_last = 0;
     lm.chip_rects_valid = 0;
 }
@@ -5578,13 +5587,18 @@ static void lm_draw_chips_blue(const lm_cols_t* C)
         lm.chip_lit == LM_CHIP_DSP
     };
     for (int i = 0; i < 7; i++) {
-        const bool is_lit = (i < 4) ? lit[i] : (c.enc_style[i - 4] >= 2);
+        const bool is_lit = (i < 4) ? lit[i]
+            : ((c.enc_style[i - 4] >= 2) || (lm.chip_lit == (uint8_t)(LM_CHIP_ENC0 + (i - 4))));
         char sig[36];
         snprintf(sig, sizeof(sig), "%s|%s|%d|%d|%d", c.lbl[i], c.val[i], is_lit ? 1 : 0,
                  (i == 2 && agc_wdsp_conf.mode == 5) ? 1 : 0,
                  (i >= 4) ? (int)c.enc_style[i - 4] : 0);
-        if (strcmp(sig, lm.bchip_sig[i]) == 0) continue;
-        snprintf(lm.bchip_sig[i], sizeof(lm.bchip_sig[i]), "%s", sig);
+        uint32_t h = 2166136261u;
+        for (const char* p = sig; *p != 0; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+        if (h == 0) h = 1;
+        if ((lm.bchip_valid & (1u << i)) && lm.bchip_sig[i] == h) continue;
+        lm.bchip_valid = (uint8_t)(lm.bchip_valid | (1u << i));
+        lm.bchip_sig[i] = h;
         lm_bchip_draw(C, &c, i, is_lit);
     }
 }
@@ -5893,8 +5907,8 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
             if (hpx < 0) hpx = 0;
             if (hpx > (int)H) hpx = (int)H;
         }
-        lm_scope_hold[x] = (uint16_t)hpx;
-        lm_col_h[x] = (uint16_t)hpx;
+        lm_scope_hold[x] = (uint8_t)hpx;
+        lm_col_h[x] = (uint8_t)hpx;
         int t = (hpx * 100) / (int)H;
         uint16_t col;
         if (t > 88) col = pal->hi;
@@ -5902,7 +5916,6 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
         else col = hh_lerp565(pal->lo, pal->mid, (t * 256) / 55);
         lm_col_c[x] = col;
         lm_col_b[x] = hh_lerp565(pal->bodybase, col, 120);   /* softer body: less bright area redrawn */
-        lm_col_m[x] = 0;
     }
     lm_scope_hold_valid = 1;
     /* span labels (-<khz>k / 0 / +<khz>k): baked into the same bulk stream as the scope rows, so
@@ -6207,28 +6220,21 @@ static void lm_draw_decoder(uint16_t y0, bool clear)
     char txt[64];
     bool show;
     lm_decoder_text(txt, sizeof(txt), &show);
-    const char* prev = lm.dec_shown;
-    const size_t plen = strlen(prev);
-    const size_t nlen = strlen(txt);
-    /* while the line is not full a new decoded character is appended to the right of the
-       existing text: draw only the new character cell(s), not the whole 45-char strip
-       (the rest of the pad is already spaces) - much less LCD traffic per character and no
-       visible flashing of the whole decoder bar at audio speed. Full field redraw when the
-       text scrolled (line full) or was cleared/reset. */
-    const bool append = !clear && show && lm.dec_show_seen == 1 && nlen <= 45 &&
-                        plen < nlen && strncmp(prev, txt, plen) == 0;
     snprintf(lm.dec_shown, sizeof(lm.dec_shown), "%s", txt);
     lm.dec_show_seen = show ? 1 : 0;
-    if (append) {
-        lm_text((uint16_t)(plen * lm_adv(HH_F_TINY)), (uint16_t)(y0 + 2), txt + plen,
-                C->dec, C->specbg, HH_F_TINY);
-        return;
-    }
     hh_begin();
     if (clear) lm_fill(0, y0, LM_W, LM_DEC_H, C->specbg);
     {
+        /* right-aligned 45-char line: the decoded text starts at the RIGHT edge of the screen
+           and flows leftwards (a short line has the empty space on the left, not on the right) */
         char field[52];
-        lm_pad_field(field, sizeof(field), (show ? txt : ""), 45);
+        const char* s = show ? txt : "";
+        int l = (int)strlen(s);
+        if (l > 45) { s += (l - 45); l = 45; }
+        const int pad = 45 - l;
+        for (int i = 0; i < pad; i++) field[i] = ' ';
+        if (l > 0) memcpy(field + pad, s, (size_t)l);
+        field[45] = 0;
         lm_text(0, (uint16_t)(y0 + 2), field, C->dec, C->specbg, HH_F_TINY);
     }
     hh_end();
@@ -6731,6 +6737,18 @@ static void lm_freq_draw_display(void)
     }
 }
 
+static void lm_freq_key_draw(int r, int c)
+{
+    const uint16_t x = (uint16_t)(LMFQ_X0 + c * LMFQ_XS);
+    const uint16_t y = (uint16_t)(LMFQ_Y0 + r * LMFQ_YS);
+    const char* lab = lm_freq_key_label(r, c);
+    uint16_t fill = LM_COL_BTN, brd = LM_COL_BTNBRD, fg = LM_COL_BTNTXT;
+    if (r == 3 && c == 2) { fill = LM_COL_OK; brd = LM_COL_GREEN; fg = LM_COL_TEXT; }
+    else if (r == 3 && c == 0) { fg = LM_COL_ORANGE; }
+    lm_round_panel(x, y, LMFQ_W, LMFQ_H, 5, brd, fill, LM_COL_BG);
+    lm_text_c(x, (uint16_t)(y + (LMFQ_H - 12) / 2), LMFQ_W, lab, fg, fill, HH_F_SMALL);
+}
+
 static void lm_freq_draw(void)
 {
     hh_begin();
@@ -6743,18 +6761,9 @@ static void lm_freq_draw(void)
     lm_draw_top(true);
     lm_text(6, 16, "FREQUENCY", LM_COL_TEXT, LM_COL_TITLE, HH_F_SMALL);
     lm_text_r(314, 16, "ENTER Hz", LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
-    for (int r = 0; r < 4; r++) {
-        for (int c = 0; c < 3; c++) {
-            const uint16_t x = (uint16_t)(LMFQ_X0 + c * LMFQ_XS);
-            const uint16_t y = (uint16_t)(LMFQ_Y0 + r * LMFQ_YS);
-            const char* lab = lm_freq_key_label(r, c);
-            uint16_t fill = LM_COL_BTN, brd = LM_COL_BTNBRD, fg = LM_COL_BTNTXT;
-            if (r == 3 && c == 2) { fill = LM_COL_OK; brd = LM_COL_GREEN; fg = LM_COL_TEXT; }
-            else if (r == 3 && c == 0) { fg = LM_COL_ORANGE; }
-            lm_round_panel(x, y, LMFQ_W, LMFQ_H, 5, brd, fill, LM_COL_BG);
-            lm_text_c(x, (uint16_t)(y + (LMFQ_H - 12) / 2), LMFQ_W, lab, fg, fill, HH_F_SMALL);
-        }
-    }
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 3; c++)
+            lm_freq_key_draw(r, c);
     lm_freq_draw_display();
 }
 
@@ -6778,12 +6787,16 @@ static void lm_freq_touch(int px, int py, bool long_press)
     const int r = (py - LMFQ_Y0) / LMFQ_YS;
     const int c = (px - LMFQ_X0) / LMFQ_XS;
     if ((py - LMFQ_Y0) % LMFQ_YS >= LMFQ_H) return;
+    const uint16_t kx = (uint16_t)(LMFQ_X0 + c * LMFQ_XS);
+    const uint16_t ky = (uint16_t)(LMFQ_Y0 + r * LMFQ_YS);
+    const char* lab = lm_freq_key_label(r, c);
     lmfq.msg_err = 0;
     if (r == 3 && c == 0) {                         /* DEL (long = clear all) */
         if (long_press) lmfq.len = 0;
         else if (lmfq.len > 0) lmfq.len--;
         snprintf(lmfq.msg, sizeof(lmfq.msg), "%s", "Enter frequency in Hz (e.g. 14074000)");
         lm_freq_draw_display();
+        lm_tap_flash(kx, ky, LMFQ_W, LMFQ_H, lab, HH_F_SMALL);
         return;
     }
     if (r == 3 && c == 2) {                         /* OK */
@@ -6792,6 +6805,7 @@ static void lm_freq_touch(int px, int py, bool long_press)
             snprintf(lmfq.msg, sizeof(lmfq.msg), "%s", "OUT OF RANGE: 0.100 - 60.000 MHz");
             lmfq.msg_err = 1;
             lm_freq_draw_display();
+            lm_tap_flash(kx, ky, LMFQ_W, LMFQ_H, lab, HH_F_SMALL);
             return;
         }
         const BandInfo* b = RadioManagement_GetBand(f);
@@ -6818,12 +6832,12 @@ static void lm_freq_touch(int px, int py, bool long_press)
         lm_band_close();
         return;
     }
-    const char* lab = lm_freq_key_label(r, c);
     if (lab[0] >= '0' && lab[0] <= '9' && lmfq.len < 9) {
         lmfq.dig[lmfq.len++] = lab[0];
         snprintf(lmfq.msg, sizeof(lmfq.msg), "%s", "Enter frequency in Hz (e.g. 14074000)");
         lm_freq_draw_display();
     }
+    lm_tap_flash(kx, ky, LMFQ_W, LMFQ_H, lab, HH_F_SMALL);
 }
 
 
@@ -6910,6 +6924,7 @@ static void lm_chip_touch(int px, int py, bool long_press)
             }
             if (long_press) UiDriver_HoldEncoderButton(enc);
             else UiDriver_PressEncoderButton(enc);
+            lm_chip_flash((uint8_t)(LM_CHIP_ENC0 + enc));
             lm_draw_chips();
         }
         return;
@@ -7517,12 +7532,14 @@ static int lm_fsel_touch(int px, int py)
                     if (fsel.page > 0) fsel.page--;
                     fsel.cursor_on = 0;
                     lm_fsel_draw();
+                    lm_tap_flash((uint16_t)x, LM_FSEL_BTN_Y, lm_fsel_btn_w[i], LM_FSEL_BTN_H, lm_fsel_btn_lab[i], HH_F_SMALL);
                     return 0;
                 } else if (i == 1) {
                     const int pages = lm_fsel_pages();
                     if ((int)fsel.page + 1 < pages) fsel.page++;
                     fsel.cursor_on = 0;
                     lm_fsel_draw();
+                    lm_tap_flash((uint16_t)x, LM_FSEL_BTN_Y, lm_fsel_btn_w[i], LM_FSEL_BTN_H, lm_fsel_btn_lab[i], HH_F_SMALL);
                     return 0;
                 } else {
                     fsel.active = 0;
@@ -8570,20 +8587,31 @@ static void lm_myinfo_fields_draw(void)
     lm_text(6, 85, hint, mie.err[0] ? LM_COL_ORANGE : LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
 }
 
+static void lm_myinfo_key_label(uint8_t col, uint8_t row, char* label, size_t n)
+{
+    if (label == NULL || n == 0) return;
+    label[0] = 0;
+    if (row < 3) {
+        label[0] = lm_kb_rows[row][col];
+        label[1] = 0;
+    } else if (col < 7) {
+        label[0] = "ZXCVBNM"[col];
+        label[1] = 0;
+    } else if (col == 7) {
+        snprintf(label, n, "DEL");
+    } else if (col == 8) {
+        snprintf(label, n, "CLR");
+    } else {
+        snprintf(label, n, "OK");
+    }
+}
+
 static void lm_myinfo_key_draw(uint8_t col, uint8_t row)
 {
     char label[4] = { 0, 0, 0, 0 };
     uint16_t fill = LM_COL_BTN, brd = LM_COL_BTNBRD, txt = LM_COL_BTNTXT;
-    if (row < 3) {
-        label[0] = lm_kb_rows[row][col];
-    } else if (col < 7) {
-        label[0] = "ZXCVBNM"[col];
-    } else if (col == 7) {
-        snprintf(label, sizeof(label), "DEL");
-    } else if (col == 8) {
-        snprintf(label, sizeof(label), "CLR");
-    } else {
-        snprintf(label, sizeof(label), "OK");
+    lm_myinfo_key_label(col, row, label, sizeof(label));
+    if (row == 3 && col == 9) {
         fill = LM_COL_OK; brd = LM_COL_GREEN; txt = LM_COL_TEXT;
     }
     const uint16_t x = (uint16_t)(LM_KB_X0 + col * LM_KB_XS);
@@ -8655,6 +8683,10 @@ static void lm_myinfo_touch(int px, int py, bool long_press)
     const int ry = (py - LM_KB_Y0) % LM_KB_YW;
     if (rem >= LM_KB_W || ry >= LM_KB_H) return;
 
+    const uint16_t kx = (uint16_t)(LM_KB_X0 + col * LM_KB_XS);
+    const uint16_t ky = (uint16_t)(LM_KB_Y0 + row * LM_KB_YW);
+    char klab[4];
+    lm_myinfo_key_label((uint8_t)col, (uint8_t)row, klab, sizeof(klab));
     char* dst = (mie.target == 0) ? mie.call : mie.grid;
     const size_t maxlen = (mie.target == 0) ? (sizeof(mie.call) - 1) : (sizeof(mie.grid) - 1);
     mie.err[0] = 0;
@@ -8665,13 +8697,16 @@ static void lm_myinfo_touch(int px, int py, bool long_press)
             if (l < maxlen) { dst[l] = ch; dst[l + 1] = 0; }
         }
         lm_myinfo_fields_draw();
+        lm_tap_flash(kx, ky, LM_KB_W, LM_KB_H, klab, HH_F_SMALL);
     } else if (col == 7) {                      /* DEL */
         size_t l = strlen(dst);
         if (l > 0) dst[l - 1] = 0;
         lm_myinfo_fields_draw();
+        lm_tap_flash(kx, ky, LM_KB_W, LM_KB_H, klab, HH_F_SMALL);
     } else if (col == 8) {                      /* CLR */
         dst[0] = 0;
         lm_myinfo_fields_draw();
+        lm_tap_flash(kx, ky, LM_KB_W, LM_KB_H, klab, HH_F_SMALL);
     } else {                                    /* OK: save */
         char g[8], c[12];
         snprintf(g, sizeof(g), "%s", mie.grid);
@@ -8679,6 +8714,7 @@ static void lm_myinfo_touch(int px, int py, bool long_press)
         if (g[0] && !Ft8_LocValid(g)) {
             snprintf(mie.err, sizeof(mie.err), "GRID invalid (e.g. KN27 or KN27qd)");
             lm_myinfo_fields_draw();
+            lm_tap_flash(kx, ky, LM_KB_W, LM_KB_H, klab, HH_F_SMALL);
             return;
         }
         if (g[0]) Ft8_LocNormalize(g);
@@ -9629,9 +9665,21 @@ static void lm_menu_touch(int px, int py, bool long_press)
 {
     (void)long_press;
     if (lmm.detail) {
-        if (lm_in_rect(px, py, LM_MD_BMIN_X, LM_MD_BY, LM_MD_BW, LM_MD_BH)) { lm_menu_detail_change(-1); return; }
-        if (lm_in_rect(px, py, LM_MD_BMID_X, LM_MD_BY, LM_MD_BW, LM_MD_BH)) { lm_menu_detail_default(); return; }
-        if (lm_in_rect(px, py, LM_MD_BPLU_X, LM_MD_BY, LM_MD_BW, LM_MD_BH)) { lm_menu_detail_change(+1); return; }
+        if (lm_in_rect(px, py, LM_MD_BMIN_X, LM_MD_BY, LM_MD_BW, LM_MD_BH)) {
+            lm_menu_detail_change(-1);
+            lm_tap_flash(LM_MD_BMIN_X, LM_MD_BY, LM_MD_BW, LM_MD_BH, "-", HH_F_SMALL);
+            return;
+        }
+        if (lm_in_rect(px, py, LM_MD_BMID_X, LM_MD_BY, LM_MD_BW, LM_MD_BH)) {
+            lm_menu_detail_default();
+            lm_tap_flash(LM_MD_BMID_X, LM_MD_BY, LM_MD_BW, LM_MD_BH, "DEF", HH_F_SMALL);
+            return;
+        }
+        if (lm_in_rect(px, py, LM_MD_BPLU_X, LM_MD_BY, LM_MD_BW, LM_MD_BH)) {
+            lm_menu_detail_change(+1);
+            lm_tap_flash(LM_MD_BPLU_X, LM_MD_BY, LM_MD_BW, LM_MD_BH, "+", HH_F_SMALL);
+            return;
+        }
         if (lm_in_rect(px, py, LM_MD_OK_X, LM_MD_OK_Y, LM_MD_OK_W, LM_MD_OK_H)) {
             lmm.detail = 0;
             lm_menu_draw_tiles();
@@ -14210,11 +14258,24 @@ bool UiModern_HfdlActive(void)
 /* repaint the button that carried the tap highlight in its real (current) state */
 static void lm_tap_restore(void)
 {
+    if (fsel.active) { lm_fsel_draw_buttons(); return; }
     switch (lm_tap.screen) {
     case LM_SCREEN_FT8: lm_ft8_buttons_draw(); break;
     case LM_SCREEN_WSPR: for (int i = 0; i < LM_WSPR_BTN_NUM; i++) lm_wspr_draw_button(i, true); break;
     case LM_SCREEN_WSPRRX: lm_wrx_buttons_draw(); break;
-    case LM_SCREEN_MENU: lm_menu_buttons_draw(); break;
+    case LM_SCREEN_MENU: if (lmm.detail) lm_menu_detail_draw(); else lm_menu_buttons_draw(); break;
+    case LM_SCREEN_FREQ: {
+        const int c = ((int)lm_tap.x - LMFQ_X0) / LMFQ_XS;
+        const int r = ((int)lm_tap.y - LMFQ_Y0) / LMFQ_YS;
+        if (r >= 0 && r < 4 && c >= 0 && c < 3) lm_freq_key_draw(r, c);
+        break;
+    }
+    case LM_SCREEN_MYINFO: {
+        const int c = ((int)lm_tap.x - LM_KB_X0) / LM_KB_XS;
+        const int r = ((int)lm_tap.y - LM_KB_Y0) / LM_KB_YW;
+        if (r >= 0 && r < 4 && c >= 0 && c < 10) lm_myinfo_key_draw((uint8_t)c, (uint8_t)r);
+        break;
+    }
     case LM_SCREEN_BCAST: lm_bc_draw_controls(); lm_bc_draw_bottom(); break;
     case LM_SCREEN_RTTY: lm_rtty_buttons_draw(); break;
     case LM_SCREEN_NAVTEX: lm_nav_buttons_draw(); break;
@@ -14442,7 +14503,7 @@ void UiModern_Tick(void)
     /* WSPR transmitter slot scheduler / PTT release must keep running even after the WSPR
        page has been closed, otherwise the radio could stay in TX or the audio path in WSPR mode */
     WsprTx_Tick();
-    if (lm_tap.active && (uint32_t)(ts.sysclock - lm_tap.tick) >= 16u) {
+    if (lm_tap.active && (uint32_t)(ts.sysclock - lm_tap.tick) >= 30u) {
         lm_tap.active = 0;
         if (lm.active && lm_tap.screen == lm.screen) lm_tap_restore();
     }
