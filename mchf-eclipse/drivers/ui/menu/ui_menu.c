@@ -2756,7 +2756,7 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
 	else if(select==MENU_BACKUP_CONFIG)
 	{
       	txt_ptr = "n/a";
-        if(ts.configstore_in_use == CONFIGSTORE_IN_USE_I2C)
+        if(ts.configstore_in_use == CONFIGSTORE_IN_USE_I2C || ts.configstore_in_use == CONFIGSTORE_IN_USE_FLASH)
         {
 		  uint8_t test = 0;
       	  clr = White;
@@ -2773,9 +2773,18 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
           	  break;
       		case 10:
           	  UiMenu_DisplayValue("    Working",Red,pos);
-              ConfigStorage_CopySerial2Flash();
-    		  clr = Green;
-          	  txt_ptr = "    Done...";
+              if (ts.configstore_in_use == CONFIGSTORE_IN_USE_FLASH)
+              {
+                  /* flash-config radio: copy both config pages into the free last flash sector */
+                  if (ConfigStorage_FlashBackupSave()) { clr = Green; txt_ptr = "    Done..."; }
+                  else { clr = Red; txt_ptr = "  FAILED"; }
+              }
+              else
+              {
+                  ConfigStorage_CopySerial2Flash();
+                  clr = Green;
+                  txt_ptr = "    Done...";
+              }
           	  break;
       	  }
 		}
@@ -2785,7 +2794,7 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
 	else if(select==MENU_RESTORE_CONFIG)
 	{
         txt_ptr = "n/a";
-        if(ts.configstore_in_use == CONFIGSTORE_IN_USE_I2C)
+        if(ts.configstore_in_use == CONFIGSTORE_IN_USE_I2C || ts.configstore_in_use == CONFIGSTORE_IN_USE_FLASH)
         {
 		  uint8_t test = 0;
       	  clr = White;
@@ -2798,12 +2807,29 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
       	  switch(test)
       	  {
       		case 0:
-          	  txt_ptr = "press DEFLT";
+          	  if (ts.configstore_in_use == CONFIGSTORE_IN_USE_FLASH && !ConfigStorage_FlashBackupValid())
+          	  {
+          	      txt_ptr = "no backup";
+          	      clr = Red;
+          	  }
+          	  else
+          	  {
+          	      txt_ptr = "press DEFLT";
+          	  }
           	  break;
       		case 10:
           	  UiMenu_DisplayValue("    Working",Red,pos);
-              ConfigStorage_CopyFlash2Serial();
-              Board_Reboot();
+              if (ts.configstore_in_use == CONFIGSTORE_IN_USE_FLASH)
+              {
+                  /* flash-config radio: rewrite the two config pages from the backup and reboot */
+                  if (ConfigStorage_FlashBackupRestore()) Board_Reboot();
+                  else { clr = Red; txt_ptr = "  FAILED"; }
+              }
+              else
+              {
+                  ConfigStorage_CopyFlash2Serial();
+                  Board_Reboot();
+              }
           	  break;
       	  }
 		}

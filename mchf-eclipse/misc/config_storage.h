@@ -30,6 +30,10 @@ uint16_t ConfigStorage_WriteVariable(uint16_t addr, uint16_t value);
 
 void ConfigStorage_CopyFlash2Serial(void);
 void ConfigStorage_CopySerial2Flash(void);
+/* full-config backup to / restore from the free last flash sector (flash-config radios) */
+bool ConfigStorage_FlashBackupValid(void);
+bool ConfigStorage_FlashBackupSave(void);
+bool ConfigStorage_FlashBackupRestore(void);
 
 void ConfigStorage_CopySerial2RAMCache(void);
 uint16_t ConfigStorage_CopyRAMCache2Serial(void);

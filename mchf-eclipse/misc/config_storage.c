@@ -64,6 +64,99 @@ void ConfigStorage_CopySerial2Flash(void)
     }
 }
 
+/* ---- config backup for radios whose config lives in the internal flash ----------------
+   The flash-emulated EEPROM keeps the configuration in two 16 KB pages (sectors 2 and 3,
+   0x08008000..0x0800FFFF). "Backup Config" copies both config pages raw into the free last
+   flash sector (sector 11 at 0x080E0000, above the firmware image) behind a small header
+   (magic, version, size, FNV-1a hash). "Restore Config" validates the backup, erases and
+   rewrites the two config pages and the caller reboots the radio. */
+#define CONFIG_BACKUP_FLASH_ADDRESS  0x080E0000UL   /* free 128 KB sector 11 */
+#define CONFIG_BACKUP_SECTOR         11
+#define CONFIG_BACKUP_MAGIC          0x4B434142UL   /* "BACK" */
+#define CONFIG_BACKUP_VERSION        1u
+#define CONFIG_BACKUP_SIZE           (2u * PAGE_SIZE)   /* both config pages: 32 KB */
+
+static uint32_t ConfigStorage_BackupHash(const uint8_t* p, uint32_t len)
+{
+    uint32_t h = 2166136261u;                       /* FNV-1a */
+    for (uint32_t i = 0; i < len; i++)
+    {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+bool ConfigStorage_FlashBackupValid(void)
+{
+    const uint32_t* h = (const uint32_t*)CONFIG_BACKUP_FLASH_ADDRESS;
+    if (h[0] != CONFIG_BACKUP_MAGIC || h[1] != CONFIG_BACKUP_VERSION || h[2] != CONFIG_BACKUP_SIZE)
+    {
+        return false;
+    }
+    return h[3] == ConfigStorage_BackupHash((const uint8_t*)(CONFIG_BACKUP_FLASH_ADDRESS + 16u), CONFIG_BACKUP_SIZE);
+}
+
+bool ConfigStorage_FlashBackupSave(void)
+{
+    FLASH_EraseInitTypeDef erase;
+    uint32_t sectorError = 0;
+    bool ok = true;
+
+    HAL_FLASH_Unlock();
+    erase.TypeErase = FLASH_TYPEERASE_SECTORS;
+    erase.Sector = CONFIG_BACKUP_SECTOR;
+    erase.NbSectors = 1;
+    erase.VoltageRange = VOLTAGE_RANGE_3;
+    if (HAL_FLASHEx_Erase(&erase, &sectorError) != HAL_OK)
+    {
+        HAL_FLASH_Lock();
+        return false;
+    }
+    const uint32_t hdr[4] = { CONFIG_BACKUP_MAGIC, CONFIG_BACKUP_VERSION, CONFIG_BACKUP_SIZE,
+                              ConfigStorage_BackupHash((const uint8_t*)EEPROM_START_ADDRESS, CONFIG_BACKUP_SIZE) };
+    for (uint32_t i = 0; i < 4u && ok; i++)
+    {
+        ok = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, CONFIG_BACKUP_FLASH_ADDRESS + i * 4u, hdr[i]) == HAL_OK;
+    }
+    const uint32_t* src = (const uint32_t*)EEPROM_START_ADDRESS;
+    for (uint32_t i = 0; i < CONFIG_BACKUP_SIZE / 4u && ok; i++)
+    {
+        ok = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, CONFIG_BACKUP_FLASH_ADDRESS + 16u + i * 4u, src[i]) == HAL_OK;
+    }
+    HAL_FLASH_Lock();
+    return ok;
+}
+
+bool ConfigStorage_FlashBackupRestore(void)
+{
+    FLASH_EraseInitTypeDef erase;
+    uint32_t sectorError = 0;
+    bool ok = true;
+
+    if (!ConfigStorage_FlashBackupValid())
+    {
+        return false;
+    }
+    HAL_FLASH_Unlock();
+    erase.TypeErase = FLASH_TYPEERASE_SECTORS;
+    erase.Sector = FLASH_SECTOR_2;                  /* config pages = sectors 2 and 3 */
+    erase.NbSectors = 2;
+    erase.VoltageRange = VOLTAGE_RANGE_3;
+    if (HAL_FLASHEx_Erase(&erase, &sectorError) != HAL_OK)
+    {
+        HAL_FLASH_Lock();
+        return false;
+    }
+    const uint32_t* src = (const uint32_t*)(CONFIG_BACKUP_FLASH_ADDRESS + 16u);
+    for (uint32_t i = 0; i < CONFIG_BACKUP_SIZE / 4u && ok; i++)
+    {
+        ok = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, EEPROM_START_ADDRESS + i * 4u, src[i]) == HAL_OK;
+    }
+    HAL_FLASH_Lock();
+    return ok;
+}
+
 /**
  * verify data serial / virtual EEPROM
  * sets ts.configstore_in_use to CONFIGSTORE_IN_USE_ERROR if

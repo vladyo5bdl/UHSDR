@@ -8069,46 +8069,38 @@ static int lm_fsel_touch(int px, int py)
  **   MY INFO page = my callsign + Maidenhead grid (distance / azimuth).
  ** ===================================================================================== */
 
-/* ---- layout (reference photo 1000178792): title band "FT8 DECODER" + freq/band, SLOT bar +
-   LOCKED pill, MY / PWR / SWR row, mini spectrum + waterfall box, 6 decode rows (two flags,
-   SNR, freq, text, country, distance), 5 touch buttons BACK CLEAR TUNE MY INFO FT8/FT4 ---- */
-#define LM_FT8_BAR_X        42
-#define LM_FT8_BAR_W        174     /* slot progress bar frame 42..215, y 34..47 */
-#define LM_FT8_BAR_Y        34
-#define LM_FT8_BAR_H        14
-#define LM_FT8_SEG_X        45      /* segments area: 28 x (5 + 1) - 1 = 167 px, y 37..44 */
-#define LM_FT8_SEG_W        167
-#define LM_FT8_SEG_Y        37
-#define LM_FT8_SEG_H        8
-#define LM_FT8_SEG_N        28
-#define LM_FT8_BOX_X        4       /* mini spectrum + waterfall box: 4..315, y 68..112 */
-#define LM_FT8_BOX_Y        68
+/* ---- layout: v98 page (status card, decode list, 5 buttons, MAP view) with the v100
+   mini spectrum + waterfall box (scrolling spectrum trace + waterfall, new palette) ---- */
+#define LM_FT8_ST_Y         33
+#define LM_FT8_ST_H         24
+/* mini spectrum + waterfall box: outer 4..315, y 58..102 (45 px) */
+#define LM_FT8_BOX_X        4
+#define LM_FT8_BOX_Y        58
 #define LM_FT8_BOX_W        312
 #define LM_FT8_BOX_H        45
 #define LM_FT8_SPEC_X       5
-#define LM_FT8_SPEC_Y       69
+#define LM_FT8_SPEC_Y       59
 #define LM_FT8_SPEC_W       310
-#define LM_FT8_SPEC_H       24      /* rows 69..92: plot 16 px + 8 px labels */
+#define LM_FT8_SPEC_H       24      /* rows 59..82: plot 16 px + 8 px labels */
 #define LM_FT8_WF_X         5
-#define LM_FT8_WF_Y         93
+#define LM_FT8_WF_Y         83
 #define LM_FT8_WF_W         310
-#define LM_FT8_WF_H         19      /* rows 93..111 */
-#define LM_FT8_MSG_Y        114     /* decode list region 114..195 */
-#define LM_FT8_MSG_H        82
-#define LM_FT8_ROW_Y0       116
-#define LM_FT8_ROW_STEP     13
-#define LM_FT8_BTN_Y        198
-#define LM_FT8_BTN_H        36
-#define LM_FT8_BTN_GAP      4
+#define LM_FT8_WF_H         19      /* rows 83..101 */
+#define LM_FT8_MSG_Y        105     /* decode list region 105..195 */
+#define LM_FT8_MSG_H        91
+#define LM_FT8_ROW_Y0       110
+#define LM_FT8_ROW_STEP     12
+#define LM_FT8_BTN_Y        199
+#define LM_FT8_BTN_H        35
 #define LM_FT8_BTN_NUM      5
-#define LM_FT8_MSG_ROWS     6
-#define LM_FT8_MAP_X        5
-#define LM_FT8_MAP_Y        69
+#define LM_FT8_MSG_ROWS     7
+#define LM_FT8_MAP_X        4
+#define LM_FT8_MAP_Y        68
 #define LM_FT8_MAP_W        214
 #define LM_FT8_MAP_H        122
-#define LM_FT8_ML_X         224
-#define LM_FT8_ML_Y         70
-#define LM_FT8_ML_W         88
+#define LM_FT8_ML_X         220
+#define LM_FT8_ML_Y         58
+#define LM_FT8_ML_W         96
 #define LM_FT8_ML_ROW_Y0    70
 #define LM_FT8_ML_ROW_STEP  10
 #define LM_FT8_ML_ROWS      12
@@ -8116,16 +8108,16 @@ static int lm_fsel_touch(int px, int py)
 #define LM_MAP_LAND         HH_RGB565(22, 48, 76)
 #define LM_MAP_COAST        HH_RGB565(58, 104, 138)
 
-static const uint8_t lm_ft8_btn_w_list[LM_FT8_BTN_NUM] = { 50, 54, 52, 70, 64 };
-static const uint8_t lm_ft8_btn_w_map[LM_FT8_BTN_NUM]  = { 46, 52, 64, 64, 66 };
+
+static const uint8_t lm_ft8_btn_w_list[LM_FT8_BTN_NUM] = { 46, 52, 54, 64, 80 };
+static const uint8_t lm_ft8_btn_w_map[LM_FT8_BTN_NUM]  = { 46, 52, 64, 64, 80 };
 
 static struct {
     uint32_t last_tick;
-    char     bar_sig[40];
-    char     freq_sig[40];
+    char     bar_sig[32];
+    char     freq_sig[32];
     char     msg_sig[32];
     char     map_sig[32];
-    char     info_sig[64];
     uint32_t wf_sig;
     uint8_t  map_view;
     uint8_t  zoom;
@@ -8337,28 +8329,15 @@ static uint32_t lm_ft8_dial_freq(void)
    title band is composed row by row and written in ONE bulk window so nothing flickers */
 static void lm_ft8_draw_header_freq(bool force)
 {
-    char fs[16], bname[10], txt[40];
+    char fs[16], bname[10], txt[32], fld[32];
     hh_fmt_freq_dots(hh_display_freq(), fs, sizeof(fs));
     const BandInfo* b = (ts.band_effective != NULL) ? ts.band_effective : ts.band;
     snprintf(bname, sizeof(bname), "%s", (b != NULL && b->name != NULL) ? b->name : "");
     snprintf(txt, sizeof(txt), "%s %s", fs, bname);
     if (!force && strcmp(txt, lmf.freq_sig) == 0) return;
     snprintf(lmf.freq_sig, sizeof(lmf.freq_sig), "%s", txt);
-    const uint16_t bg = LM_COL_TITLE;
-    const int bw = (int)strlen(bname) * 8;
-    const int fx = 314 - bw - 6 - (int)strlen(fs) * 8;
-    hh_begin();
-    UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, 13, 18);
-    for (int j = 0; j < 18; j++) {
-        uint16_t* row = lm_rowbuf;
-        for (int k = 0; k < LM_W; k++) row[k] = (j == 0) ? LM_COL_CARDBRD : ((j == 17) ? LM_COL_RULBRD : bg);
-        lm_row_text_font(row, LM_W, 6, 16, 13 + j, Ft8_RxIsFt4() ? "FT4 DECODER" : "FT8 DECODER", LM_COL_CYAN, bg, HH_F_SMALL);
-        if (fx >= 100) lm_row_text_font(row, LM_W, fx, 16, 13 + j, fs, LM_COL_CYAN, bg, HH_F_SMALL);
-        lm_row_text_font(row, LM_W, 314 - bw, 16, 13 + j, bname, LM_COL_VALUE, bg, HH_F_SMALL);
-        UiLcdHy28_BulkPixel_PutBuffer(row, LM_W);
-    }
-    UiLcdHy28_BulkPixel_CloseWrite();
-    hh_end();
+    lm_pad_field(fld, sizeof(fld), txt, 14);
+    lm_text((uint16_t)(314 - 14 * 8), 16, fld, LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
 }
 
 /* button labels: list view = BACK CLEAR TUNE MY INFO FT8/FT4; map view = BACK CLEAR ZOOM MY INFO LIST */
@@ -8367,9 +8346,9 @@ static const char* lm_ft8_btn_label(int i)
     if (!lmf.map_view) {
         if (i == 0) return "BACK";
         if (i == 1) return "CLEAR";
-        if (i == 2) return "TUNE";
+        if (i == 2) return Ft8_RxIsFt4() ? "FT4" : "FT8";
         if (i == 3) return "MY INFO";
-        return Ft8_RxIsFt4() ? "FT4" : "FT8";
+        return "MAP";
     }
     if (i == 0) return "BACK";
     if (i == 1) return "CLEAR";
@@ -8381,22 +8360,18 @@ static const char* lm_ft8_btn_label(int i)
 static void lm_ft8_buttons_draw(void)
 {
     const uint8_t* bw = lmf.map_view ? lm_ft8_btn_w_map : lm_ft8_btn_w_list;
-    const int x0 = lmf.map_view ? 6 : 7;
+    int x = lmf.map_view ? 1 : 6;
     const uint16_t y = LM_FT8_BTN_Y, h = LM_FT8_BTN_H;
     const uint16_t ty = (uint16_t)(y + (h - 12) / 2);
-    int x = x0;
     for (int i = 0; i < LM_FT8_BTN_NUM; i++) {
         const uint16_t w = bw[i];
-        uint16_t brd = LM_COL_BTNBRD, txt = LM_COL_BTNTXT, fill = LM_COL_BTN;
-        if (!lmf.map_view && i == 4) {
-            /* protocol button: lit cyan pill showing the active protocol (FT8 / FT4) */
-            brd = LM_COL_CYAN; txt = LM_COL_CYAN;
-            fill = lm_blend565(LM_COL_CYAN, LM_COL_BG, 3);
-        }
-        if (lmf.map_view && i == 4) { brd = LM_COL_CYAN; txt = LM_COL_CYAN; }
-        lm_round_panel((uint16_t)x, y, w, h, 5, brd, fill, LM_COL_BG);
-        lm_text_c((uint16_t)x, ty, w, lm_ft8_btn_label(i), txt, fill, HH_F_SMALL);
-        x += (int)w + LM_FT8_BTN_GAP;
+        uint16_t brd = LM_COL_BTNBRD, txt = LM_COL_BTNTXT;
+        if (i == 2 && !lmf.map_view && Ft8_RxIsFt4()) { brd = LM_COL_VALUE; txt = LM_COL_VALUE; }
+        if (i == 4 && !lmf.map_view) { brd = LM_COL_CYAN; txt = LM_COL_CYAN; }
+        if (i == 4 && lmf.map_view) { brd = LM_COL_CYAN; txt = LM_COL_CYAN; }
+        lm_round_panel((uint16_t)x, y, w, h, 5, brd, LM_COL_BTN, LM_COL_BG);
+        lm_text_c((uint16_t)x, ty, w, lm_ft8_btn_label(i), txt, LM_COL_BTN, HH_F_SMALL);
+        x += (int)w + 3;
     }
 }
 
@@ -8409,103 +8384,30 @@ static void lm_ft8_static(void)
     lm_fill(0, 13, LM_W, 18, LM_COL_TITLE);
     lm_fill(0, 13, LM_W, 1, LM_COL_CARDBRD);
     lm_fill(0, 30, LM_W, 1, LM_COL_RULBRD);
+    lm_round_rect(4, LM_FT8_ST_Y, 312, LM_FT8_ST_H, 5, LM_COL_CARDBRD);
+    lm_round_rect(5, (uint16_t)(LM_FT8_ST_Y + 1), 310, (uint16_t)(LM_FT8_ST_H - 2), 4, LM_COL_CARD);
     if (!lmf.map_view) {
-        lm_fill(0, 50, LM_W, 1, LM_COL_SEP);
-        lm_fill(0, 67, LM_W, 1, LM_COL_SEP);
-        lm_round_rect(LM_FT8_BAR_X, LM_FT8_BAR_Y, LM_FT8_BAR_W, LM_FT8_BAR_H, 4, LM_COL_RULBRD);
-        lm_round_rect(LM_FT8_BAR_X + 1, LM_FT8_BAR_Y + 1, LM_FT8_BAR_W - 2, LM_FT8_BAR_H - 2, 3, LM_COL_BG);
         lm_round_rect(LM_FT8_BOX_X, LM_FT8_BOX_Y, LM_FT8_BOX_W, LM_FT8_BOX_H, 4, LM_COL_CARDBRD);
-        lm_fill(LM_FT8_BOX_X + 1, LM_FT8_BOX_Y + 1, LM_FT8_BOX_W - 2, LM_FT8_BOX_H - 2, LM_COL_SPECBG);
+        lm_fill((uint16_t)(LM_FT8_BOX_X + 1), (uint16_t)(LM_FT8_BOX_Y + 1), (uint16_t)(LM_FT8_BOX_W - 2), (uint16_t)(LM_FT8_BOX_H - 2), LM_COL_SPECBG);
+        lm_round_rect(4, LM_FT8_MSG_Y, 312, LM_FT8_MSG_H, 4, LM_COL_CARDBRD);
+        lm_round_rect(5, (uint16_t)(LM_FT8_MSG_Y + 1), 310, (uint16_t)(LM_FT8_MSG_H - 2), 3, LM_COL_SPECBG);
     } else {
-        lm_round_rect(4, 68, 216, 124, 4, LM_COL_CARDBRD);
-        lm_round_rect(LM_FT8_MAP_X, LM_FT8_MAP_Y, LM_FT8_MAP_W, LM_FT8_MAP_H, 3, LM_COL_SPECBG);
-        lm_round_rect(220, 68, 96, 124, 4, LM_COL_CARDBRD);
-        lm_round_rect(221, 69, 94, 122, 3, LM_COL_SPECBG);
+        lm_round_rect(2, 66, 218, 126, 4, LM_COL_CARDBRD);
+        lm_round_rect(218, 56, 100, 136, 4, LM_COL_CARDBRD);
+        lm_round_rect(219, 57, 98, 134, 3, LM_COL_SPECBG);
     }
     hh_end();
-    if (!lmf.map_view) {
-        lm_text(6, 36, "SLOT", LM_COL_LABEL, LM_COL_BG, HH_F_SMALL);
-        lm_text(6, 54, "MY:", LM_COL_LABEL, LM_COL_BG, HH_F_SMALL);
-        lm_text(172, 54, "PWR:", LM_COL_LABEL, LM_COL_BG, HH_F_SMALL);
-        lm_text(250, 54, "SWR:", LM_COL_LABEL, LM_COL_BG, HH_F_SMALL);
-    } else {
+    lm_text(6, 16, Ft8_RxIsFt4() ? "FT4 DECODER" : "FT8 DECODER", LM_COL_TEXT, LM_COL_TITLE, HH_F_SMALL);
+    lm_text(8, 40, "SLOT", LM_COL_LABEL, LM_COL_CARD, HH_F_TINY);
+    if (lmf.map_view) {
         char cap[48];
         if (Ft8_LocValid(lm_my.grid)) snprintf(cap, sizeof(cap), "MAP: AZIMUTH (MY %.6s)", lm_my.grid);
         else snprintf(cap, sizeof(cap), "%s", "MAP: AZIMUTH (set MY INFO grid)");
-        lm_text(6, 59, cap, LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
-        lm_text(224, 59, "DECODES", LM_COL_VALUE, LM_COL_BG, HH_F_TINY);
+        lm_text(6, 58, cap, LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
+        lm_text(224, 59, "DECODES", LM_COL_VALUE, LM_COL_SPECBG, HH_F_TINY);
     }
-}
-
-/* MY / PWR / SWR value fields of the info row (static labels are drawn in lm_ft8_static) */
-static void lm_ft8_draw_info_row(bool force)
-{
-    lm_myinfo_load();
-    const bool tx = (ts.txrx_mode == TRX_MODE_TX);
-    float pwr = swrm.fwd_pwr;
-    if (!(pwr >= 0.0f)) pwr = 0.0f;
-    char pbuf[10], sbuf[8];
-    uint16_t pcol = LM_COL_DIMTXT, scol = LM_COL_DIMTXT;
-    if (tx) {
-        const unsigned p10 = (unsigned)(pwr * 10.0f + 0.5f);
-        snprintf(pbuf, sizeof(pbuf), "%u.%uW", p10 / 10u, p10 % 10u);
-        pcol = LM_COL_VALUE;
-        const float swr = swrm.vswr;
-        if (pwr > 0.05f && swr >= 1.0f) {
-            const unsigned s10 = (unsigned)(swr * 10.0f + 0.5f);
-            if (s10 > 99u) snprintf(sbuf, sizeof(sbuf), ">9");
-            else snprintf(sbuf, sizeof(sbuf), "%u.%u", s10 / 10u, s10 % 10u);
-            scol = (swr <= 1.5f) ? LM_COL_GREEN : ((swr <= 2.5f) ? LM_COL_VALUE : LM_COL_RED);
-        } else {
-            snprintf(sbuf, sizeof(sbuf), "--");
-        }
-    } else {
-        snprintf(pbuf, sizeof(pbuf), "--");
-        snprintf(sbuf, sizeof(sbuf), "--");
-    }
-    char sig[64];
-    snprintf(sig, sizeof(sig), "%s|%s|%s|%s|%u|%u", lm_my.call, lm_my.grid, pbuf, sbuf, (unsigned)pcol, (unsigned)scol);
-    if (!force && strcmp(sig, lmf.info_sig) == 0) return;
-    snprintf(lmf.info_sig, sizeof(lmf.info_sig), "%s", sig);
-
-    /* MY: call + grid (one bulk window over the value area 34..169) */
-    {
-        const int len_c = lm_my.call[0] ? (int)strlen(lm_my.call) : 2;
-        const int gx = len_c * 8 + 6;
-        hh_begin();
-        UiLcdHy28_BulkPixel_OpenWrite(34, 136, 54, 12);
-        for (int j = 0; j < 12; j++) {
-            uint16_t* row = lm_rowbuf;
-            for (int k = 0; k < 136; k++) row[k] = LM_COL_BG;
-            lm_row_text_font(row, 136, 0, 0, j, lm_my.call[0] ? lm_my.call : "--", LM_COL_TEXT, LM_COL_BG, HH_F_SMALL);
-            if (lm_my.call[0]) lm_row_text_font(row, 136, gx, 0, j, lm_my.grid[0] ? lm_my.grid : "--", LM_COL_TEXT, LM_COL_BG, HH_F_SMALL);
-            UiLcdHy28_BulkPixel_PutBuffer(row, 136);
-        }
-        UiLcdHy28_BulkPixel_CloseWrite();
-        hh_end();
-    }
-    /* PWR value (208..247) and SWR value (right aligned at 314, field 290..313) */
-    {
-        hh_begin();
-        UiLcdHy28_BulkPixel_OpenWrite(208, 40, 54, 12);
-        for (int j = 0; j < 12; j++) {
-            uint16_t* row = lm_rowbuf;
-            for (int k = 0; k < 40; k++) row[k] = LM_COL_BG;
-            lm_row_text_font(row, 40, 0, 0, j, pbuf, pcol, LM_COL_BG, HH_F_SMALL);
-            UiLcdHy28_BulkPixel_PutBuffer(row, 40);
-        }
-        UiLcdHy28_BulkPixel_CloseWrite();
-        const int sw = (int)strlen(sbuf) * 8;
-        UiLcdHy28_BulkPixel_OpenWrite(290, 24, 54, 12);
-        for (int j = 0; j < 12; j++) {
-            uint16_t* row = lm_rowbuf;
-            for (int k = 0; k < 24; k++) row[k] = LM_COL_BG;
-            lm_row_text_font(row, 24, 24 - sw, 0, j, sbuf, scol, LM_COL_BG, HH_F_SMALL);
-            UiLcdHy28_BulkPixel_PutBuffer(row, 24);
-        }
-        UiLcdHy28_BulkPixel_CloseWrite();
-        hh_end();
-    }
+    lm_ft8_draw_header_freq(true);
+    lm_ft8_buttons_draw();
 }
 
 /* slot progress bar + remaining seconds + state pill (LOCKED / SEARCH / NO AUDIO) */
@@ -8518,39 +8420,31 @@ static void lm_ft8_draw_status(bool force)
     int rem = (slot_ms - (int)st.ms_in_slot + 999) / 1000;
     if (rem > slot_s) rem = slot_s;
     if (rem < 0) rem = 0;
-    const char* state = (!st.synced_audio) ? "NO AUDIO" : (st.sync_state ? "LOCKED" : "SEARCH");
-    const uint16_t state_col = (!st.synced_audio) ? LM_COL_ORANGE : (st.sync_state ? LM_COL_GREEN : LM_COL_VALUE);
-    char bsig[40];
+    const char* state = (!st.synced_audio) ? "NO AUDIO!" : (st.sync_state ? "LOCKED" : "SEARCHING");
+    uint16_t state_col = (!st.synced_audio) ? LM_COL_ORANGE : (st.sync_state ? LM_COL_GREEN : LM_COL_VALUE);
+    char bsig[32];
     snprintf(bsig, sizeof(bsig), "%u|%u|%s", (unsigned)(st.ms_in_slot / 100u), (unsigned)rem, state);
     if (force || strcmp(bsig, lmf.bar_sig) != 0) {
         snprintf(lmf.bar_sig, sizeof(lmf.bar_sig), "%s", bsig);
-        const int fill = (int)((uint32_t)st.ms_in_slot * (uint32_t)LM_FT8_SEG_N / (uint32_t)slot_ms);
-        /* segmented bar (28 segments, 5 px + 1 px gap) in ONE bulk window */
+        const int fill = (int)((uint32_t)st.ms_in_slot * 28u / (uint32_t)slot_ms);
         hh_begin();
-        UiLcdHy28_BulkPixel_OpenWrite(LM_FT8_SEG_X, LM_FT8_SEG_W, LM_FT8_SEG_Y, LM_FT8_SEG_H);
-        for (int j = 0; j < LM_FT8_SEG_H; j++) {
-            for (int k = 0; k < LM_FT8_SEG_W; k++) {
+        UiLcdHy28_BulkPixel_OpenWrite(44, 168, 39, 8);
+        for (int j = 0; j < 8; j++) {
+            for (int k = 0; k < 168; k++) {
                 const int seg = k / 6;
                 const int within = k % 6;
-                lm_rowbuf[k] = (within >= 5) ? LM_COL_BG : ((seg < fill) ? LM_COL_CYAN : LM_COL_TRACK);
+                lm_rowbuf[k] = (seg >= 28 || within >= 5) ? LM_COL_CARD
+                                                          : ((seg < fill) ? LM_COL_VALUE : LM_COL_TRACK);
             }
-            UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, LM_FT8_SEG_W);
+            UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, 168);
         }
         UiLcdHy28_BulkPixel_CloseWrite();
         hh_end();
-        /* remaining seconds, right aligned in a 3-char field ending at 236 */
-        char t3[8], fld[8];
-        snprintf(t3, sizeof(t3), "%ds", rem);
-        snprintf(fld, sizeof(fld), "%3s", t3);
-        lm_text(212, 36, fld, LM_COL_GREEN, LM_COL_BG, HH_F_SMALL);
-        /* state pill at the right edge: coloured outline, dark tinted fill, same colour text */
-        {
-            const int pw = (int)strlen(state) * 8 + 12;
-            const int px = 314 - pw;
-            const uint16_t fill = lm_blend565(state_col, LM_COL_BG, 3);
-            lm_round_panel((uint16_t)px, 33, (uint16_t)pw, 16, 4, state_col, fill, LM_COL_BG);
-            lm_text((uint16_t)(px + 6), 35, state, state_col, fill, HH_F_SMALL);
-        }
+        char t3[8], stf[16];
+        snprintf(t3, sizeof(t3), "%2ds", rem);
+        lm_text(216, 40, t3, LM_COL_LABEL, LM_COL_CARD, HH_F_TINY);
+        lm_pad_field(stf, sizeof(stf), state, 9);
+        lm_text(250, 40, stf, state_col, LM_COL_CARD, HH_F_TINY);
     }
 }
 
@@ -8782,40 +8676,6 @@ static void lm_ft8_resolve(const ft8_msg_t* m, char* call, size_t nc, char* grid
     }
 }
 
-/* collect up to two callsigns from the message text (each one gets a country flag in the list) */
-static void lm_ft8_msg_calls(const char* text, char* c1, size_t n1, char* c2, size_t n2)
-{
-    c1[0] = 0;
-    c2[0] = 0;
-    if (text == 0) return;
-    const char* p = text;
-    int found = 0;
-    while (*p && found < 2) {
-        while (*p == ' ') p++;
-        const char* s = p;
-        while (*p && *p != ' ') p++;
-        int len = (int)(p - s);
-        if (len < 4 || len > 11) continue;
-        bool has_digit = false, has_alpha = false, bad = false;
-        char tmp[12];
-        for (int i = 0; i < len; i++) {
-            char c = s[i];
-            if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
-            if (c >= '0' && c <= '9') has_digit = true;
-            else if (c >= 'A' && c <= 'Z') has_alpha = true;
-            else if (c != '/') { bad = true; break; }
-            tmp[i] = c;
-        }
-        if (bad || !has_digit || !has_alpha) continue;
-        tmp[len] = 0;
-        if (Ft8_LocValid(tmp)) continue;            /* a locator, not a call */
-        if (strcmp(tmp, "RR73") == 0 || strcmp(tmp, "RRR") == 0 || strcmp(tmp, "73") == 0) continue;
-        if (found == 0) snprintf(c1, n1, "%s", tmp);
-        else snprintf(c2, n2, "%s", tmp);
-        found++;
-    }
-}
-
 /* decoded message list: 6 rows in 8x12 bold text. Per row: up to two country flags (one per
    callsign in the message, a single flag when both are the same country), SNR (right aligned at
    62), audio frequency (right aligned at 94), message text (from 98), country ISO (right aligned
@@ -8846,13 +8706,13 @@ static void lm_ft8_draw_messages(bool force)
     snprintf(lmf.msg_sig, sizeof(lmf.msg_sig), "%s", msig);
 
     hh_begin();
-    lm_fill(0, LM_FT8_MSG_Y, LM_W, LM_FT8_MSG_H, LM_COL_BG);
+    lm_fill(6, (uint16_t)(LM_FT8_MSG_Y + 3), 308, (uint16_t)(LM_FT8_MSG_H - 5), LM_COL_SPECBG);
     hh_end();
     if (n == 0) {
-        lm_text_c(0, (uint16_t)(LM_FT8_MSG_Y + 22), LM_W, "Listening for FT8 signals...", LM_COL_DIMTXT, LM_COL_BG, HH_F_SMALL);
+        lm_text_c(6, (uint16_t)(LM_FT8_MSG_Y + 28), 308, "Listening for FT8 signals...", LM_COL_DIMTXT, LM_COL_SPECBG, HH_F_TINY);
         if (!Ft8_LocValid(lm_my.grid)) {
-            lm_text_c(0, (uint16_t)(LM_FT8_MSG_Y + 44), LM_W, "Set MY CALL / GRID in MY INFO",
-                      LM_COL_LABEL, LM_COL_BG, HH_F_SMALL);
+            lm_text_c(6, (uint16_t)(LM_FT8_MSG_Y + 46), 308, "Set MY CALL / GRID in MY INFO",
+                      LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
         }
         return;
     }
@@ -8863,55 +8723,39 @@ static void lm_ft8_draw_messages(bool force)
         const uint16_t row = (uint16_t)(LM_FT8_ROW_Y0 + i * LM_FT8_ROW_STEP);
         const uint16_t age = (uint16_t)(top_slot - m.slot);
         const int fade = (age == 0) ? 256 : ((age == 1) ? 184 : 112);
-        char call[12], grid[8], c1[12], c2[12];
+        char call[12], grid[8];
         lm_ft8_resolve(&m, call, sizeof(call), grid, sizeof(grid));
-        lm_ft8_msg_calls(m.text, c1, sizeof(c1), c2, sizeof(c2));
-        if (!c1[0] && call[0]) snprintf(c1, sizeof(c1), "%s", call);
-        const char* iso1 = c1[0] ? Ft8_CountryIso(c1) : 0;
-        const char* iso2 = c2[0] ? Ft8_CountryIso(c2) : 0;
-        if (iso1 == 0 && call[0]) iso1 = Ft8_CountryIso(call);
-        const uint16_t* f1 = iso1 ? Ft8_FlagForIso(iso1) : 0;
-        const uint16_t* f2 = (iso2 != 0 && (iso1 == 0 || strcmp(iso1, iso2) != 0)) ? Ft8_FlagForIso(iso2) : 0;
+        const char* iso = call[0] ? Ft8_CountryIso(call) : 0;
+        const uint16_t* flag = iso ? Ft8_FlagForIso(iso) : 0;
         uint16_t km = 0;
         const bool has_dist = my_grid_ok && grid[0] && Ft8_LocDistKm(lm_my.grid, grid, &km);
 
-        if (f1 != 0) lm_ft8_flag_draw(f1, 2, row, LM_COL_BG, fade);
-        if (f2 != 0) lm_ft8_flag_draw(f2, 18, row, LM_COL_BG, fade);
+        lm_ft8_flag_draw(flag, 6, row, LM_COL_SPECBG, fade);
         char sb[8], fb[8];
-        snprintf(sb, sizeof(sb), "%3d", (int)m.snr);
+        snprintf(sb, sizeof(sb), "%4d", (int)m.snr);
         snprintf(fb, sizeof(fb), "%4u", (unsigned)m.freq);
-        const uint16_t scol = lm_fade565((m.snr >= 0) ? LM_COL_GREEN : LM_COL_VALUE, LM_COL_BG, fade);
-        lm_text(35, row, sb, scol, LM_COL_BG, HH_F_SMALL);
-        lm_text(61, row, fb, lm_fade565(LM_COL_LABEL, LM_COL_BG, fade), LM_COL_BG, HH_F_SMALL);
+        const uint16_t scol = lm_fade565((m.snr >= 0) ? LM_COL_GREEN : ((m.snr >= -12) ? LM_COL_VALUE : LM_COL_LABEL), LM_COL_SPECBG, fade);
+        lm_text(24, (uint16_t)(row + 2), sb, scol, LM_COL_SPECBG, HH_F_TINY);
+        lm_text(52, (uint16_t)(row + 2), fb, lm_fade565(LM_COL_CYAN, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
         {
-            char dnum[16];
-            dnum[0] = 0;
-            if (has_dist) snprintf(dnum, sizeof(dnum), "%u km", (unsigned)km);
-            else if (iso1 != 0) snprintf(dnum, sizeof(dnum), "-- km");
-            const int dist_x = 314 - (int)strlen(dnum) * 8;
-            int end_x = (iso1 != 0) ? 233 : (dnum[0] ? (dist_x - 6) : 314);
-            if (end_x > 314) end_x = 314;
-            int maxch = (end_x - 96) / 8;
-            if (maxch > 26) maxch = 26;
-            if (maxch < 4) maxch = 4;
-            char txt[32];
-            const int tl = (int)strlen(m.text);
-            if (tl > maxch) snprintf(txt, sizeof(txt), "%.*s..", maxch - 2, m.text);
-            else snprintf(txt, sizeof(txt), "%s", m.text);
+            char txt[36];
+            snprintf(txt, sizeof(txt), "%.22s", m.text);
             const uint16_t tcol = lm_ft8_is_cq(m.text) ? LM_COL_GREEN : LM_COL_TEXT;
-            lm_text(96, row, txt, lm_fade565(tcol, LM_COL_BG, fade), LM_COL_BG, HH_F_SMALL);
-            if (iso1 != 0) {
-                lm_text((uint16_t)(250 - (int)strlen(iso1) * 8), row, iso1,
-                        lm_fade565(LM_COL_LABEL, LM_COL_BG, fade), LM_COL_BG, HH_F_SMALL);
-            }
-            if (dnum[0]) {
-                lm_text_r(314, row, dnum, lm_fade565(LM_COL_TEXT, LM_COL_BG, fade), LM_COL_BG, HH_F_SMALL);
-            }
+            lm_text(86, (uint16_t)(row + 2), txt, lm_fade565(tcol, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
         }
-        if (i < n - 1) {
-            hh_begin();
-            lm_fill(0, (uint16_t)(row + 12), LM_W, 1, LM_COL_SEP);
-            hh_end();
+        {
+            char dist[20];
+            dist[0] = 0;
+            if (has_dist) {
+                if (km >= 10000u) snprintf(dist, sizeof(dist), "%u km", (unsigned)km);
+                else if (iso != 0) snprintf(dist, sizeof(dist), "%s %u km", iso, (unsigned)km);
+                else snprintf(dist, sizeof(dist), "%u km", (unsigned)km);
+            } else if (iso != 0) {
+                snprintf(dist, sizeof(dist), "%s -- km", iso);
+            }
+            if (dist[0]) {
+                lm_text_r(314, (uint16_t)(row + 2), dist, lm_fade565(LM_COL_LABEL, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
+            }
         }
     }
 }
@@ -9080,7 +8924,7 @@ static void lm_ft8_draw_map(bool force)
 
     /* right panel: decode list */
     hh_begin();
-    lm_fill(LM_FT8_ML_X, LM_FT8_ML_Y, 88, 121, LM_COL_SPECBG);
+    lm_fill(224, 68, 88, 117, LM_COL_SPECBG);
     hh_end();
     if (nh == 0) {
         lm_text(224, 80, "no spots", LM_COL_DIMTXT, LM_COL_SPECBG, HH_F_TINY);
@@ -9166,7 +9010,6 @@ static void lm_ft8_draw_all(void)
     lmf.freq_sig[0] = 0;
     lmf.msg_sig[0] = 0;
     lmf.map_sig[0] = 0;
-    lmf.info_sig[0] = 0;
     lmf.wf_sig = 0xFFFFFFFFu;
     lmf.sel_valid = 0;
     lm.top_sig[0] = 0;
@@ -9177,11 +9020,8 @@ static void lm_ft8_draw_all(void)
     hh_end();
     lm_draw_top(true);
     lm_ft8_static();
-    lm_ft8_draw_header_freq(true);
-    lm_ft8_buttons_draw();
+    lm_ft8_draw_status(true);
     if (!lmf.map_view) {
-        lm_ft8_draw_info_row(true);
-        lm_ft8_draw_status(true);
         lm_ft8_draw_wf(true);
         lm_ft8_draw_messages(true);
     } else {
@@ -9501,15 +9341,7 @@ static void lm_ft8_touch(int px, int py, bool long_press)
         lm_ft8_draw_all();
         return;
     }
-    if (long_press) {
-        /* long press on the spectrum/waterfall box: switch to the MAP view */
-        if (!lmf.map_view && py >= LM_FT8_BOX_Y && py < LM_FT8_BOX_Y + LM_FT8_BOX_H) {
-            lmf.map_view = 1;
-            lmf.zoom = 0;
-            lm_ft8_draw_all();
-        }
-        return;
-    }
+    if (long_press) return;
     /* tap the frequency in the header: FT8 / FT4 frequency list */
     if (py >= 13 && py < 31 && px >= 170) {
         lm_ft8_open_fsel();
@@ -9517,25 +9349,16 @@ static void lm_ft8_touch(int px, int py, bool long_press)
     }
     if (py >= LM_FT8_BTN_Y && py < LM_FT8_BTN_Y + LM_FT8_BTN_H) {
         const uint8_t* bw = lmf.map_view ? lm_ft8_btn_w_map : lm_ft8_btn_w_list;
-        int x = lmf.map_view ? 6 : 7;
+        int x = lmf.map_view ? 1 : 6;
         for (int i = 0; i < LM_FT8_BTN_NUM; i++) {
             if (px >= x && px < x + (int)bw[i]) {
                 if (!lmf.map_view) {
                     switch (i) {
                     case 0: lm_ft8_close(); return;
                     case 1: Ft8_RxClear(); lm_ft8_draw_all(); break;
-                    case 2: {
-                        /* TUNE: standard FT8 / FT4 dial frequency of the current band */
-                        const uint32_t f = lm_ft8_dial_freq();
-                        if (f != 0) {
-                            df.tune_new = f;
-                            lm_ft8_force_usb_12k();
-                        }
-                        lm_ft8_draw_all();
-                        break;
-                    }
+                    case 2: Ft8_RxSetProtocol(Ft8_RxIsFt4() ? 0u : 1u); lm_ft8_draw_all(); break;
                     case 3: lm_mi_back = 0; lm_myinfo_open(); return;
-                    default: Ft8_RxSetProtocol(Ft8_RxIsFt4() ? 0u : 1u); lm_ft8_draw_all(); break;
+                    default: lmf.map_view = 1; lmf.zoom = 0; lm_ft8_draw_all(); break;
                     }
                 } else {
                     switch (i) {
@@ -9551,15 +9374,15 @@ static void lm_ft8_touch(int px, int py, bool long_press)
                        pressed button at its NEW position/size so the restore repaints exactly
                        the same rectangle (no stale amber residue beside the button) */
                     const uint8_t* nbw = lmf.map_view ? lm_ft8_btn_w_map : lm_ft8_btn_w_list;
-                    int nx = lmf.map_view ? 6 : 7;
-                    for (int k = 0; k < i; k++) nx += (int)nbw[k] + LM_FT8_BTN_GAP;
+                    int nx = lmf.map_view ? 1 : 6;
+                    for (int k = 0; k < i; k++) nx += (int)nbw[k] + 3;
                     char lab_buf[12];
                     snprintf(lab_buf, sizeof(lab_buf), "%s", lm_ft8_btn_label(i));
                     lm_tap_flash((uint16_t)nx, LM_FT8_BTN_Y, nbw[i], LM_FT8_BTN_H, lab_buf, HH_F_SMALL);
                 }
                 return;
             }
-            x += (int)bw[i] + LM_FT8_BTN_GAP;
+            x += (int)bw[i] + 3;
         }
         return;
     }
@@ -9568,7 +9391,7 @@ static void lm_ft8_touch(int px, int py, bool long_press)
         if (py >= LM_FT8_ROW_Y0 && py < LM_FT8_ROW_Y0 + LM_FT8_MSG_ROWS * LM_FT8_ROW_STEP) {
             const int row = (py - LM_FT8_ROW_Y0) / LM_FT8_ROW_STEP;
             const int ry = (py - LM_FT8_ROW_Y0) % LM_FT8_ROW_STEP;
-            if (ry < 12) {
+            if (ry < 11) {
                 ft8_msg_t m;
                 if (Ft8_RxHistoryAt(row, &m)) lm_ft8_select(&m);
             }
@@ -9603,9 +9426,8 @@ static void lm_ft8_tick(void)
     lm_draw_top(false);
     if (fsel.active || lmf.sel_valid) return;
     lm_ft8_draw_header_freq(false);
+    lm_ft8_draw_status(false);
     if (!lmf.map_view) {
-        lm_ft8_draw_info_row(false);
-        lm_ft8_draw_status(false);
         lm_ft8_draw_wf(false);
         lm_ft8_draw_messages(false);
     } else {
