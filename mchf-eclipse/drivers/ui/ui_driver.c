@@ -4366,6 +4366,10 @@ static bool UiDriver_CheckFrequencyEncoder()
 	if (pot_diff != 0 && UiModern_FreqEncoderStep(pot_diff > 0 ? 1 : -1)) {
 		return true;
 	}
+	/* modern COLOURS page open: the frequency encoder moves the colour cursor (click applies) */
+	if (pot_diff != 0 && UiModern_ColorsEncoderStep(pot_diff > 0 ? 1 : -1)) {
+		return true;
+	}
 	/* RTTY DWD page (weather mode): the frequency encoder selects the DWD weather frequencies
 	   (steps through the list) instead of free tuning */
 	if (pot_diff != 0 && ts.txrx_mode == TRX_MODE_RX && ts.frequency_lock == false &&

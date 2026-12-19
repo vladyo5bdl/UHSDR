@@ -10361,9 +10361,6 @@ static const uint16_t lm_col_list[30] = {
 };
 #define LM_COL_LIST_N ((int)(sizeof(lm_col_list) / sizeof(lm_col_list[0])))
 
-static const char* const lm_col_elem_name[8] = {
-    "TRACE DIM", "TRACE BRIGHT", "GRID", "CENTRE LINE", "WF LOW", "WF 1", "WF 2", "WF HIGH"
-};
 static const char* const lm_col_tab_name[8] = {
     "TR LO", "TR HI", "GRID", "CNTR", "WF 0", "WF 1", "WF 2", "WF 3"
 };
@@ -10372,6 +10369,16 @@ static const uint16_t lm_col_default[8] = {
 };
 
 static uint8_t lmc_sel;
+static uint8_t lmc_cur_on;                  /* encoder cursor visible on the page */
+static uint8_t lmc_cur;                     /* encoder cursor position (0..45) */
+/* encoder cursor ring in visual order: 0..5 presets, 6..13 element tabs, 14..43 colour
+   swatches, 44 BACK, 45 RESET CUSTOM */
+#define LMC_CUR_TAB0    6
+#define LMC_CUR_SW0     14
+#define LMC_CUR_BACK    44
+#define LMC_CUR_RESET   45
+#define LMC_CUR_COUNT   46
+static int16_t lmc_pend_steps;              /* VFO encoder detents (audio ISR) -> applied in tick */
 
 /* copy the currently active preset into the custom fields (so custom starts from what is
    on screen, including the classic radio waterfall palette when DEFAULT is active) */
@@ -10447,6 +10454,90 @@ static void lm_colors_preview(const lm_pal_t* p)
     hh_end();
 }
 
+/* ---- per-item drawing helpers (also used by the encoder cursor, which repaints just the
+        two items it leaves and enters instead of the whole page) ---- */
+static void lm_colors_draw_preset(int i)
+{
+    uint8_t preset = ts.modern_col_preset;
+    if (preset >= LM_PAL_PRESET_COUNT) preset = 0;
+    const int col = i % 3, row = i / 3;
+    const uint16_t x = (uint16_t)(3 + col * 106);
+    const uint16_t y = (uint16_t)(LM_CO_PT_Y0 + row * (LM_CO_PT_H + LM_CO_PT_YGAP));
+    const bool sel = ((int)preset == i);
+    const bool cur = (lmc_cur_on && lmc_cur == (uint8_t)i);
+    const uint16_t bg = cur ? LM_COL_VALUE : LM_COL_CARD;
+    const uint16_t fg = cur ? LM_COL_BG : (sel ? LM_COL_VALUE : LM_COL_TEXT);
+    lm_round_panel(x, y, 102, LM_CO_PT_H, 5, (sel || cur) ? LM_COL_VALUE : LM_COL_CARDBRD, bg, LM_COL_BG);
+    lm_text_c(x, (uint16_t)(y + (LM_CO_PT_H - 12) / 2), 102, lm_pal_name[i], fg, bg, HH_F_SMALL);
+}
+
+static void lm_colors_draw_tab(int i)
+{
+    const uint16_t x = (uint16_t)(LM_CO_TAB_X0 + i * (LM_CO_TAB_W + LM_CO_TAB_GAP));
+    const bool sel = (lmc_sel == i);
+    const bool cur = (lmc_cur_on && lmc_cur == (uint8_t)(LMC_CUR_TAB0 + i));
+    const uint16_t bg = cur ? LM_COL_VALUE : LM_COL_CARD;
+    const uint16_t fg = cur ? LM_COL_BG : (sel ? LM_COL_VALUE : LM_COL_LABEL);
+    lm_round_panel(x, LM_CO_TAB_Y, LM_CO_TAB_W, LM_CO_TAB_H, 4, (sel || cur) ? LM_COL_VALUE : LM_COL_CARDBRD, bg, LM_COL_BG);
+    lm_text_c(x, (uint16_t)(LM_CO_TAB_Y + (LM_CO_TAB_H - 8) / 2), LM_CO_TAB_W, lm_col_tab_name[i], fg, bg, HH_F_TINY);
+}
+
+static void lm_colors_draw_swatch(int i)
+{
+    const int col = i % LM_CO_SW_COLS, row = i / LM_CO_SW_COLS;
+    const uint16_t x = (uint16_t)(LM_CO_SW_X0 + col * (LM_CO_SW_W + LM_CO_SW_XGAP));
+    const uint16_t y = (uint16_t)(LM_CO_SW_Y0 + row * (LM_CO_SW_H + LM_CO_SW_YGAP));
+    const uint16_t cc = lm_col_list[i];
+    const bool used = (cc == ts.modern_col_custom[lmc_sel]);
+    const bool cur = (lmc_cur_on && lmc_cur == (uint8_t)(LMC_CUR_SW0 + i));
+    lm_round_panel(x, y, LM_CO_SW_W, LM_CO_SW_H, 3,
+                   cur ? LM_COL_TEXT : (used ? LM_COL_VALUE : LM_COL_SEP), cc, LM_COL_BG);
+}
+
+/* two help lines under the swatches: what the selected element colours (with its current
+   value) and how the elements combine (trace gradient, passband tint, waterfall stops) */
+static void lm_colors_draw_help(void)
+{
+    static const char* const role[8] = {
+        "scope trace, low/weak signal",
+        "scope trace, high/strong peaks",
+        "scope grid lines + passband tint",
+        "centre / tuning line marker",
+        "waterfall: quiet, weakest signal",
+        "waterfall: low-mid (1/3 level)",
+        "waterfall: high-mid (2/3 level)",
+        "waterfall: strongest signal (max)"
+    };
+    static const char* const hint[8] = {
+        "Trace gradient: TR LO (low) -> TR HI (high)",
+        "Trace gradient: TR LO (low) -> TR HI (high)",
+        "Passband tint = GRID mixed with background",
+        "Vertical marker line on scope + waterfall",
+        "4 stops WF0->WF1->WF2->WF3 blend 64 levels",
+        "4 stops WF0->WF1->WF2->WF3 blend 64 levels",
+        "4 stops WF0->WF1->WF2->WF3 blend 64 levels",
+        "4 stops WF0->WF1->WF2->WF3 blend 64 levels"
+    };
+    const uint8_t s = (lmc_sel < 8u) ? lmc_sel : 0u;
+    char t1[52], t2[52], f1[48], f2[48];
+    snprintf(t1, sizeof(t1), "%s #%04X  %s", lm_col_tab_name[s], (unsigned)ts.modern_col_custom[s], role[s]);
+    snprintf(t2, sizeof(t2), "%s", hint[s]);
+    lm_pad_field(f1, sizeof(f1), t1, 45);       /* fixed 45-char fields: overwritten in place, no leftovers */
+    lm_pad_field(f2, sizeof(f2), t2, 45);
+    lm_text(2, 187, f1, LM_COL_TEXT, LM_COL_BG, HH_F_TINY);
+    lm_text(2, 195, f2, LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
+}
+
+static void lm_colors_draw_buttons(void)
+{
+    const bool cb = (lmc_cur_on && lmc_cur == LMC_CUR_BACK);
+    const bool cr = (lmc_cur_on && lmc_cur == LMC_CUR_RESET);
+    lm_round_panel(20, 204, 120, 30, 5, cb ? LM_COL_VALUE : LM_COL_BTNBRD, cb ? LM_COL_TRACK : LM_COL_BTN, LM_COL_BG);
+    lm_text_c(20, (uint16_t)(204 + (30 - 12) / 2), 120, "BACK", LM_COL_BTNTXT, cb ? LM_COL_TRACK : LM_COL_BTN, HH_F_SMALL);
+    lm_round_panel(180, 204, 120, 30, 5, cr ? LM_COL_VALUE : LM_COL_BTNBRD, cr ? LM_COL_TRACK : LM_COL_BTN, LM_COL_BG);
+    lm_text_c(180, (uint16_t)(204 + (30 - 12) / 2), 120, "RESET CUSTOM", LM_COL_BTNTXT, cr ? LM_COL_TRACK : LM_COL_BTN, HH_F_SMALL);
+}
+
 static void lm_colors_draw(void)
 {
     const lm_pal_t* p = lm_palette_get();
@@ -10461,58 +10552,21 @@ static void lm_colors_draw(void)
     lm_text(6, 16, "COLOURS", LM_COL_TEXT, LM_COL_TITLE, HH_F_SMALL);
     lm_text_r(314, 16, lm_pal_name[preset], LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
 
-    /* preset tiles 3 x 2 */
-    for (int i = 0; i < LM_PAL_PRESET_COUNT; i++) {
-        const int col = i % 3, row = i / 3;
-        const uint16_t x = (uint16_t)(3 + col * 106);
-        const uint16_t y = (uint16_t)(LM_CO_PT_Y0 + row * (LM_CO_PT_H + LM_CO_PT_YGAP));
-        const bool sel = ((int)preset == i);
-        lm_round_panel(x, y, 102, LM_CO_PT_H, 5, sel ? LM_COL_VALUE : LM_COL_CARDBRD, LM_COL_CARD, LM_COL_BG);
-        lm_text_c(x, (uint16_t)(y + (LM_CO_PT_H - 12) / 2), 102, lm_pal_name[i],
-                  sel ? LM_COL_VALUE : LM_COL_TEXT, LM_COL_CARD, HH_F_SMALL);
-    }
+    for (int i = 0; i < LM_PAL_PRESET_COUNT; i++) lm_colors_draw_preset(i);   /* preset tiles 3 x 2 */
     lm_colors_preview(p);
-
-    /* element tabs */
-    for (int i = 0; i < 8; i++) {
-        const uint16_t x = (uint16_t)(LM_CO_TAB_X0 + i * (LM_CO_TAB_W + LM_CO_TAB_GAP));
-        const bool sel = (lmc_sel == i);
-        lm_round_panel(x, LM_CO_TAB_Y, LM_CO_TAB_W, LM_CO_TAB_H, 4, sel ? LM_COL_VALUE : LM_COL_CARDBRD, LM_COL_CARD, LM_COL_BG);
-        lm_text_c(x, (uint16_t)(LM_CO_TAB_Y + (LM_CO_TAB_H - 8) / 2), LM_CO_TAB_W, lm_col_tab_name[i],
-                  sel ? LM_COL_VALUE : LM_COL_LABEL, LM_COL_CARD, HH_F_TINY);
-    }
-
-    /* colour swatches 15 x 2 (current colour of the selected element gets the amber border) */
-    {
-        const uint16_t cur = ts.modern_col_custom[lmc_sel];
-        for (int i = 0; i < LM_COL_LIST_N; i++) {
-            const int col = i % LM_CO_SW_COLS, row = i / LM_CO_SW_COLS;
-            const uint16_t x = (uint16_t)(LM_CO_SW_X0 + col * (LM_CO_SW_W + LM_CO_SW_XGAP));
-            const uint16_t y = (uint16_t)(LM_CO_SW_Y0 + row * (LM_CO_SW_H + LM_CO_SW_YGAP));
-            const uint16_t cc = lm_col_list[i];
-            lm_round_panel(x, y, LM_CO_SW_W, LM_CO_SW_H, 3, (cc == cur) ? LM_COL_VALUE : LM_COL_SEP, cc, LM_COL_BG);
-        }
-    }
-
-    /* info line + bottom buttons */
-    {
-        char info[52];
-        if (preset == 5) snprintf(info, sizeof(info), "%s  #%04X   tap a colour", lm_col_elem_name[lmc_sel],
-                                  (unsigned)ts.modern_col_custom[lmc_sel]);
-        else snprintf(info, sizeof(info), "%s  #%04X   (tap = CUSTOM)", lm_col_elem_name[lmc_sel],
-                      (unsigned)ts.modern_col_custom[lmc_sel]);
-        lm_text(6, 190, info, LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
-    }
-    lm_round_panel(20, 204, 120, 30, 5, LM_COL_BTNBRD, LM_COL_BTN, LM_COL_BG);
-    lm_text_c(20, (uint16_t)(204 + (30 - 12) / 2), 120, "BACK", LM_COL_BTNTXT, LM_COL_BTN, HH_F_SMALL);
-    lm_round_panel(180, 204, 120, 30, 5, LM_COL_BTNBRD, LM_COL_BTN, LM_COL_BG);
-    lm_text_c(180, (uint16_t)(204 + (30 - 12) / 2), 120, "RESET CUSTOM", LM_COL_BTNTXT, LM_COL_BTN, HH_F_SMALL);
+    for (int i = 0; i < 8; i++) lm_colors_draw_tab(i);                         /* element tabs */
+    for (int i = 0; i < LM_COL_LIST_N; i++) lm_colors_draw_swatch(i);          /* colour swatches 15 x 2 */
+    lm_colors_draw_help();                                                     /* element explanation */
+    lm_colors_draw_buttons();
 }
 
 static void lm_colors_open(void)
 {
     if (lm.screen != LM_SCREEN_MENU) return;
     lm.screen = LM_SCREEN_COLORS;
+    lmc_cur_on = 0;
+    lmc_cur = (uint8_t)(LMC_CUR_TAB0 + ((lmc_sel < 8u) ? lmc_sel : 0u));
+    lmc_pend_steps = 0;
     lm_colors_draw();
 }
 
@@ -10530,6 +10584,7 @@ static void lm_colors_touch(int px, int py, bool long_press)
                 const int i = row * 3 + col;
                 if (i < LM_PAL_PRESET_COUNT) {
                     ts.modern_col_preset = (uint8_t)i;
+                    lmc_cur_on = 0;
                     lm_colors_draw();
                 }
             }
@@ -10542,6 +10597,7 @@ static void lm_colors_touch(int px, int py, bool long_press)
             const int x0 = LM_CO_TAB_X0 + i * (LM_CO_TAB_W + LM_CO_TAB_GAP);
             if (px >= x0 && px < x0 + LM_CO_TAB_W) {
                 lmc_sel = (uint8_t)i;
+                lmc_cur_on = 0;
                 lm_colors_draw();
                 return;
             }
@@ -10561,6 +10617,7 @@ static void lm_colors_touch(int px, int py, bool long_press)
                     if (ts.modern_col_preset != 5) lm_colors_seed_custom();
                     ts.modern_col_custom[lmc_sel] = lm_col_list[idx];
                     ts.modern_col_preset = 5;
+                    lmc_cur_on = 0;
                     lm_colors_draw();
                 }
             }
@@ -10578,10 +10635,123 @@ static void lm_colors_touch(int px, int py, bool long_press)
         if (px >= 180 && px < 300) {
             for (int i = 0; i < 8; i++) ts.modern_col_custom[i] = lm_col_default[i];
             ts.modern_col_preset = 5;
+            lmc_cur_on = 0;
             lm_colors_draw();
             return;
         }
     }
+}
+
+/* ---- encoder / click control of the COLOURS page (same model as the tile menu:
+        turn = move the amber cursor, short click = activate, long click = BACK) ---- */
+static int lm_colors_swatch_near(uint16_t colour)
+{
+    int best = 0;
+    int bestd = 0x7FFFFFFF;
+    for (int i = 0; i < LM_COL_LIST_N; i++) {
+        const uint16_t c = lm_col_list[i];
+        if (c == colour) return i;
+        const int dr = (int)((c >> 11) & 0x1Fu) - (int)((colour >> 11) & 0x1Fu);
+        const int dg = (int)((c >> 5) & 0x3Fu) - (int)((colour >> 5) & 0x3Fu);
+        const int db = (int)(c & 0x1Fu) - (int)(colour & 0x1Fu);
+        const int d = dr * dr * 4 + dg * dg + db * db * 4;
+        if (d < bestd) {
+            bestd = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+static void lm_colors_cursor_paint(uint8_t pos)
+{
+    if (pos < LMC_CUR_TAB0) lm_colors_draw_preset((int)pos);
+    else if (pos < LMC_CUR_SW0) lm_colors_draw_tab((int)(pos - LMC_CUR_TAB0));
+    else if (pos < LMC_CUR_BACK) lm_colors_draw_swatch((int)(pos - LMC_CUR_SW0));
+    else lm_colors_draw_buttons();
+}
+
+static void lm_colors_cursor_show(void)
+{
+    lmc_cur_on = 1;
+    lmc_cur = (uint8_t)(LMC_CUR_TAB0 + ((lmc_sel < 8u) ? lmc_sel : 0u));
+    lm_colors_cursor_paint(lmc_cur);
+}
+
+static void lm_colors_cursor_step(int dir)
+{
+    if (!lmc_cur_on) {
+        lm_colors_cursor_show();        /* first detent: cursor appears on the current element tab */
+        return;
+    }
+    const uint8_t old = lmc_cur;
+    int ni = (int)old + ((dir < 0) ? -1 : 1);
+    if (ni < 0) ni = LMC_CUR_COUNT - 1;
+    if (ni >= LMC_CUR_COUNT) ni = 0;
+    lmc_cur = (uint8_t)ni;
+    if (old != lmc_cur) {
+        lm_colors_cursor_paint(old);
+        lm_colors_cursor_paint(lmc_cur);
+    }
+}
+
+static bool lm_colors_encoder_press(bool long_press)
+{
+    if (long_press) {
+        lm_return_to_menu();
+        return true;
+    }
+    if (!lmc_cur_on) {
+        lm_colors_cursor_show();
+        return true;
+    }
+    if (lmc_cur < LMC_CUR_TAB0) {
+        /* preset tile: select the preset */
+        ts.modern_col_preset = lmc_cur;
+        lm_colors_draw();
+        return true;
+    }
+    if (lmc_cur < LMC_CUR_SW0) {
+        /* element tab: select the element and jump the cursor to the swatch holding its current
+           colour; clicking that swatch applies the new colour and returns the cursor to the tab,
+           so the next element is picked with the very next detents */
+        lmc_sel = (uint8_t)(lmc_cur - LMC_CUR_TAB0);
+        lmc_cur = (uint8_t)(LMC_CUR_SW0 + lm_colors_swatch_near(ts.modern_col_custom[lmc_sel]));
+        lm_colors_draw();
+        return true;
+    }
+    if (lmc_cur < LMC_CUR_BACK) {
+        /* colour swatch: apply to the selected element (choosing a colour activates CUSTOM,
+           seeded from the active preset first, same as the touch path) */
+        const int idx = (int)(lmc_cur - LMC_CUR_SW0);
+        if (idx >= 0 && idx < LM_COL_LIST_N) {
+            if (ts.modern_col_preset != 5) lm_colors_seed_custom();
+            ts.modern_col_custom[lmc_sel] = lm_col_list[idx];
+            ts.modern_col_preset = 5;
+        }
+        lmc_cur = (uint8_t)(LMC_CUR_TAB0 + ((lmc_sel < 8u) ? lmc_sel : 0u));
+        lm_colors_draw();
+        return true;
+    }
+    if (lmc_cur == LMC_CUR_BACK) {
+        lm_return_to_menu();
+        return true;
+    }
+    /* RESET CUSTOM */
+    for (int i = 0; i < 8; i++) ts.modern_col_custom[i] = lm_col_default[i];
+    ts.modern_col_preset = 5;
+    lm_colors_draw();
+    return true;
+}
+
+/* frequency (VFO) encoder rotation while the COLOURS page is open: the frequency encoder is
+   polled from the audio ISR, so only the detents are collected here and UiModern_Tick applies
+   them in the main loop (same deferral as the frequency chooser list) */
+bool UiModern_ColorsEncoderStep(int8_t dir)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_COLORS) return false;
+    if (dir != 0) lmc_pend_steps += dir;
+    return true;
 }
 
 /* =====================================================================================
@@ -15560,6 +15730,12 @@ bool UiModern_EncoderStep(int8_t pot_diff)
         }
         return true;
     }
+    if (lm.screen == LM_SCREEN_COLORS) {
+        /* COLOURS page: the encoder moves the cursor over presets / element tabs / colour
+           swatches / buttons (click activates, long click = back) */
+        if (pot_diff != 0) lm_colors_cursor_step((pot_diff > 0) ? 1 : -1);
+        return true;
+    }
     if (lm.screen != LM_SCREEN_MENU) return false;
     if (lmm.detail) {
         if (lmm.sel_kind != (uint8_t)MENU_ITEM) return true;
@@ -15617,6 +15793,7 @@ bool UiModern_EncoderPress(bool long_press)
         }
         return true;
     }
+    if (lm.screen == LM_SCREEN_COLORS) return lm_colors_encoder_press(long_press);
     if (lm.screen != LM_SCREEN_MENU) return false;
     if (lmm.detail) {
         lmm.detail = 0;
@@ -15723,6 +15900,15 @@ void UiModern_Tick(void)
         const int steps = fsel.pend_steps;
         fsel.pend_steps = 0;
         if (steps != 0) lm_fsel_cursor_advance(steps);
+    }
+    if (lm.screen == LM_SCREEN_COLORS && lmc_pend_steps != 0) {
+        /* COLOURS page: apply the VFO encoder detents collected in the audio ISR */
+        const int16_t st = lmc_pend_steps;
+        lmc_pend_steps = 0;
+        const int dir = (st < 0) ? -1 : 1;
+        int n = (st < 0) ? -(int)st : (int)st;
+        if (n > 8) n = 8;
+        while (n-- > 0) lm_colors_cursor_step(dir);
     }
     if (lm.screen == LM_SCREEN_FT8) {
         lm_ft8_tick();

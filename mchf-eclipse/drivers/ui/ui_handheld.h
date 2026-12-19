@@ -96,6 +96,8 @@ bool UiModern_FselEncoderStep(int8_t dir);
 /* frequency (VFO) encoder rotation while the manual frequency entry keypad is open: moves the
    amber cursor across the digit keys that are otherwise tapped on the touchscreen */
 bool UiModern_FreqEncoderStep(int8_t dir);
+/* frequency (VFO) encoder rotation while the COLOURS page is open: moves the colour cursor */
+bool UiModern_ColorsEncoderStep(int8_t dir);
 
 /* FT8 decoder page (LM_SCREEN_FT8, opened from the tile menu): active flag used by the audio
    path tap (audio_driver.c, 12 kHz audio -> Ft8Audio_Push) and by UiSpectrum_Redraw() to skip
