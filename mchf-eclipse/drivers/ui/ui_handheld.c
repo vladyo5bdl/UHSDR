@@ -105,9 +105,9 @@ extern const sFONT *UiLcdHy28_Font(uint8_t font);
               segmented bars 68..75, scale labels 77..84 (no overlap)
    y 85..250  scope / frequency ruler / waterfall (same engine as before; the bottom button row
               MENU/SPLIT/VFO/TUNE was removed - not useful in portable - and its space went to
-              the scope/waterfall: dual scope 72 + ruler 14 + waterfall 80, single view 152)
-   y 253..272 decoder text card (CW decoder / RTTY / PSK), LOG at its right end
-   y 274..314 two rows of touch pills: VOL RFG | WPM BW DSP
+              the scope/waterfall: dual scope 88 + ruler 14 + waterfall 64, single view 152)
+   y 253..272 decoder text card (CW decoder / RTTY / PSK)
+   y 274..314 two rows of touch pills: VOL RFG WPM / BW DSP LOG
    (no bottom buttons any more; the three physical encoders default to VOL / RFG / WPM) */
 #define HH_TOP_H            15
 #define HH_BAT_X            2       /* battery icon frame (outline + nub), 20x9 total */
@@ -143,7 +143,6 @@ extern const sFONT *UiLcdHy28_Font(uint8_t font);
 #define HH_SWR_X0           149
 #define HH_SWR_NSEG         12
 #define HH_SWR_BW           (HH_SWR_NSEG * (HH_SM_SEGW + HH_SM_SEGG) - HH_SM_SEGG) /* 83 px: x 149..231 */
-#define HH_METER_READ_X     54      /* left reading (8x12) starts after the short "S-METER" / "PWR:" label */
 /* bottom touch pills: row 0 at y 274, row 1 at y 295 (20 px high) */
 #define HH_CTL_Y            274
 #define HH_PILL_H           20
@@ -164,6 +163,7 @@ enum {
     HH_PARAM_FLT,
     HH_PARAM_DSP,
     HH_PARAM_DSPP,
+    HH_PARAM_LOG,               /* action pill (opens the QSO logger), not an adjustable parameter */
     HH_PARAM_NUM
 };
 #define HH_PARAM_NONE       0xFF
@@ -201,8 +201,11 @@ typedef struct {
     uint32_t freq_val_seen;     /* displayed frequency last drawn */
     char     top_sig[80];
     char     meter_sig[64];
-    char     meter_static_sig[32]; /* static meter labels/scale (mode + step + reading width) */
-    char     ctl_sig[64];
+    char     meter_static_sig[32]; /* static meter labels/scale (TX/RX + step text) */
+    uint8_t  sm_lit_seen;       /* lit segments of the S-meter / power bar last drawn */
+    uint8_t  sm_bar_valid;      /* the bar must be painted in full (after a static redraw) */
+    uint16_t swr_mark_seen;     /* SWR marker x last drawn (0xFFFF = none) */
+    char     ctl_sig[200];
     uint32_t scope_sig;         /* checksum of sd.Old_PosData last drawn */
     uint32_t wf_line_seen;      /* sd.wfall_line last drawn */
     uint32_t step_seen;         /* df.tuning_step last drawn (step marker line + step text) */
@@ -217,7 +220,7 @@ typedef struct {
     uint8_t  vfo_b_seen;        /* active VFO (B flag) drawn in split view */
     uint8_t  meter_tx_seen;     /* 1 = meters showing TX power, 0 = S-meter */
     uint16_t step_tap_x0;       /* left edge of the step text box (touch zone) */
-    char     pill_lay_sig[64];  /* pill geometry last drawn (residue clear when widths change) */
+    char     pill_lay_sig[160]; /* pill geometry last drawn (residue clear when widths change) */
     char     pill_sig[HH_PARAM_NUM][28]; /* last drawn content signature of each bottom pill */
     char     ruler_sig[96];     /* frequency ruler last drawn (labels + position + colour) */
     uint8_t  view_seen;         /* spectrum view last seen (scope/waterfall flags + 3D) */
@@ -497,7 +500,7 @@ static void hh_text_centered(uint16_t x, uint16_t y, uint16_t w, const char* str
    232 px row (long names fall back to compact forms) */
 typedef struct {
     uint16_t x[HH_PARAM_NUM], y[HH_PARAM_NUM], w[HH_PARAM_NUM];
-    uint8_t  wpm_icon;
+    uint8_t  vol_icon, rfg_icon, wpm_icon;
     char     wpm[12], bw[20], dsp[20], dspp[16], dspp_name[8], dspp_val[12];
 } hh_pills_t;
 static hh_pills_t hh_pl;
@@ -960,6 +963,7 @@ static const char* hh_param_short(uint8_t p)
         case HH_DSPP_PEAK:  return "PEAK";
         default:            return "";
         }
+    case HH_PARAM_LOG: return "LOG";
     default: return "?";
     }
 }
@@ -1208,6 +1212,38 @@ static void hh_segbar(uint16_t x0, uint16_t y, int nseg, const uint16_t* segcol)
     hh_end();
 }
 
+/* partial redraw of a segmented bar: only the segments sa..sb (inclusive) of the full bar
+   (nseg segments, colours segcol[]) are painted - used to update just the segments whose lit
+   state changed instead of flashing the whole bar on every S-meter update */
+static void hh_segbar_span(uint16_t x0, uint16_t y, uint8_t sa, uint8_t sb, const uint16_t* segcol)
+{
+    if (sb < sa) return;
+    const int pitch = HH_SM_SEGW + HH_SM_SEGG;
+    const uint16_t px0 = (uint16_t)(x0 + (uint16_t)sa * pitch);
+    const uint16_t subw = (uint16_t)((int)(sb - sa) * pitch + HH_SM_SEGW);
+    uint16_t cx0, cw, cy0, ch;
+    hh_classic_rect(px0, y, subw, HH_METER_BAR_H, &cx0, &cw, &cy0, &ch);
+    const bool flip = hh_flip();
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite(cx0, cw, cy0, ch);
+    for (uint16_t r = 0; r < ch; r++) {
+        const uint16_t dx = flip ? r : (uint16_t)(ch - 1 - r);
+        const int seg = (int)sa + (int)dx / pitch;
+        const int off = (int)dx % pitch;
+        const bool in_seg = (off < HH_SM_SEGW);
+        const uint16_t col = in_seg ? segcol[seg] : HH_COL_BG;
+        for (uint16_t k = 0; k < cw; k++) {
+            const uint16_t j = flip ? (uint16_t)(cw - 1 - k) : k;
+            uint16_t c = col;
+            if (in_seg && (off == 0 || off == HH_SM_SEGW - 1) && (j == 0 || j == HH_METER_BAR_H - 1)) c = HH_COL_BG;
+            hh_rowbuf[k] = c;
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(hh_rowbuf, cw);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
 /* condensed 4x8 text (lm_cf_font) in portrait: n chars x 5 px, 8 px high, ONE classic window */
 static void hh_text_cf(uint16_t px, uint16_t py, const char* s, uint16_t fg, uint16_t bg)
 {
@@ -1242,32 +1278,23 @@ static void hh_text_cf(uint16_t px, uint16_t py, const char* s, uint16_t fg, uin
     UiLcdHy28_BulkPixel_CloseWrite();
 }
 
-/* static parts of the meter block: background, separator, labels, scale labels + SWR zones bar */
-static void hh_meters_static(bool tx, const char* read, const char* stepbuf)
+/* static parts of the meter block: background, separator, labels, STEP text (right-aligned to
+   the separator), scale labels + SWR zones bar. No numeric S-meter / SWR readings any more:
+   the scales under the bars show the values and the text line stays static (no flicker). */
+static void hh_meters_static(bool tx, const char* stepbuf)
 {
     hh_begin();
     hh_fill_rect(0, HH_METER_Y, HH_W, HH_METER_H, HH_COL_BG);
     hh_fill_rect(HH_METER_SEP_X, (uint16_t)(HH_METER_Y + 1), 1, (uint16_t)(HH_METER_H - 2), HH_COL_PANEL_BRD);
-    hh_text(2, (uint16_t)(HH_METER_Y + 3), tx ? "PWR:" : "S-METER", HH_COL_LABEL, HH_COL_BG, HH_F_TINY);
-    hh_text(147, (uint16_t)(HH_METER_Y + 3), "SWR:", HH_COL_LABEL, HH_COL_BG, HH_F_TINY);
-    /* STEP text (condensed): right after the reading before the separator; "STEP" is dropped
-       when the reading is too wide (e.g. "S9+40") and only the value stays at the right */
-    const int readw = (int)strlen(read) * 8;
+    hh_text(2, (uint16_t)(HH_METER_Y + 3), tx ? "PWR" : "S-METER", HH_COL_LABEL, HH_COL_BG, HH_F_TINY);
+    hh_text(149, (uint16_t)(HH_METER_Y + 3), "SWR:", HH_COL_LABEL, HH_COL_BG, HH_F_TINY);
+    /* STEP text (condensed) right-aligned to the separator: "STEP 100Hz" */
     const int fstw = (5 + (int)strlen(stepbuf)) * 5;
-    const int vstw = (int)strlen(stepbuf) * 5;
-    int stepx = HH_METER_READ_X + readw + 3;
-    hh.step_tap_x0 = 0;
-    if (stepx + fstw <= HH_METER_SEP_X - 1) {
-        hh_text_cf((uint16_t)stepx, (uint16_t)(HH_METER_Y + 3), "STEP ", HH_COL_LABEL, HH_COL_BG);
-        hh_text_cf((uint16_t)(stepx + 25), (uint16_t)(HH_METER_Y + 3), stepbuf, HH_COL_TEXT, HH_COL_BG);
-        hh.step_tap_x0 = (uint16_t)stepx;
-    } else {
-        int vx = HH_METER_SEP_X - 1 - vstw;
-        if (vx >= HH_METER_READ_X + readw + 2) {
-            hh_text_cf((uint16_t)vx, (uint16_t)(HH_METER_Y + 3), stepbuf, HH_COL_TEXT, HH_COL_BG);
-            hh.step_tap_x0 = (uint16_t)vx;
-        }
-    }
+    int stepx = HH_METER_SEP_X - 1 - fstw;
+    if (stepx < 56) stepx = 56;
+    hh_text_cf((uint16_t)stepx, (uint16_t)(HH_METER_Y + 3), "STEP ", HH_COL_LABEL, HH_COL_BG);
+    hh_text_cf((uint16_t)(stepx + 25), (uint16_t)(HH_METER_Y + 3), stepbuf, HH_COL_TEXT, HH_COL_BG);
+    hh.step_tap_x0 = (uint16_t)stepx;
     /* scale labels under the S-meter / power bar */
     if (!tx) {
         static const char* const lab[7] = { "S1", "3", "5", "7", "9", "+20", "+40" };
@@ -1301,15 +1328,14 @@ static void hh_meters_static(bool tx, const char* read, const char* stepbuf)
     uint16_t sc[HH_SWR_NSEG];
     for (int i = 0; i < HH_SWR_NSEG; i++) sc[i] = (i < 3) ? HH_COL_GREEN : ((i < 6) ? HH_COL_YELLOW : HH_COL_RED);
     hh_segbar(HH_SWR_X0, HH_METER_BAR_Y, HH_SWR_NSEG, sc);
+    hh.sm_bar_valid = 0;                    /* the bars repaint in full after a static redraw */
+    hh.swr_mark_seen = 0xFFFF;
 }
 
 static void hh_draw_meters(bool force)
 {
     const bool tx = (ts.txrx_mode == TRX_MODE_TX);
-    char sig[64];
-    char read[12];
     char stepbuf[12];
-    uint16_t readcol = HH_COL_TEXT;
     hh_step_text(stepbuf, sizeof(stepbuf));
 
     int cnt = (int)sm.s_count;
@@ -1320,72 +1346,8 @@ static void hh_draw_meters(bool force)
     int pfrac = (int)(pwr * 20.0f);                  /* 5 W full scale */
     if (pfrac < 0) pfrac = 0;
     if (pfrac > 100) pfrac = 100;
-    if (!tx) {
-        if (cnt >= 18) {
-            int over = (cnt - 18) * 5;
-            if (over == 0) snprintf(read, sizeof(read), "S9");
-            else snprintf(read, sizeof(read), "S9+%d", over);
-        } else if (cnt & 1) {
-            snprintf(read, sizeof(read), "S%d.5", cnt / 2);
-        } else {
-            snprintf(read, sizeof(read), "S%d", cnt / 2);
-        }
-    } else {
-        unsigned p10 = (unsigned)(pwr * 10.0f + 0.5f);
-        snprintf(read, sizeof(read), "%u.%uW", p10 / 10u, p10 % 10u);
-        readcol = HH_COL_VALUE;
-    }
 
-    /* SWR: live in TX when power is present; in RX the last measured value stays on screen */
-    float swr = swrm.vswr;
-    bool swr_valid = (swr >= 1.0f) && (tx ? (pwr > 0.05f) : (swr <= 20.0f));
-    unsigned s10 = 0;
-    char swrb[8];
-    uint16_t swrcol = HH_COL_DIMTXT;
-    if (swr_valid) {
-        s10 = (unsigned)(swr * 10.0f + 0.5f);
-        if (s10 <= 10u) swr_valid = false;
-    }
-    if (swr_valid) {
-        if (s10 > 99u) snprintf(swrb, sizeof(swrb), ">9");
-        else snprintf(swrb, sizeof(swrb), "%u.%u", s10 / 10u, s10 % 10u);
-        swrcol = (swr <= 1.5f) ? HH_COL_GREEN : ((swr <= 2.5f) ? HH_COL_VALUE : HH_COL_RED);
-    } else {
-        s10 = 0;
-        snprintf(swrb, sizeof(swrb), "--");
-    }
-
-    snprintf(sig, sizeof(sig), "%d|%s|%s|%u|%u|%d|%d", tx ? 1 : 0, read, stepbuf, s10, (unsigned)swrcol, cnt, pfrac);
-    if (!force && strcmp(sig, hh.meter_sig) == 0) return;
-
-    char ssig[32];
-    snprintf(ssig, sizeof(ssig), "%d|%u|%s", tx ? 1 : 0, (unsigned)strlen(read), stepbuf);
-    if (force || strcmp(ssig, hh.meter_static_sig) != 0 || hh.meter_tx_seen != (tx ? 1u : 0u)) {
-        hh.meter_static_sig[0] = 0;          /* hh_meters_static updates step_tap_x0 */
-        hh_meters_static(tx, read, stepbuf);
-        snprintf(hh.meter_static_sig, sizeof(hh.meter_static_sig), "%s", ssig);
-        hh.meter_tx_seen = tx ? 1u : 0u;
-    }
-    snprintf(hh.meter_sig, sizeof(hh.meter_sig), "%s", sig);
-
-    /* dynamic parts: reading, SWR value, segmented bar, SWR marker */
-    hh_begin();
-    {
-        const int readw = (int)strlen(read) * 8;
-        hh_fill_rect(HH_METER_READ_X, (uint16_t)(HH_METER_Y + 1), (uint16_t)readw, 12, HH_COL_BG);
-        hh_text(HH_METER_READ_X, (uint16_t)(HH_METER_Y + 1), read, readcol, HH_COL_BG, HH_F_SMALL);
-    }
-    hh_end();
-    {
-        const int len = (int)strlen(swrb);
-        hh_begin();
-        hh_fill_rect(214, (uint16_t)(HH_METER_Y + 1), 25, 12, HH_COL_BG);
-        hh_text((uint16_t)(238 - len * 8), (uint16_t)(HH_METER_Y + 1), swrb, swrcol, HH_COL_BG, HH_F_SMALL);
-        hh_end();
-    }
-
-    /* S-meter (RX) or TX power bar, then the SWR zones bar + marker line */
-    uint16_t sc[HH_SM_NSEG];
+    /* lit segments of the S-meter (RX) or TX power bar */
     int lit;
     if (!tx) {
         lit = ((int)hh_sm_pos((uint32_t)cnt) * HH_SM_NSEG + 500) / 1000;
@@ -1394,24 +1356,62 @@ static void hh_draw_meters(bool force)
     }
     if (lit < 1) lit = 1;
     if (lit > HH_SM_NSEG) lit = HH_SM_NSEG;
-    for (int i = 0; i < HH_SM_NSEG; i++) {
-        sc[i] = (i < lit) ? hh_smeter_color((i * 100) / (HH_SM_NSEG - 1)) : HH_COL_TRACK;
-    }
-    hh_segbar(HH_SM_X0, HH_METER_BAR_Y, HH_SM_NSEG, sc);
 
+    /* SWR marker: live in TX when power is present, the last measured value stays in RX */
+    float swr = swrm.vswr;
+    bool swr_valid = (swr >= 1.0f) && (tx ? (pwr > 0.05f) : (swr <= 20.0f));
+    uint16_t swr_mx = 0xFFFF;
+    if (swr_valid) {
+        float f = (swr - 1.0f) / 2.0f;               /* 1.0 .. 3.0 full scale */
+        if (f < 0.0f) f = 0.0f;
+        if (f > 1.0f) f = 1.0f;
+        swr_mx = (uint16_t)(HH_SWR_X0 + (int)(f * (float)(HH_SWR_BW - 2)));
+    }
+
+    char sig[32];
+    snprintf(sig, sizeof(sig), "%d|%d|%u", tx ? 1 : 0, lit, (unsigned)swr_mx);
+    if (!force && strcmp(sig, hh.meter_sig) == 0) return;
+
+    char ssig[20];
+    snprintf(ssig, sizeof(ssig), "%d|%s", tx ? 1 : 0, stepbuf);
+    if (force || strcmp(ssig, hh.meter_static_sig) != 0 || hh.meter_tx_seen != (tx ? 1u : 0u)) {
+        hh.meter_static_sig[0] = 0;          /* hh_meters_static updates step_tap_x0 and bar flags */
+        hh_meters_static(tx, stepbuf);
+        snprintf(hh.meter_static_sig, sizeof(hh.meter_static_sig), "%s", ssig);
+        hh.meter_tx_seen = tx ? 1u : 0u;
+    }
+    snprintf(hh.meter_sig, sizeof(hh.meter_sig), "%s", sig);
+
+    /* S-meter / TX power bar: full paint the first time or after a static redraw; afterwards
+       only the segments whose lit state changed (no whole-bar flashing on S-meter updates) */
     {
+        uint16_t sc[HH_SM_NSEG];
+        for (int i = 0; i < HH_SM_NSEG; i++) {
+            sc[i] = (i < lit) ? hh_smeter_color((i * 100) / (HH_SM_NSEG - 1)) : HH_COL_TRACK;
+        }
+        if (!hh.sm_bar_valid) {
+            hh_segbar(HH_SM_X0, HH_METER_BAR_Y, HH_SM_NSEG, sc);
+            hh.sm_bar_valid = 1;
+            hh.sm_lit_seen = (uint8_t)lit;
+        } else if ((int)hh.sm_lit_seen != lit) {
+            const uint8_t a = (hh.sm_lit_seen < lit) ? hh.sm_lit_seen : (uint8_t)lit;
+            const uint8_t b = (hh.sm_lit_seen > lit) ? hh.sm_lit_seen : (uint8_t)lit;
+            hh_segbar_span(HH_SM_X0, HH_METER_BAR_Y, a, (uint8_t)(b - 1u), sc);
+            hh.sm_lit_seen = (uint8_t)lit;
+        }
+    }
+    /* SWR bar: the zones are static (drawn by hh_meters_static); repaint them + the white marker
+       only when the marker position changed (TX only, slow) */
+    if (swr_mx != hh.swr_mark_seen || force) {
         uint16_t sz[HH_SWR_NSEG];
         for (int i = 0; i < HH_SWR_NSEG; i++) sz[i] = (i < 3) ? HH_COL_GREEN : ((i < 6) ? HH_COL_YELLOW : HH_COL_RED);
         hh_segbar(HH_SWR_X0, HH_METER_BAR_Y, HH_SWR_NSEG, sz);
-        if (swr_valid) {
-            float f = (swr - 1.0f) / 2.0f;           /* 1.0 .. 3.0 full scale */
-            if (f < 0.0f) f = 0.0f;
-            if (f > 1.0f) f = 1.0f;
-            const uint16_t mx = (uint16_t)(HH_SWR_X0 + (int)(f * (float)(HH_SWR_BW - 2)));
+        if (swr_mx != 0xFFFF) {
             hh_begin();
-            hh_fill_rect(mx, HH_METER_BAR_Y, 2, HH_METER_BAR_H, HH_COL_TEXT);
+            hh_fill_rect(swr_mx, HH_METER_BAR_Y, 2, HH_METER_BAR_H, HH_COL_TEXT);
             hh_end();
         }
+        hh.swr_mark_seen = swr_mx;
     }
 }
 
@@ -1460,31 +1460,57 @@ static void hh_dsp_pill_name(char* out, size_t n, bool shortf)
     snprintf(out, n, "%s", s);
 }
 
-/* pill geometry: row 0 = VOL | RFG (| DSP parameter pill when the active DSP mode has one),
-   row 1 = WPM | BW | DSP; the row-1 pill widths are adaptive so that the texts fit in 232 px */
+/* pill geometry:
+   row 0: VOL | RFG | WPM (equal widths; when the active DSP mode has a parameter a 4th pill
+          NR/NT/PK + value joins the row and the icons are dropped so everything still fits)
+   row 1: BW | DSP | LOG   (LOG has a fixed slot at the right; BW + DSP share the rest with the
+          compact text fallbacks) */
 static void hh_pills_layout(void)
 {
     memset(&hh_pl, 0, sizeof(hh_pl));
-    hh_pl.y[HH_PARAM_VOL] = HH_ROW1_Y;
-    hh_pl.x[HH_PARAM_VOL] = HH_PILL_X0;
-    hh_pl.w[HH_PARAM_VOL] = HH_VOL_W;
-    hh_pl.y[HH_PARAM_RFG] = HH_ROW1_Y;
-    hh_pl.x[HH_PARAM_RFG] = HH_PILL_X1;
-    if (hh_dspp_kind() != HH_DSPP_NONE) {
-        hh_pl.w[HH_PARAM_RFG] = 75;
-        hh_pl.x[HH_PARAM_DSPP] = 155;
-        hh_pl.w[HH_PARAM_DSPP] = (uint16_t)(HH_PILL_RIGHT - 155);      /* 81 */
-        hh_pl.y[HH_PARAM_DSPP] = HH_ROW1_Y;
-        snprintf(hh_pl.dspp_name, sizeof(hh_pl.dspp_name), "%s", hh_param_short(HH_PARAM_DSPP));
+    const int x0 = HH_PILL_X0, xr = HH_PILL_RIGHT, avail = xr - x0;   /* 4..236 = 232 px */
+    const int gap = 2;
+
+    /* row 0 */
+    const bool has_dspp = (hh_dspp_kind() != HH_DSPP_NONE);
+    const int n1 = has_dspp ? 4 : 3;
+    const int base_w = (avail - (n1 - 1) * gap) / n1;         /* 76 (3 pills) / 56 (4 pills) */
+    const int rem = (avail - (n1 - 1) * gap) - base_w * n1;
+    {
+        uint8_t ids[4];
+        int nid = 0;
+        ids[nid++] = HH_PARAM_VOL;
+        ids[nid++] = HH_PARAM_RFG;
+        if (has_dspp) ids[nid++] = HH_PARAM_DSPP;
+        ids[nid++] = HH_PARAM_WPM;
+        int x = x0;
+        for (int i = 0; i < nid; i++) {
+            const int ww = base_w + ((i < rem) ? 1 : 0);
+            hh_pl.x[ids[i]] = (uint16_t)x;
+            hh_pl.y[ids[i]] = HH_ROW1_Y;
+            hh_pl.w[ids[i]] = (uint16_t)ww;
+            x += ww + gap;
+        }
+        const uint8_t icons = (n1 == 3) ? 1u : 0u;
+        hh_pl.vol_icon = icons;
+        hh_pl.rfg_icon = icons;
+        hh_pl.wpm_icon = icons;
+    }
+    if (has_dspp) {
+        const char* nm = "NR";
+        switch (hh_dspp_kind()) {
+        case HH_DSPP_NOTCH: nm = "NT"; break;
+        case HH_DSPP_PEAK:  nm = "PK"; break;
+        default: break;
+        }
+        snprintf(hh_pl.dspp_name, sizeof(hh_pl.dspp_name), "%s", nm);
         hh_param_text(HH_PARAM_DSPP, hh_pl.dspp_val, sizeof(hh_pl.dspp_val));
         snprintf(hh_pl.dspp, sizeof(hh_pl.dspp), "%s %s", hh_pl.dspp_name, hh_pl.dspp_val);
-    } else {
-        hh_pl.w[HH_PARAM_RFG] = HH_RFG_W;
     }
 
-    char wpm[12], bw_hz[20], bw_no[20], dsp_long[20], dsp_short[20];
+    /* row 1 */
+    char bw_hz[20], bw_no[20], dsp_long[20], dsp_short[20];
     char f1[14], f2[14], dn[16];
-    snprintf(wpm, sizeof(wpm), "WPM %u", (unsigned)ts.cw_keyer_speed);
     hh_filter_compact(f1, sizeof(f1), true);
     hh_filter_compact(f2, sizeof(f2), false);
     snprintf(bw_hz, sizeof(bw_hz), "BW: %s", f1);
@@ -1494,60 +1520,50 @@ static void hh_pills_layout(void)
     hh_dsp_pill_name(dn, sizeof(dn), true);
     snprintf(dsp_short, sizeof(dsp_short), "DSP: %s", dn);
 
-    const int avail = HH_PILL_RIGHT - HH_PILL_X0;
-    const int tw_wpm = (int)strlen(wpm) * 7;
-    uint8_t icon = 0;
-    int pad = 3, gap = 3;
-    int w1 = 0, w2 = 0, w3 = 0;
-    const char* bw = bw_hz;
-    const char* dsp = dsp_long;
+    const int log_w = 46;
+    const int avail2 = avail - log_w - 2 * gap;               /* BW + DSP = 182 px */
+    const char* bw = bw_no;
+    const char* dsp = dsp_short;
+    int pad = 2;
+    int wb = 0, wd = 0;
     for (int lvl = 0; lvl < 5; lvl++) {
-        icon = (lvl == 0) ? 1u : 0u;
         bw = (lvl <= 1) ? bw_hz : bw_no;
         dsp = (lvl <= 2) ? dsp_long : dsp_short;
-        pad = (lvl >= 3) ? 2 : 3;
-        gap = (lvl >= 4) ? 1 : ((lvl == 3) ? 2 : 3);
-        w1 = icon ? (4 + 12 + 2 + tw_wpm + 3) : (pad + tw_wpm + pad);
-        w2 = pad + (int)strlen(bw) * 7 + pad;
-        w3 = pad + (int)strlen(dsp) * 7 + pad;
-        if (w1 + gap + w2 + gap + w3 <= avail) break;
+        pad = (lvl >= 4) ? 1 : ((lvl >= 3) ? 2 : 3);
+        wd = pad + (int)strlen(dsp) * 7 + pad;
+        wb = avail2 - wd;
+        if (wb >= pad + (int)strlen(bw) * 7 + pad) break;
     }
-    snprintf(hh_pl.wpm, sizeof(hh_pl.wpm), "%s", wpm);
     snprintf(hh_pl.bw, sizeof(hh_pl.bw), "%s", bw);
     snprintf(hh_pl.dsp, sizeof(hh_pl.dsp), "%s", dsp);
-    hh_pl.wpm_icon = icon;
-    while (w1 + gap + w2 + gap + w3 > avail && strlen(hh_pl.dsp) > 4) {
+    /* extreme case: shorten the DSP text from the right so BW keeps its room */
+    while (wb < pad + (int)strlen(hh_pl.bw) * 7 + pad && strlen(hh_pl.dsp) > 4) {
         const size_t l = strlen(hh_pl.dsp);
         hh_pl.dsp[l - 1] = 0;
-        w3 = pad + (int)strlen(hh_pl.dsp) * 7 + pad;
+        wd = pad + (int)strlen(hh_pl.dsp) * 7 + pad;
+        wb = avail2 - wd;
     }
-    int x = HH_PILL_X0;
-    hh_pl.x[HH_PARAM_WPM] = (uint16_t)x;
-    hh_pl.w[HH_PARAM_WPM] = (uint16_t)w1;
-    hh_pl.y[HH_PARAM_WPM] = HH_ROW2_Y;
-    x += w1 + gap;
-    {
-        const int slack = avail - (w1 + gap + w2 + gap + w3);
-        hh_pl.x[HH_PARAM_FLT] = (uint16_t)x;
-        hh_pl.w[HH_PARAM_FLT] = (uint16_t)(w2 + ((slack > 0) ? slack : 0));
-        hh_pl.y[HH_PARAM_FLT] = HH_ROW2_Y;
-        x += w2 + ((slack > 0) ? slack : 0) + gap;
-    }
-    hh_pl.x[HH_PARAM_DSP] = (uint16_t)x;
-    hh_pl.w[HH_PARAM_DSP] = (uint16_t)w3;
+    if (wb < 40) wb = 40;
+    hh_pl.x[HH_PARAM_FLT] = (uint16_t)x0;
+    hh_pl.y[HH_PARAM_FLT] = HH_ROW2_Y;
+    hh_pl.w[HH_PARAM_FLT] = (uint16_t)wb;
+    hh_pl.x[HH_PARAM_DSP] = (uint16_t)(x0 + wb + gap);
     hh_pl.y[HH_PARAM_DSP] = HH_ROW2_Y;
-    if (x + w3 > HH_W) hh_pl.w[HH_PARAM_DSP] = (uint16_t)((x < HH_W) ? (HH_W - x) : 0);
+    hh_pl.w[HH_PARAM_DSP] = (uint16_t)wd;
+    hh_pl.x[HH_PARAM_LOG] = (uint16_t)(xr - log_w);
+    hh_pl.y[HH_PARAM_LOG] = HH_ROW2_Y;
+    hh_pl.w[HH_PARAM_LOG] = (uint16_t)log_w;
 }
 
 static void hh_draw_controls(void)
 {
-    char vals[96];
+    char vals[192];
     vals[0] = 0;
     hh_pills_layout();
     {
         /* pill widths are adaptive: when the geometry changes, clear both pill rows first so
            no part of an older, wider pill stays on screen */
-        char lsig[64];
+        char lsig[160];
         int lp = 0;
         for (uint8_t p = 0; p < HH_PARAM_NUM; p++) {
             lp += snprintf(lsig + lp, sizeof(lsig) - (size_t)lp, "%u,%u,%u;", (unsigned)hh_pl.x[p],
@@ -1593,18 +1609,28 @@ static void hh_draw_controls(void)
         hh_round_rect(bx, by, bw, HH_PILL_H, 5, bg);
         switch (p) {
         case HH_PARAM_VOL:
-            hh_icon(HH_ICON_VOL, (uint16_t)(bx + 4), (uint16_t)(by + 4), lcol, bg);
-            hh_text((uint16_t)(bx + 19), ty, "VOL", lcol, bg, HH_F_TINY);
-            hh_text((uint16_t)(bx + 19 + 4 * 7), ty, val, tcol, bg, HH_F_TINY);
+            if (hh_pl.vol_icon) {
+                hh_icon(HH_ICON_VOL, (uint16_t)(bx + 4), (uint16_t)(by + 4), lcol, bg);
+                hh_text((uint16_t)(bx + 19), ty, "VOL", lcol, bg, HH_F_TINY);
+                hh_text((uint16_t)(bx + 19 + 4 * 7), ty, val, tcol, bg, HH_F_TINY);
+            } else {
+                hh_text((uint16_t)(bx + 3), ty, "VOL", lcol, bg, HH_F_TINY);
+                hh_text((uint16_t)(bx + 3 + 4 * 7), ty, val, tcol, bg, HH_F_TINY);
+            }
             break;
         case HH_PARAM_RFG:
-            hh_icon(HH_ICON_RFG, (uint16_t)(bx + 4), (uint16_t)(by + 4), lcol, bg);
-            hh_text((uint16_t)(bx + 19), ty, "RFG", lcol, bg, HH_F_TINY);
-            hh_text((uint16_t)(bx + 19 + 4 * 7), ty, val, tcol, bg, HH_F_TINY);
+            if (hh_pl.rfg_icon) {
+                hh_icon(HH_ICON_RFG, (uint16_t)(bx + 4), (uint16_t)(by + 4), lcol, bg);
+                hh_text((uint16_t)(bx + 19), ty, "RFG", lcol, bg, HH_F_TINY);
+                hh_text((uint16_t)(bx + 19 + 4 * 7), ty, val, tcol, bg, HH_F_TINY);
+            } else {
+                hh_text((uint16_t)(bx + 3), ty, "RFG", lcol, bg, HH_F_TINY);
+                hh_text((uint16_t)(bx + 3 + 4 * 7), ty, val, tcol, bg, HH_F_TINY);
+            }
             break;
         case HH_PARAM_DSPP:
-            hh_text((uint16_t)(bx + 5), ty, hh_pl.dspp_name, lcol, bg, HH_F_TINY);
-            hh_text((uint16_t)(bx + 5 + (int)strlen(hh_pl.dspp_name) * 7 + 4), ty, hh_pl.dspp_val, tcol, bg, HH_F_TINY);
+            hh_text((uint16_t)(bx + 3), ty, hh_pl.dspp_name, lcol, bg, HH_F_TINY);
+            hh_text((uint16_t)(bx + 3 + (int)strlen(hh_pl.dspp_name) * 7 + 3), ty, hh_pl.dspp_val, tcol, bg, HH_F_TINY);
             break;
         case HH_PARAM_WPM:
             if (hh_pl.wpm_icon) {
@@ -1621,6 +1647,9 @@ static void hh_draw_controls(void)
             break;
         case HH_PARAM_DSP:
             hh_text((uint16_t)(bx + 4), ty, hh_pl.dsp, tcol, bg, HH_F_TINY);
+            break;
+        case HH_PARAM_LOG:
+            hh_text_centered(bx, ty, bw, "LOG", HH_COL_VALUE, bg, HH_F_TINY);
             break;
         default:
             break;
@@ -2422,18 +2451,18 @@ static void hh_decoder_text(char* out, size_t n, bool* show)
     snap[i] = 0;
     __set_PRIMASK(primask);
     int len = (int)strlen(snap);
-    const int maxch = 25;       /* 25 chars x 8 px = 200 px, the LOG chip takes the rest of the row */
+    const int maxch = 27;       /* 27 chars x 8 px = 216 px inside the 232 px decoder card */
     const char* start = snap;
     if (len > maxch) start += (len - maxch);
     snprintf(out, n, "%s", start);
 }
 
-/* decoder text card (rounded panel) + "LOG" at its right end (tap there = open the QSO log) */
+/* decoder text card (rounded panel; the QSO logger is opened from the LOG pill in the bottom
+   pill row) */
 static void hh_draw_decoder_card(void)
 {
     hh_begin();
     hh_round_rect(4, HH_DEC_Y, HH_W - 8, HH_DEC_H, 4, HH_COL_PANEL);
-    hh_text(211, (uint16_t)(HH_DEC_Y + 6), "LOG", HH_COL_LABEL, HH_COL_PANEL, HH_F_TINY);
     hh_end();
 }
 
@@ -2446,7 +2475,7 @@ static void hh_draw_decoder(void)
     hh.dec_show_seen = show ? 1 : 0;
 
     hh_begin();
-    hh_fill_rect(8, (uint16_t)(HH_DEC_Y + 3), 200, 14, HH_COL_PANEL);   /* the LOG label stays untouched */
+    hh_fill_rect(8, (uint16_t)(HH_DEC_Y + 3), 224, 14, HH_COL_PANEL);   /* full width inside the card */
     if (show && txt[0]) {
         hh_text(8, (uint16_t)(HH_DEC_Y + 4), txt, HH_COL_DEC, HH_COL_PANEL, HH_F_SMALL);
     }
@@ -3692,12 +3721,6 @@ void UiHandheld_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
         return;
     }
 
-    /* LOG label on the right end of the decoder card: open the QSO logger */
-    if (py >= HH_DEC_Y - 1 && py < HH_CTL_Y && px >= 204) {
-        hh_log_open();
-        return;
-    }
-
     /* top bar pills: PWR = cycle TX power, band/mode = band chooser, VFO = swap VFO A/B */
     if (py < HH_TOP_H) {
         hh_top_layout();
@@ -3761,6 +3784,10 @@ void UiHandheld_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
     for (uint8_t p = 0; p < HH_PARAM_NUM; p++) {
         if (hh_pl.w[p] == 0) continue;
         if (hh_in_rect(px, py, hh_pl.x[p], hh_pl.y[p], hh_pl.w[p], HH_PILL_H)) {
+            if (p == HH_PARAM_LOG) {
+                hh_log_open();          /* LOG pill (bottom row, right): open the QSO logger */
+                return;
+            }
             if (p == HH_PARAM_FLT) {
                 if (long_press) {
                     /* hold on the bandwidth (BW) pill: enter/leave the custom filter selection */

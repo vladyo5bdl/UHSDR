@@ -29,11 +29,11 @@
                                        bottom button row (MENU/SPLIT/VFO/TUNE, useless in portable) was removed and
                                        its 24 px went to the scope/waterfall area */
 #define HH_SPEC_RULER_H     14      /* frequency scale bar height (8x12 labels) */
-#define HH_SPEC_SCOPE_H     72      /* dual view: scope height (y 85..156) */
-#define HH_SPEC_WFALL_H     80      /* dual view: waterfall height (y 171..250); also the engine ring size limit
-                                       (waterfall_frequencies[] holds WATERFALL_HEIGHT+10 = 80 lines) */
-#define HH_SPEC_DUAL_RULER_Y (HH_SPEC_Y + HH_SPEC_SCOPE_H)                      /* 157..170 */
-#define HH_SPEC_DUAL_WFALL_Y (HH_SPEC_DUAL_RULER_Y + HH_SPEC_RULER_H)           /* 171..250 */
+#define HH_SPEC_SCOPE_H     88      /* dual view: scope height (y 85..172) */
+#define HH_SPEC_WFALL_H     64      /* dual view: waterfall height (y 187..250); <= 80 (waterfall_frequencies[]
+                                       holds WATERFALL_HEIGHT+10 = 80 ring lines) */
+#define HH_SPEC_DUAL_RULER_Y (HH_SPEC_Y + HH_SPEC_SCOPE_H)                      /* 173..186 */
+#define HH_SPEC_DUAL_WFALL_Y (HH_SPEC_DUAL_RULER_Y + HH_SPEC_RULER_H)           /* 187..250 */
 #define HH_SPEC_SINGLE_RULER_Y (HH_SPEC_BOTTOM - HH_SPEC_RULER_H)               /* 237..250 */
 #define HH_SPEC_BIG_H       (HH_SPEC_SINGLE_RULER_Y - HH_SPEC_Y)                /* 152: single view display height */
 #define HH_SPEC_WFALL_ENGINE_H 80   /* engine ring size in handheld waterfall-only view: <= (WATERFALL_HEIGHT+10) = 80 entries of waterfall_frequencies[] and 80*240 = 19200 <= 20480 bytes */
