@@ -7991,6 +7991,23 @@ void UiDriver_ModernEncoderDefaults(void)
     ts.enc_state[ENC3] = 0;
 }
 
+/* handheld portrait screen defaults (once per power-on, at the first activation of the handheld
+   screen): the AF encoder = volume (audio gain), the RF encoder = RF gain and the RIT encoder =
+   WPM (CW keyer speed), slot 0 selected - the portable mapping. Stored encoder tables from the
+   classic UI may hold other assignments, so slot 0 of each encoder is set explicitly here. */
+void UiDriver_HandheldEncoderDefaults(void)
+{
+    static bool done = false;
+    if (done) return;
+    done = true;
+    ts.enc_mode[ENC1][0] = ENC_MODE_AUDIO_GAIN;
+    ts.enc_mode[ENC2][0] = ENC_MODE_RF_GAIN;
+    ts.enc_mode[ENC3][0] = ENC_MODE_CW_SPEED;
+    ts.enc_state[ENC1] = 0;
+    ts.enc_state[ENC2] = 0;
+    ts.enc_state[ENC3] = 0;
+}
+
 /* label + value text + style of one encoder as shown in the classic encoder boxes
    (same labels and number formats as the UiDriver_Display... functions of the classic UI).
    Used by the modern landscape screen to draw the three encoder boxes the classic way. */

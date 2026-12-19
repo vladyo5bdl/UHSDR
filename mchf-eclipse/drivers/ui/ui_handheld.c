@@ -98,14 +98,17 @@ extern const sFONT *UiLcdHy28_Font(uint8_t font);
 #define HH_COL_SPEC_BG      0x0000u     /* spectrum area background: black, like the classic screen */
 #define HH_COL_SPEC_DIS     0x8410u     /* Grey1: "DISABLED" text of the classic spectrum */
 
-/* ---- layout (portrait 240x320, redesigned "handheld" look, reference photo 82a84b08) ----
+/* ---- layout (portrait 240x320, handheld / portable look) ----
    y 0..14    top bar: battery icon + voltage, pills PWR / band / mode / RX-TX / VFO
    y 15..54   frequency card (18x24 anti-aliased digits, "MHz", amber step underline)
-   y 55..83   meters: "S-METER: S5.5 STEP 100Hz | SWR: 1.2", segmented bars, scale labels
-   y 85..226  scope / frequency ruler / waterfall (same engine as before)
-   y 229..248 decoder text card (CW decoder / RTTY / PSK), LOG at its right end
-   y 250..290 two rows of touch pills: VOL RFG | WPM BW DSP
-   y 293..313 four touch buttons: MENU SPLIT VFO A/B TUNE */
+   y 55..84   meters: text line (S-METER / PWR reading + STEP, SWR label + value) 56..67,
+              segmented bars 68..75, scale labels 77..84 (no overlap)
+   y 85..250  scope / frequency ruler / waterfall (same engine as before; the bottom button row
+              MENU/SPLIT/VFO/TUNE was removed - not useful in portable - and its space went to
+              the scope/waterfall: dual scope 72 + ruler 14 + waterfall 80, single view 152)
+   y 253..272 decoder text card (CW decoder / RTTY / PSK), LOG at its right end
+   y 274..314 two rows of touch pills: VOL RFG | WPM BW DSP
+   (no bottom buttons any more; the three physical encoders default to VOL / RFG / WPM) */
 #define HH_TOP_H            15
 #define HH_BAT_X            2       /* battery icon frame (outline + nub), 20x9 total */
 #define HH_BAT_Y            3
@@ -122,13 +125,16 @@ extern const sFONT *UiLcdHy28_Font(uint8_t font);
 #define HH_FC_Y             15
 #define HH_FC_W             (HH_W - 4)
 #define HH_FC_H             39
-/* meters block */
+/* meters block: 55..84 (30 px). Text line (labels tiny 58..65, readings 8x12 56..67), bars
+   68..75 (13 px below the block top - clear of the 8x12 reading, which is 12 px high), scale
+   labels 77..84. The old layout drew the bars at 64..71 and the readings at 56..67 on top of
+   each other. */
 #define HH_METER_Y          55
-#define HH_METER_H          29
+#define HH_METER_H          30
 #define HH_METER_SEP_X      145
-#define HH_METER_BAR_Y      (HH_METER_Y + 9)    /* 64..71 */
+#define HH_METER_BAR_Y      (HH_METER_Y + 13)   /* 68..75 */
 #define HH_METER_BAR_H      8
-#define HH_METER_LAB_Y      (HH_METER_Y + 19)   /* 74: scale labels (8x8) */
+#define HH_METER_LAB_Y      (HH_METER_Y + 22)   /* 77: scale labels (8x8) */
 #define HH_SM_X0            5
 #define HH_SM_NSEG          20
 #define HH_SM_SEGW          6
@@ -137,25 +143,18 @@ extern const sFONT *UiLcdHy28_Font(uint8_t font);
 #define HH_SWR_X0           149
 #define HH_SWR_NSEG         12
 #define HH_SWR_BW           (HH_SWR_NSEG * (HH_SM_SEGW + HH_SM_SEGG) - HH_SM_SEGG) /* 83 px: x 149..231 */
-#define HH_METER_READ_X     60      /* left reading (8x12) starts right after "S-METER:" / "PWR:" */
-/* bottom touch pills: row 0 at y 250, row 1 at y 271 (20 px high) */
-#define HH_CTL_Y            250
+#define HH_METER_READ_X     54      /* left reading (8x12) starts after the short "S-METER" / "PWR:" label */
+/* bottom touch pills: row 0 at y 274, row 1 at y 295 (20 px high) */
+#define HH_CTL_Y            274
 #define HH_PILL_H           20
 #define HH_PILL_GAP         1
 #define HH_ROW1_Y           HH_CTL_Y
-#define HH_ROW2_Y           (HH_CTL_Y + HH_PILL_H + HH_PILL_GAP)   /* 271 */
+#define HH_ROW2_Y           (HH_CTL_Y + HH_PILL_H + HH_PILL_GAP)   /* 295 */
 #define HH_PILL_X0          4
 #define HH_PILL_X1          76
-#define HH_PILL_RIGHT       236     /* right edge of the pill rows / buttons */
+#define HH_PILL_RIGHT       236     /* right edge of the pill rows */
 #define HH_VOL_W            69
 #define HH_RFG_W            (HH_PILL_RIGHT - HH_PILL_X1)           /* 160 */
-/* bottom buttons row: MENU SPLIT VFO A/B TUNE */
-#define HH_BTN_Y            293
-#define HH_BTN_H            21
-#define HH_BTN_NUM          4
-#define HH_BTN_W            55
-#define HH_BTN_GAP          4
-#define HH_BTN_X0           4
 
 /* parameter ids, also the grid order: row 0 = VOL RFG, row 1 = WPM FLT, row 2 = DSP DSPP */
 enum {
@@ -204,7 +203,6 @@ typedef struct {
     char     meter_sig[64];
     char     meter_static_sig[32]; /* static meter labels/scale (mode + step + reading width) */
     char     ctl_sig[64];
-    char     btn_sig[24];       /* bottom buttons (MENU SPLIT VFO TUNE) state last drawn */
     uint32_t scope_sig;         /* checksum of sd.Old_PosData last drawn */
     uint32_t wf_line_seen;      /* sd.wfall_line last drawn */
     uint32_t step_seen;         /* df.tuning_step last drawn (step marker line + step text) */
@@ -226,7 +224,7 @@ typedef struct {
 } hh_state_t;
 
 /* scratch buffers for the bulk scope / waterfall / 3D drawing (kept off the stack) */
-#define HH_SCOPE_MAX_H      128         /* >= HH_SPEC_BIG_H (117) and all other boxes */
+#define HH_SCOPE_MAX_H      160         /* >= HH_SPEC_BIG_H (152) and all other boxes */
 #define HH3D_DEPTH          44          /* number of history lines in the 3D waterfall surface */
 #define HH3D_MAXWALL        16          /* vertical grid lines of the two perspective side walls */
 #define HH3D_STRIP          8           /* classic screen: columns per LCD window in 3D mode
@@ -1117,6 +1115,34 @@ static uint16_t hh_lerp565(uint16_t a, uint16_t b, int t)
     return (uint16_t)((r << 11) | (g << 5) | bl);
 }
 
+/* handheld waterfall palette (fixed, Xiegu X6100/X6200 style blue): deep navy -> blue -> azure ->
+   cyan -> near white. Index 64 is the centre/tuning marker line colour. The handheld screen no
+   longer follows the classic "Wfall Colours" setting; the scope next to it is fixed green. */
+static uint16_t hh_wf_pal_blue[NUMBER_WATERFALL_COLOURS + 1];
+static bool hh_wf_pal_blue_ready;
+static const uint16_t* hh_waterfall_palette(void)
+{
+    if (!hh_wf_pal_blue_ready) {
+        const uint16_t c0 = HH_RGB565(0, 0, 8);
+        const uint16_t c1 = HH_RGB565(0, 40, 160);
+        const uint16_t c2 = HH_RGB565(0, 112, 236);
+        const uint16_t c3 = HH_RGB565(72, 198, 255);
+        const uint16_t c4 = HH_RGB565(234, 250, 255);
+        for (int i = 0; i < NUMBER_WATERFALL_COLOURS; i++) {
+            const int t = i * 256 / (NUMBER_WATERFALL_COLOURS - 1);
+            uint16_t col;
+            if (t < 80) col = hh_lerp565(c0, c1, t * 256 / 80);
+            else if (t < 140) col = hh_lerp565(c1, c2, (t - 80) * 256 / 60);
+            else if (t < 200) col = hh_lerp565(c2, c3, (t - 140) * 256 / 60);
+            else col = hh_lerp565(c3, c4, (t - 200) * 256 / 56);
+            hh_wf_pal_blue[i] = col;
+        }
+        hh_wf_pal_blue[NUMBER_WATERFALL_COLOURS] = HH_RGB565(255, 176, 56);   /* marker line */
+        hh_wf_pal_blue_ready = true;
+    }
+    return hh_wf_pal_blue;
+}
+
 /* S-meter / power segment gradient: cyan -> green -> yellow -> orange -> red (f = 0..100) */
 static uint16_t hh_smeter_color(int f)
 {
@@ -1222,14 +1248,14 @@ static void hh_meters_static(bool tx, const char* read, const char* stepbuf)
     hh_begin();
     hh_fill_rect(0, HH_METER_Y, HH_W, HH_METER_H, HH_COL_BG);
     hh_fill_rect(HH_METER_SEP_X, (uint16_t)(HH_METER_Y + 1), 1, (uint16_t)(HH_METER_H - 2), HH_COL_PANEL_BRD);
-    hh_text(3, (uint16_t)(HH_METER_Y + 3), tx ? "PWR:" : "S-METER:", HH_COL_LABEL, HH_COL_BG, HH_F_TINY);
+    hh_text(2, (uint16_t)(HH_METER_Y + 3), tx ? "PWR:" : "S-METER", HH_COL_LABEL, HH_COL_BG, HH_F_TINY);
     hh_text(147, (uint16_t)(HH_METER_Y + 3), "SWR:", HH_COL_LABEL, HH_COL_BG, HH_F_TINY);
     /* STEP text (condensed): right after the reading before the separator; "STEP" is dropped
        when the reading is too wide (e.g. "S9+40") and only the value stays at the right */
     const int readw = (int)strlen(read) * 8;
     const int fstw = (5 + (int)strlen(stepbuf)) * 5;
     const int vstw = (int)strlen(stepbuf) * 5;
-    int stepx = HH_METER_READ_X + readw + 2;
+    int stepx = HH_METER_READ_X + readw + 3;
     hh.step_tap_x0 = 0;
     if (stepx + fstw <= HH_METER_SEP_X - 1) {
         hh_text_cf((uint16_t)stepx, (uint16_t)(HH_METER_Y + 3), "STEP ", HH_COL_LABEL, HH_COL_BG);
@@ -1237,7 +1263,7 @@ static void hh_meters_static(bool tx, const char* read, const char* stepbuf)
         hh.step_tap_x0 = (uint16_t)stepx;
     } else {
         int vx = HH_METER_SEP_X - 1 - vstw;
-        if (vx >= HH_METER_READ_X + readw + 1) {
+        if (vx >= HH_METER_READ_X + readw + 2) {
             hh_text_cf((uint16_t)vx, (uint16_t)(HH_METER_Y + 3), stepbuf, HH_COL_TEXT, HH_COL_BG);
             hh.step_tap_x0 = (uint16_t)vx;
         }
@@ -1346,14 +1372,14 @@ static void hh_draw_meters(bool force)
     hh_begin();
     {
         const int readw = (int)strlen(read) * 8;
-        hh_fill_rect(HH_METER_READ_X, (uint16_t)(HH_METER_Y + 1), (uint16_t)readw, 13, HH_COL_BG);
+        hh_fill_rect(HH_METER_READ_X, (uint16_t)(HH_METER_Y + 1), (uint16_t)readw, 12, HH_COL_BG);
         hh_text(HH_METER_READ_X, (uint16_t)(HH_METER_Y + 1), read, readcol, HH_COL_BG, HH_F_SMALL);
     }
     hh_end();
     {
         const int len = (int)strlen(swrb);
         hh_begin();
-        hh_fill_rect(214, (uint16_t)(HH_METER_Y + 1), 25, 13, HH_COL_BG);
+        hh_fill_rect(214, (uint16_t)(HH_METER_Y + 1), 25, 12, HH_COL_BG);
         hh_text((uint16_t)(238 - len * 8), (uint16_t)(HH_METER_Y + 1), swrb, swrcol, HH_COL_BG, HH_F_SMALL);
         hh_end();
     }
@@ -1604,30 +1630,9 @@ static void hh_draw_controls(void)
     snprintf(hh.ctl_sig, sizeof(hh.ctl_sig), "%u|%s", (unsigned)hh.param, vals);
 }
 
-/* bottom buttons: MENU | SPLIT | VFO A/B | TUNE (outlined, lit amber when SPLIT / TUNE active) */
-static void hh_draw_buttons(bool force)
-{
-    const bool sp = is_splitmode();
-    const bool tn = (ts.tune != 0);
-    const uint8_t vb = is_vfo_b() ? 1u : 0u;
-    char sig[24];
-    snprintf(sig, sizeof(sig), "%d%d%u", sp ? 1 : 0, tn ? 1 : 0, (unsigned)vb);
-    if (!force && strcmp(sig, hh.btn_sig) == 0) return;
-    snprintf(hh.btn_sig, sizeof(hh.btn_sig), "%s", sig);
-
-    const char* lab[HH_BTN_NUM] = { "MENU", "SPLIT", vb ? "VFO A" : "VFO B", "TUNE" };
-    const uint8_t act[HH_BTN_NUM] = { 0, sp ? 1u : 0u, 0, tn ? 1u : 0u };
-    hh_begin();
-    for (int i = 0; i < HH_BTN_NUM; i++) {
-        const uint16_t x = (uint16_t)(HH_BTN_X0 + i * (HH_BTN_W + HH_BTN_GAP));
-        const uint16_t brd = act[i] ? HH_COL_VALUE : HH_COL_PILL_BRD;
-        const uint16_t fg = act[i] ? HH_COL_VALUE : HH_COL_TEXT;
-        hh_round_rect(x, HH_BTN_Y, HH_BTN_W, HH_BTN_H, 5, brd);
-        hh_round_rect((uint16_t)(x + 1), (uint16_t)(HH_BTN_Y + 1), (uint16_t)(HH_BTN_W - 2), (uint16_t)(HH_BTN_H - 2), 4, HH_COL_PILL);
-        hh_text_centered(x, (uint16_t)(HH_BTN_Y + 4), HH_BTN_W, lab[i], fg, HH_COL_PILL, HH_F_SMALL);
-    }
-    hh_end();
-}
+/* (the old bottom button row MENU / SPLIT / VFO A/B / TUNE was removed: not useful in portable
+   handheld operation. Its space went to the scope/waterfall area; the physical encoders
+   default to VOL / RFG / WPM, see UiDriver_HandheldEncoderDefaults().) */
 
 static bool hh_touch_calibrated(void)
 {
@@ -1746,17 +1751,15 @@ static uint32_t hh_scope_sig(void)
     float32_t fw = 0.0f, left = 0.0f;
     UiSpectrum_CalculateDisplayFilterBW(&fw, &left);
     s = (s * 29u) ^ (uint32_t)(int16_t)left ^ ((uint32_t)(int16_t)(left + fw) << 16);
-    s = (s * 29u) ^ sd.scope_grid_colour_active ^ (sd.scope_centre_grid_colour_active << 16);
-    s = (s * 29u) ^ (uint32_t)ts.scope_trace_colour ^ ((uint32_t)ts.scope_trace_BW_colour << 8)
-        ^ ((uint32_t)ts.scope_backgr_BW_colour << 16);
+    /* fixed handheld palette: the classic colour settings no longer change the scope look */
     return s;
 }
 
 /* Scope, drawn like the classic main screen (UiSpectrum_DrawScope / UiSpectrum_CreateDrawArea):
-   filled trace in ts.scope_trace_colour, the passband of the active filter in
-   ts.scope_trace_BW_colour over a dimmed background, grid in sd.scope_grid_colour_active
-   (horizontal lines every 16 px, 8 vertical divisions from sd.vert_grid_id[]), marker lines
-   (CW tone / TX VFO / digital markers from sd.marker_pos[]) in the centre line colour. */
+   fixed handheld palette: green filled trace, the passband of the active filter in a brighter
+   yellow-green over a dark green background, dark green grid (horizontal lines from
+   sd.horz_grid_id[], 8 vertical divisions from sd.vert_grid_id[]), marker lines (CW tone /
+   TX VFO / digital markers from sd.marker_pos[]) in white. */
 static void hh_draw_scope(void)
 {
     hh_specgeom_t g;
@@ -1776,26 +1779,14 @@ static void hh_draw_scope(void)
         return;
     }
 
-    uint32_t tc32 = 0, fc32 = 0;
-    UiMenu_MapColors(ts.scope_trace_colour, NULL, &tc32);
-    UiMenu_MapColors(ts.scope_trace_BW_colour, NULL, &fc32);
-    const uint16_t trace_clr = (uint16_t)tc32;
-    const uint16_t flt_clr = (uint16_t)fc32;
-    /* fixed subtle grid and bright white tuning line (like the reference): the radio's own
-       "Scope Grid Colour" setting can be black, which made the grid invisible on the black scope */
-    const uint16_t grid_clr = HH_COL_GRID;
-    const uint16_t centre_clr = HH_COL_TEXT;
-
-    /* background of the highlighted passband: highlighted trace colour dimmed to
-       ts.scope_backgr_BW_colour % (same computation as UiSpectrum_DrawScope) */
-    uint16_t bwh8 = (uint16_t)(((uint16_t)ts.scope_backgr_BW_colour << 8) / 100u);
-    uint16_t cr = (uint16_t)((flt_clr >> 8) & 0xf8u);
-    uint16_t cg = (uint16_t)((flt_clr >> 3) & 0xfcu);
-    uint16_t cb = (uint16_t)((flt_clr << 3) & 0xf8u);
-    cr = (uint16_t)((cr * bwh8) >> 8);
-    cg = (uint16_t)((cg * bwh8) >> 8);
-    cb = (uint16_t)((cb * bwh8) >> 8);
-    const uint16_t flt_bg = (uint16_t)(((cr >> 3) << 11) | ((cg >> 2) << 5) | (cb >> 3));
+    /* fixed handheld scope palette (Xiegu X6100/X6200 style): green trace on black, the current
+       filter passband as a brighter yellow-green trace on a dark green background, dark green
+       grid, white tuning/carrier line. Independent of the classic colour settings. */
+    const uint16_t trace_clr = HH_RGB565(64, 220, 96);
+    const uint16_t flt_clr = HH_RGB565(156, 245, 118);
+    const uint16_t grid_clr = HH_RGB565(18, 54, 34);
+    const uint16_t centre_clr = HH_RGB565(240, 244, 250);
+    const uint16_t flt_bg = HH_RGB565(2, 46, 22);
 
     /* passband highlight of the current filter (moved with the dial-centred display shift) */
     float32_t fw = 0.0f, left = 0.0f;
@@ -1929,7 +1920,7 @@ static void hh_draw_waterfall(uint16_t wy, uint16_t R)
         hh_wf_off[j] = prev_off;
     }
 
-    const uint16_t* pal = sd.waterfall_colours;
+    const uint16_t* pal = hh_waterfall_palette();     /* fixed blue (Xiegu style) palette */
     int mkn[SPECTRUM_MAX_MARKER];
     int nmk = (int)sd.marker_num;
     if (nmk > SPECTRUM_MAX_MARKER) nmk = SPECTRUM_MAX_MARKER;
@@ -2218,6 +2209,7 @@ static void hh_draw_waterfall3d(uint16_t wy, uint16_t R)
 {
     hh_begin();
     int N = (ts.waterfall.speed != 0) ? hh3d_prepare(HH_SPEC_W, R) : 0;
+    if (N > 0) hh3d_pal = hh_waterfall_palette();     /* handheld 3D view: same fixed blue palette */
     if (N <= 0) {
         hh_fill_rect(0, wy, HH_SPEC_W, R, HH_COL_SPEC_BG);
         if (ts.waterfall.speed == 0) {
@@ -2480,8 +2472,6 @@ static void hh_draw_all(void)
     hh_draw_middle_force();
     hh_draw_decoder_card();
     hh_draw_decoder();
-    memset(hh.btn_sig, 0, sizeof(hh.btn_sig));
-    hh_draw_buttons(true);
     memset(hh.pill_sig, 0, sizeof(hh.pill_sig));
     hh_draw_controls();
 }
@@ -3800,34 +3790,7 @@ void UiHandheld_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
             return;
         }
     }
-    /* bottom buttons: MENU | SPLIT | VFO A/B | TUNE */
-    if (py >= HH_BTN_Y && py < HH_BTN_Y + HH_BTN_H) {
-        if (long_press) return;
-        for (int i = 0; i < HH_BTN_NUM; i++) {
-            const int bx = HH_BTN_X0 + i * (HH_BTN_W + HH_BTN_GAP);
-            if (px >= bx && px < bx + HH_BTN_W) {
-                switch (i) {
-                case 0:
-                    UiDriver_ToggleMenuMode();
-                    break;
-                case 1:
-                    UiDriver_SetSplitMode(!is_splitmode());
-                    hh_draw_freq();
-                    break;
-                case 2:
-                    UiAction_ToggleVfoAB();
-                    hh_draw_freq();
-                    break;
-                default:
-                    UiDriver_ToggleTuneMode();
-                    break;
-                }
-                hh_draw_buttons(false);
-                return;
-            }
-        }
-        return;
-    }
+    /* (no bottom button row any more: MENU / SPLIT / VFO A/B / TUNE were removed for handheld) */
 }
 
 /* Called from UiDriver_RotateEncoder() for the three function encoders (ENC1/ENC2/ENC3):
@@ -3897,9 +3860,6 @@ static void hh_refresh_periodic(void)
 
     /* top bar: battery, TX power setting, band, mode, RX/TX, VFO (hh_draw_top caches its sig) */
     hh_draw_top();
-
-    /* bottom buttons (SPLIT / TUNE / VFO label may change from the physical keys or encoders) */
-    hh_draw_buttons(false);
 
     /* bottom pills (values may also change from the physical encoders or classic keys/encoders) */
     {
@@ -3987,6 +3947,7 @@ void UiHandheld_Tick(void)
         hh.last_tick = ts.sysclock;
         hh.last_spec_tick = ts.sysclock;
         hh.meter_sig[0] = 0;
+        UiDriver_HandheldEncoderDefaults();     /* AF = volume, RF = RF gain, RIT = WPM (once per boot) */
         UiSpectrum_InitHandheld();      /* spectrum engine on the portrait geometry (240 wide) */
         hh.view_seen = hh_view_code();
         hh.ruler_sig[0] = 0;
@@ -4039,6 +4000,7 @@ void UiHandheld_OnMenuExit(void)
         hh.last_tick = ts.sysclock;
         hh.last_spec_tick = ts.sysclock;
         hh.meter_sig[0] = 0;
+        UiDriver_HandheldEncoderDefaults();     /* AF = volume, RF = RF gain, RIT = WPM (once per boot) */
         UiSpectrum_InitHandheld();      /* also picks up scope/waterfall settings changed in the menu */
         hh.view_seen = hh_view_code();
         hh.ruler_sig[0] = 0;

@@ -227,6 +227,7 @@ void UiDriver_PressEncoderButton(uint8_t enc);   /* short press: next encoder fu
 void UiDriver_HoldEncoderButton(uint8_t enc);    /* long press: tune/assign state (encoder knob selects the function) */
 void UiDriver_GetEncoderDisplay(uint8_t enc, char* label, size_t nl, char* value, size_t nv, uint8_t* style);
 void UiDriver_ModernEncoderDefaults(void);       /* modern screen: third encoder starts as WPM (once per boot) */
+void UiDriver_HandheldEncoderDefaults(void);     /* handheld screen: AF=volume, RF=RF gain, RIT=WPM (once per boot) */
 
 void UiDriver_StartupScreen_LogIfProblem(bool isError, const char* txt);
 

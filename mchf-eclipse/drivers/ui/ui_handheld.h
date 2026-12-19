@@ -25,16 +25,19 @@
    arrays can be drawn in portrait by ui_handheld.c. */
 #define HH_SPEC_W           240
 #define HH_SPEC_Y           85      /* top of the spectrum area */
-#define HH_SPEC_BOTTOM      227     /* end (exclusive) of the spectrum area (decoder card starts at 229) */
+#define HH_SPEC_BOTTOM      251     /* end (exclusive) of the spectrum area (decoder card starts at 253) - the old
+                                       bottom button row (MENU/SPLIT/VFO/TUNE, useless in portable) was removed and
+                                       its 24 px went to the scope/waterfall area */
 #define HH_SPEC_RULER_H     14      /* frequency scale bar height (8x12 labels) */
-#define HH_SPEC_SCOPE_H     56      /* dual view: scope height (y 85..140) */
-#define HH_SPEC_WFALL_H     72      /* dual view: waterfall height (y 155..226) */
-#define HH_SPEC_DUAL_RULER_Y (HH_SPEC_Y + HH_SPEC_SCOPE_H)                      /* 141..154 */
-#define HH_SPEC_DUAL_WFALL_Y (HH_SPEC_DUAL_RULER_Y + HH_SPEC_RULER_H)           /* 155..226 */
-#define HH_SPEC_SINGLE_RULER_Y (HH_SPEC_BOTTOM - HH_SPEC_RULER_H)               /* 213..226 */
-#define HH_SPEC_BIG_H       (HH_SPEC_SINGLE_RULER_Y - HH_SPEC_Y)                /* 128: single view display height */
+#define HH_SPEC_SCOPE_H     72      /* dual view: scope height (y 85..156) */
+#define HH_SPEC_WFALL_H     80      /* dual view: waterfall height (y 171..250); also the engine ring size limit
+                                       (waterfall_frequencies[] holds WATERFALL_HEIGHT+10 = 80 lines) */
+#define HH_SPEC_DUAL_RULER_Y (HH_SPEC_Y + HH_SPEC_SCOPE_H)                      /* 157..170 */
+#define HH_SPEC_DUAL_WFALL_Y (HH_SPEC_DUAL_RULER_Y + HH_SPEC_RULER_H)           /* 171..250 */
+#define HH_SPEC_SINGLE_RULER_Y (HH_SPEC_BOTTOM - HH_SPEC_RULER_H)               /* 237..250 */
+#define HH_SPEC_BIG_H       (HH_SPEC_SINGLE_RULER_Y - HH_SPEC_Y)                /* 152: single view display height */
 #define HH_SPEC_WFALL_ENGINE_H 80   /* engine ring size in handheld waterfall-only view: <= (WATERFALL_HEIGHT+10) = 80 entries of waterfall_frequencies[] and 80*240 = 19200 <= 20480 bytes */
-#define HH_DEC_Y            229     /* decoder text card (CW decoder / RTTY / PSK): 229 .. 248 */
+#define HH_DEC_Y            253     /* decoder text card (CW decoder / RTTY / PSK): 253 .. 272 */
 #define HH_DEC_H            20
 
 /* Config flag set = handheld screen enabled (stored in ts.expflags2, EEPROM). */
