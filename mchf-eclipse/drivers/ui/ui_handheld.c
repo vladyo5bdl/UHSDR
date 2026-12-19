@@ -761,6 +761,9 @@ static void hh_freq_paint(bool full)
         hh_end();
     }
     int ux = -1;
+    /* digits / dots / "MHz" / underline must be drawn inside a hh_begin()..hh_end() block,
+       otherwise the classic draw block swallows every pixel (draw_depth == 0) */
+    hh_begin();
     for (int i = 0; i < hh_freq_n; i++) {
         uint32_t div = 1;
         for (int j = 0; j < hh_freq_k[i]; j++) div *= 10u;
@@ -774,6 +777,7 @@ static void hh_freq_paint(bool full)
     }
     if (full) hh_text(hh_mhz_x, (uint16_t)(HH_FREQ_Y + 10), "MHz", HH_COL_LABEL, HH_COL_PANEL, HH_F_SMALL);
     if (ux >= 0) hh_fill_rect((uint16_t)ux, HH_STEP_LINE_Y, HH_FREQ_DIGW, 2, HH_COL_VALUE);
+    hh_end();
     hh.freq_val_seen = f;
     hh.freq_n_seen = hh_freq_n;
     hh.step_seen = (uint32_t)df.tuning_step;
@@ -1158,6 +1162,7 @@ static void hh_segbar(uint16_t x0, uint16_t y, int nseg, const uint16_t* segcol)
     uint16_t cx0, cw, cy0, ch;
     hh_classic_rect(x0, y, (uint16_t)W, HH_METER_BAR_H, &cx0, &cw, &cy0, &ch);
     const bool flip = hh_flip();
+    hh_begin();     /* the bar is also called outside a draw block (classic draw block would swallow it) */
     UiLcdHy28_BulkPixel_OpenWrite(cx0, cw, cy0, ch);
     for (uint16_t r = 0; r < ch; r++) {
         const uint16_t dx = flip ? r : (uint16_t)(ch - 1 - r);
@@ -1174,6 +1179,7 @@ static void hh_segbar(uint16_t x0, uint16_t y, int nseg, const uint16_t* segcol)
         UiLcdHy28_BulkPixel_PutBuffer(hh_rowbuf, cw);
     }
     UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
 }
 
 /* condensed 4x8 text (lm_cf_font) in portrait: n chars x 5 px, 8 px high, ONE classic window */
@@ -1376,7 +1382,9 @@ static void hh_draw_meters(bool force)
             if (f < 0.0f) f = 0.0f;
             if (f > 1.0f) f = 1.0f;
             const uint16_t mx = (uint16_t)(HH_SWR_X0 + (int)(f * (float)(HH_SWR_BW - 2)));
+            hh_begin();
             hh_fill_rect(mx, HH_METER_BAR_Y, 2, HH_METER_BAR_H, HH_COL_TEXT);
+            hh_end();
         }
     }
 }

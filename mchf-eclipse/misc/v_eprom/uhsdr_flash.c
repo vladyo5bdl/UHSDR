@@ -186,6 +186,15 @@ HAL_StatusTypeDef Flash_Check_And_EraseIfNeeded(uint8_t page)
 
 static uint16_t Flash_TransferFullPage(uint8_t fromPage, uint8_t toPage, bool skip, uint16_t skipAddress)
 {
+    /* Callers pass either page indices (PAGE0/PAGE1 = 0/1, runtime page transfer) or flash
+       sector ids (PAGE0_ID/PAGE1_ID = 2/3, init recovery): normalize to page indices here.
+       The erase below MUST use the sector id: Flash_Erase(fromPage) with the index 0/1 erased
+       flash sectors 0/1 - i.e. the BOOTLOADER - every time the config page became full! */
+    if (fromPage == PAGE0_ID) fromPage = PAGE0;
+    else if (fromPage == PAGE1_ID) fromPage = PAGE1;
+    if (toPage == PAGE0_ID) toPage = PAGE0;
+    else if (toPage == PAGE1_ID) toPage = PAGE1;
+
     uint32_t toPageBaseAddress = toPage==PAGE0?PAGE0_BASE_ADDRESS:PAGE1_BASE_ADDRESS;
     // uint32_t fromPageBaseAddress = fromPage==PAGE0?PAGE0_BASE_ADDRESS:PAGE1_BASE_ADDRESS;
 
@@ -218,8 +227,9 @@ static uint16_t Flash_TransferFullPage(uint8_t fromPage, uint8_t toPage, bool sk
     /* If program operation was failed, a Flash error code is returned */
     if (retval == HAL_OK)
     {
-        /* Erase Page0 */
-        retval = Flash_Erase(fromPage);
+        /* Erase the old (source) config page - by SECTOR ID (PAGE0_ID/PAGE1_ID = sectors 2/3),
+           never by page index (0/1 would erase flash sectors 0/1 = the half of the bootloader) */
+        retval = Flash_Erase(fromPage == PAGE0 ? PAGE0_ID : PAGE1_ID);
         /* If erase operation was failed, a Flash error code is returned */
     }
     return retval;
