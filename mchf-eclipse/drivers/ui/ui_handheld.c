@@ -6037,6 +6037,19 @@ static uint16_t lm_decoder_y(const lm_specgeom_t* g)
     return (uint16_t)(g->scope_y + g->scope_h - LM_DEC_H);
 }
 
+/* 2D waterfall with the decoder line active: the waterfall keeps its FULL height and the CW
+   decoder / RIGI text is overlaid transparently on its bottom LM_DEC_H rows (same position the
+   old black strip had). Scope-only view, disabled waterfall and the 3D waterfall keep the
+   black strip below the display instead. */
+static bool lm_dec_overlay_mode(const lm_specgeom_t* g)
+{
+    return lm_decoder_active() && g->wf_on && g->wfall_h >= LM_DEC_H &&
+           ts.waterfall.speed != 0 && !UiHandheld_3DModeActive();
+}
+
+static bool lm_decoder_field(char* field, size_t nf);
+static void lm_dec_overlay_row(uint16_t* row, int rw, int strip_row, const char* field, uint16_t fg, uint16_t outline);
+
 /* Tuning line fixed in the middle (same rule as the handheld screen, 320 wide): the spectrum
    views are centred on sd.marker_pos[0]. Returns the engine columns to shift. */
 static float32_t lm_center_shift(void)
@@ -6360,21 +6373,34 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
 
 /* 2D waterfall: same alignment/palette rules as the classic/handheld drawing (ring lines mapped
    to R display rows, frequency alignment offsets per line, marker columns in the palette's
-   centre colour). Landscape: row-major bulk window 320 x R. */
-static void lm_draw_waterfall(uint16_t wy, uint16_t R)
+   centre colour). Landscape: row-major bulk window 320 x R. When the CW decoder / RIGI line is
+   active the waterfall keeps its FULL height and the text is overlaid transparently on the
+   bottom LM_DEC_H rows in the same bulk stream (no black band, waterfall visible behind the
+   text except on the glyph pixels). */
+
+/* prepared state of one waterfall frame (row mapping, palette, marker columns), shared by the
+   full waterfall draw and by the bottom-strip redraw used when only the decoder text changes */
+typedef struct {
+    const lm_pal_t* p;
+    const uint16_t* pal;
+    uint16_t row_w;
+    int cs;
+    int nmk;
+    int mka[SPECTRUM_MAX_MARKER], mkb[SPECTRUM_MAX_MARKER];
+    uint16_t mcol;
+} lm_wfd_t;
+
+static bool lm_wf_prepare(lm_wfd_t* w, uint16_t R)
 {
     const lm_pal_t* p = lm_palette_get();
-    hh_begin();
+    memset(w, 0, sizeof(*w));
+    w->p = p;
     const uint16_t row_w = (sd.Slayout != NULL) ? sd.Slayout->wfall.w : 0;
     const uint32_t size = sd.wfall_size;
-    if (ts.waterfall.speed == 0 || row_w == 0 || size == 0 || row_w > LM_W || R == 0 || R > LM_WF_LINES_MAX) {
-        lm_fill(0, wy, LM_W, R, p->bg);
-        if (ts.waterfall.speed == 0) lm_text_c(0, (uint16_t)(wy + ((int)R - 12) / 2), LM_W, "DISABLED", HH_COL_SPEC_DIS, p->bg, HH_F_SMALL);
-        hh_end();
-        return;
-    }
-    const float32_t cshift = lm_center_shift();
-    const int cs = hh_shift_i(cshift);
+    if (ts.waterfall.speed == 0 || row_w == 0 || size == 0 || row_w > LM_W || R == 0 || R > LM_WF_LINES_MAX) return false;
+    w->row_w = row_w;
+    const int cs = hh_shift_i(lm_center_shift());
+    w->cs = cs;
     const uint32_t base = (sd.wfall_line + size - 1u) % size;
     int16_t prev_off = 0;
     uint32_t prev_li = 0xFFFFFFFFu;
@@ -6395,41 +6421,88 @@ static void lm_draw_waterfall(uint16_t wy, uint16_t R)
         }
         lm_wf_off[j] = prev_off;
     }
-    const uint16_t* pal = p->use_radio_wf ? sd.waterfall_colours : p->wf;
+    w->pal = p->use_radio_wf ? sd.waterfall_colours : p->wf;
     int nmk = (int)sd.marker_num;
     if (nmk > SPECTRUM_MAX_MARKER) nmk = SPECTRUM_MAX_MARKER;
-    int mka[SPECTRUM_MAX_MARKER], mkb[SPECTRUM_MAX_MARKER];
-    for (int i = 0; i < nmk; i++) lm_mark_cols(sd.marker_pos[i] - (float32_t)cs, &mka[i], &mkb[i]);
-    const uint16_t mcol = pal[NUMBER_WATERFALL_COLOURS];
+    w->nmk = nmk;
+    for (int i = 0; i < nmk; i++) lm_mark_cols(sd.marker_pos[i] - (float32_t)cs, &w->mka[i], &w->mkb[i]);
+    w->mcol = w->pal[NUMBER_WATERFALL_COLOURS];
+    return true;
+}
+
+/* compose display row j (0 = top) of a prepared waterfall frame into row[0..LM_W-1] */
+static void lm_wf_compose_row(uint16_t* row, uint16_t j, const lm_wfd_t* w)
+{
+    const uint8_t* line = lm_wf_lines[j];
+    const int off = (int)lm_wf_off[j];
+    const int row_w = (int)w->row_w;
+    for (uint16_t x = 0; x < LM_W; x++) {
+        bool is_mk = false;
+        for (int i = 0; i < w->nmk; i++) {
+            if (w->mka[i] == (int)x || w->mkb[i] == (int)x) { is_mk = true; break; }
+        }
+        uint16_t c;
+        if (is_mk) {
+            c = w->mcol;
+        } else {
+            int ecol = (int)x + w->cs;
+            if (ecol < 0) ecol = -ecol - 1;
+            if (ecol >= row_w) ecol = 2 * row_w - 1 - ecol;
+            int sidx = ecol - off;
+            if (sidx >= 0 && sidx < row_w) {
+                uint8_t cidx = line[sidx];
+                if (cidx > NUMBER_WATERFALL_COLOURS) cidx = NUMBER_WATERFALL_COLOURS;
+                c = w->pal[cidx];
+            } else {
+                c = w->p->bg;
+            }
+        }
+        row[x] = c;
+    }
+}
+
+static void lm_draw_waterfall(uint16_t wy, uint16_t R)
+{
+    const lm_pal_t* p = lm_palette_get();
+    hh_begin();
+    lm_wfd_t w;
+    if (!lm_wf_prepare(&w, R)) {
+        lm_fill(0, wy, LM_W, R, p->bg);
+        if (ts.waterfall.speed == 0) lm_text_c(0, (uint16_t)(wy + ((int)R - 12) / 2), LM_W, "DISABLED", HH_COL_SPEC_DIS, p->bg, HH_F_SMALL);
+        hh_end();
+        return;
+    }
+    const lm_cols_t* C = lm_cols_main();
+    char field[52];
+    const bool dec = (R >= LM_DEC_H) && lm_decoder_field(field, sizeof(field));
+    const uint16_t j0 = (uint16_t)(R - LM_DEC_H);
     UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, wy, R);
     for (uint16_t j = 0; j < R; j++) {
-        const uint8_t* line = lm_wf_lines[j];
-        const int off = (int)lm_wf_off[j];
-        uint16_t* row = lm_rowbuf;
-        for (uint16_t x = 0; x < LM_W; x++) {
-            bool is_mk = false;
-            for (int i = 0; i < nmk; i++) {
-                if (mka[i] == (int)x || mkb[i] == (int)x) { is_mk = true; break; }
-            }
-            uint16_t c;
-            if (is_mk) {
-                c = mcol;
-            } else {
-                int ecol = (int)x + cs;
-                if (ecol < 0) ecol = -ecol - 1;
-                if (ecol >= (int)row_w) ecol = 2 * (int)row_w - 1 - ecol;
-                int sidx = ecol - off;
-                if (sidx >= 0 && sidx < (int)row_w) {
-                    uint8_t cidx = line[sidx];
-                    if (cidx > NUMBER_WATERFALL_COLOURS) cidx = NUMBER_WATERFALL_COLOURS;
-                    c = pal[cidx];
-                } else {
-                    c = p->bg;
-                }
-            }
-            row[x] = c;
-        }
-        UiLcdHy28_BulkPixel_PutBuffer(row, LM_W);
+        lm_wf_compose_row(lm_rowbuf, j, &w);
+        if (dec && j >= j0) lm_dec_overlay_row(lm_rowbuf, LM_W, (int)(j - j0), field, C->dec, 0x0000);
+        UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, LM_W);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+/* only the bottom LM_DEC_H rows of the waterfall (with the decoder text overlaid): used when
+   just the decoded text changed, so the full waterfall does not have to be rewritten */
+static void lm_draw_waterfall_dec_line(uint16_t wy, uint16_t R)
+{
+    lm_wfd_t w;
+    if (R < LM_DEC_H || !lm_wf_prepare(&w, R)) return;
+    const lm_cols_t* C = lm_cols_main();
+    char field[52];
+    const bool dec = lm_decoder_field(field, sizeof(field));
+    const uint16_t y0 = (uint16_t)(wy + R - LM_DEC_H);
+    const uint16_t j0 = (uint16_t)(R - LM_DEC_H);
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, y0, LM_DEC_H);
+    for (uint16_t k = 0; k < LM_DEC_H; k++) {
+        lm_wf_compose_row(lm_rowbuf, (uint16_t)(j0 + k), &w);
+        if (dec) lm_dec_overlay_row(lm_rowbuf, LM_W, (int)k, field, C->dec, 0x0000);
+        UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, LM_W);
     }
     UiLcdHy28_BulkPixel_CloseWrite();
     hh_end();
@@ -6597,32 +6670,103 @@ static void lm_decoder_text(char* out, size_t n, bool* show)
     snprintf(out, n, "%s", start);
 }
 
-/* clear=true: full strip redraw (layout change); clear=false: the text is drawn as a fixed
-   45-char padded field from the very left edge (x=0) over its old pixels in ONE bulk window
-   (lm_text) - no left gap, and no flicker while the decoder updates at audio speed */
-static void lm_draw_decoder(uint16_t y0, bool clear)
+/* 45-char right-aligned decoder field: the decoded text starts at the RIGHT edge of the screen
+   and flows leftwards (a short line has the empty space on the left, not on the right).
+   Also snapshots the text into lm.dec_shown for the change detection of lm_refresh_periodic.
+   Returns true when the decoder line is shown. */
+static bool lm_decoder_field(char* field, size_t nf)
 {
-    const lm_cols_t* C = lm_cols_main();
+    if (nf == 0) return false;
+    field[0] = 0;
     char txt[64];
     bool show;
     lm_decoder_text(txt, sizeof(txt), &show);
     snprintf(lm.dec_shown, sizeof(lm.dec_shown), "%s", txt);
     lm.dec_show_seen = show ? 1 : 0;
+    if (!show) return false;
+    const int maxch = 45;
+    const char* s = txt;
+    int l = (int)strlen(s);
+    if (l > maxch) { s += (l - maxch); l = maxch; }
+    const int n = ((int)nf - 1 < maxch) ? ((int)nf - 1) : maxch;
+    int pad = maxch - l;
+    if (pad > n) pad = n;
+    int k = 0;
+    for (int i = 0; i < pad; i++) field[k++] = ' ';
+    for (int i = 0; i < l && k < n; i++) field[k++] = s[i];
+    while (k < n) field[k++] = ' ';         /* fixed width: overwrites old text in place */
+    field[k] = 0;
+    return true;
+}
+
+/* glyph-pixel mask of one 8 px text row of the decoder field, bit-packed (1 bit per pixel;
+   3 rows x 40 bytes keep the RAM cost tiny) */
+#define LM_DEC_MASK_W ((LM_W + 31) / 32)
+static void lm_dec_glyph_row(uint32_t* m, int rw, const char* field, int jr)
+{
+    const int nw = (rw + 31) / 32;
+    for (int i = 0; i < nw; i++) m[i] = 0;
+    if (jr < 0 || jr >= 8 || field == NULL || nw > LM_DEC_MASK_W) return;
+    const sFONT* cf = UiLcdHy28_Font(HH_F_TINY);
+    if (cf == NULL || cf->table == NULL || cf->BitCount != 1) return;
+    const int gw = (int)cf->Width;              /* 8 px glyph, 7 px advance */
+    if (gw > 8) return;
+    const uint8_t* ch = (const uint8_t*)cf->table;
+    for (int i = 0; field[i] != 0; i++) {
+        const int gx = i * 7;
+        if (gx >= rw) break;
+        unsigned char sym = (unsigned char)field[i];
+        if (sym < 0x20U || sym >= (unsigned)cf->maxCode) sym = ' ';
+        const uint8_t bits = ch[(uint32_t)(sym - 32U) * (uint32_t)cf->Height + (uint32_t)jr];
+        for (int k = 0; k < gw; k++) {
+            const int x = gx + k;
+            if (x < 0 || x >= rw) continue;
+            const uint32_t b = 1u << (x & 31);
+            if ((bits >> (7 - k)) & 1U) m[x >> 5] |= b;
+            else m[x >> 5] &= ~b;
+        }
+    }
+}
+
+static bool lm_dec_bit(const uint32_t* m, int x)
+{
+    return ((m[x >> 5] >> (x & 31)) & 1u) != 0;
+}
+
+/* overlay one row of the 12 px decoder strip onto a waterfall row buffer (transparent overlay:
+   glyph pixels in fg with a 1 px dark outline for contrast, every other pixel stays waterfall).
+   strip_row 0..11; the glyph rows are strip rows 2..9, the outline may reach rows 1 and 10. */
+static uint32_t lm_dec_mc[LM_DEC_MASK_W], lm_dec_mp[LM_DEC_MASK_W], lm_dec_mn[LM_DEC_MASK_W];
+static void lm_dec_overlay_row(uint16_t* row, int rw, int strip_row, const char* field, uint16_t fg, uint16_t outline)
+{
+    if (row == NULL || field == NULL || rw <= 0 || rw > LM_W) return;
+    const int jr = strip_row - 2;
+    if (jr < -1 || jr > 8) return;
+    lm_dec_glyph_row(lm_dec_mc, rw, field, jr);
+    lm_dec_glyph_row(lm_dec_mp, rw, field, jr - 1);
+    lm_dec_glyph_row(lm_dec_mn, rw, field, jr + 1);
+    for (int x = 0; x < rw; x++) {
+        if (lm_dec_bit(lm_dec_mc, x)) { row[x] = fg; continue; }
+        const bool nb = (x > 0 && lm_dec_bit(lm_dec_mc, x - 1)) ||
+                        (x + 1 < rw && lm_dec_bit(lm_dec_mc, x + 1)) ||
+                        lm_dec_bit(lm_dec_mp, x) || lm_dec_bit(lm_dec_mn, x);
+        if (nb) row[x] = outline;
+    }
+}
+
+/* clear=true: full strip redraw (layout change); clear=false: the text is drawn as a fixed
+   45-char padded field from the very left edge (x=0) over its old pixels in ONE bulk window
+   (lm_text) - no left gap, and no flicker while the decoder updates at audio speed.
+   Black strip used under the scope (waterfall off) and for the 3D / disabled waterfall views;
+   over the 2D waterfall the text is overlaid instead (lm_dec_overlay_row). */
+static void lm_draw_decoder(uint16_t y0, bool clear)
+{
+    const lm_cols_t* C = lm_cols_main();
+    char field[52];
+    lm_decoder_field(field, sizeof(field));
     hh_begin();
     if (clear) lm_fill(0, y0, LM_W, LM_DEC_H, C->specbg);
-    {
-        /* right-aligned 45-char line: the decoded text starts at the RIGHT edge of the screen
-           and flows leftwards (a short line has the empty space on the left, not on the right) */
-        char field[52];
-        const char* s = show ? txt : "";
-        int l = (int)strlen(s);
-        if (l > 45) { s += (l - 45); l = 45; }
-        const int pad = 45 - l;
-        for (int i = 0; i < pad; i++) field[i] = ' ';
-        if (l > 0) memcpy(field + pad, s, (size_t)l);
-        field[45] = 0;
-        lm_text(0, (uint16_t)(y0 + 2), field, C->dec, C->specbg, HH_F_TINY);
-    }
+    if (field[0] != 0) lm_text(0, (uint16_t)(y0 + 2), field, C->dec, C->specbg, HH_F_TINY);
     hh_end();
 }
 
@@ -6700,6 +6844,7 @@ static void lm_draw_middle_force(void)
         return;
     }
     const int dec_h = lm_decoder_active() ? LM_DEC_H : 0;
+    const bool dec_over = lm_dec_overlay_mode(&g);
     if (g.scope_on) {
         uint16_t sh = g.scope_h;
         if (dec_h && !g.wf_on) sh = (uint16_t)(sh - dec_h);
@@ -6708,10 +6853,15 @@ static void lm_draw_middle_force(void)
         lm.scope_sig = lm_scope_sig();
     }
     if (g.wf_on) {
-        uint16_t wh = (uint16_t)(g.wfall_h - dec_h);
-        if (UiHandheld_3DModeActive()) lm_draw_waterfall3d(g.wfall_y, wh);
-        else lm_draw_waterfall(g.wfall_y, wh);
-        if (dec_h) lm_draw_decoder((uint16_t)(g.wfall_y + wh), true);
+        if (dec_over) {
+            /* full-height waterfall with the decoder text overlaid on its bottom rows */
+            lm_draw_waterfall(g.wfall_y, g.wfall_h);
+        } else {
+            uint16_t wh = (uint16_t)(g.wfall_h - dec_h);
+            if (UiHandheld_3DModeActive()) lm_draw_waterfall3d(g.wfall_y, wh);
+            else lm_draw_waterfall(g.wfall_y, wh);
+            if (dec_h) lm_draw_decoder((uint16_t)(g.wfall_y + wh), true);
+        }
         lm.wf_line_seen = sd.wfall_line;
     }
     lm_draw_ruler(true);
@@ -6723,6 +6873,7 @@ static void lm_refresh_spectrum(void)
     lm_specgeom_t g;
     lm_spec_geom(&g);
     const int dec_h = lm_decoder_active() ? LM_DEC_H : 0;
+    const bool dec_over = lm_dec_overlay_mode(&g);
     if (g.scope_on) {
         uint32_t ss = lm_scope_sig();
         if (ss != lm.scope_sig) {
@@ -6733,9 +6884,13 @@ static void lm_refresh_spectrum(void)
         }
     }
     if (g.wf_on && sd.wfall_line != lm.wf_line_seen) {
-        uint16_t wh = (uint16_t)(g.wfall_h - dec_h);
-        if (UiHandheld_3DModeActive()) lm_draw_waterfall3d(g.wfall_y, wh);
-        else lm_draw_waterfall(g.wfall_y, wh);
+        if (dec_over) {
+            lm_draw_waterfall(g.wfall_y, g.wfall_h);       /* includes the text overlay */
+        } else {
+            uint16_t wh = (uint16_t)(g.wfall_h - dec_h);
+            if (UiHandheld_3DModeActive()) lm_draw_waterfall3d(g.wfall_y, wh);
+            else lm_draw_waterfall(g.wfall_y, wh);
+        }
         lm.wf_line_seen = sd.wfall_line;
     }
 }
@@ -7545,7 +7700,8 @@ static void lm_refresh_periodic(void)
             if (strcmp(txt, lm.dec_shown) != 0) {
                 lm_specgeom_t g;
                 lm_spec_geom(&g);
-                lm_draw_decoder(lm_decoder_y(&g), false);
+                if (lm_dec_overlay_mode(&g)) lm_draw_waterfall_dec_line(g.wfall_y, g.wfall_h);
+                else lm_draw_decoder(lm_decoder_y(&g), false);
             }
         }
     }
