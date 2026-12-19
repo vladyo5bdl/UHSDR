@@ -3101,114 +3101,84 @@ static void UiLcdHy28_TouchscreenReadData(uint16_t* x_p,uint16_t* y_p)
     *y_p = (xpt_response[3] << 8 | xpt_response[4]) >> 3;
 
 }
-#define HIRES_TOUCH_MaxDelta 2
-#define HIRES_TOUCH_MaxFocus 4
+/* touch sample filter: resistive panels give noisy raw readings on light touches. Two
+   consecutive samples closer than TOUCH_MAX_DELTA (raw counts, 12 bit) are accepted and
+   averaged; a noisier contact restarts the sample cluster, and after TOUCH_MAX_ATTEMPTS
+   samples the cluster average is accepted regardless, so every press registers.
+   (The old delta/focus filter mixed X and Y in the predictor and required a 2/4 count
+   tolerance, so it rejected most light touches.) */
+#define TOUCH_MAX_DELTA       24    /* max raw X/Y change between two consecutive samples */
+#define TOUCH_MAX_ATTEMPTS    5     /* accept the average after this many samples at the latest */
 
 void UiLcdHy28_TouchscreenReadCoordinates()
 {
-
     /*
     statemachine stati:
     TP_DATASETS_NONE = no touchscreen action detected
-    TP_DATASETS_WAIT 1 = first touchscreen press
-    >1 = x times valid data available
+    TP_DATASETS_WAIT 1 = first touchscreen press (collecting samples)
+    TP_DATASETS_VALID = coordinates ready (hr_x/hr_y)
     TP_DATASETS_PROCESSED 0xff = data was already processed by calling function
      */
-
-
-	if(mchf_touchscreen.state < TP_DATASETS_VALID)	// no valid data ready or data ready to process
-	{
-		if(mchf_touchscreen.state > TP_DATASETS_NONE && mchf_touchscreen.state < TP_DATASETS_VALID)	// first pass finished, get data
-		{
-
-			UiLcdHy28_TouchscreenReadData(&mchf_touchscreen.xraw,&mchf_touchscreen.yraw);
-
-			//delta/focus algorithm for filtering the noise from touch panel data
-			//based on LM8300/LM8500 datasheet
-
-			//first calculating the delta algorithm
-
-			int16_t TS_dx,TS_dy, TS_predicted_x, TS_predicted_y, NewDeltaX, NewDeltaY;
-			TS_dx=mchf_touchscreen.xraw_m1-mchf_touchscreen.xraw_m2;
-			TS_dy=mchf_touchscreen.yraw_m1-mchf_touchscreen.yraw_m2;
-			TS_predicted_x=mchf_touchscreen.yraw_m1+TS_dx;
-			TS_predicted_y=mchf_touchscreen.yraw_m1+TS_dy;
-
-			NewDeltaX=TS_predicted_x-mchf_touchscreen.xraw;
-			NewDeltaY=TS_predicted_y-mchf_touchscreen.yraw;
-
-			if(NewDeltaX<0)
-				NewDeltaX=-NewDeltaX;
-
-			if(NewDeltaY<0)
-				NewDeltaX=-NewDeltaY;
-
-			if((NewDeltaX<=HIRES_TOUCH_MaxDelta) && (NewDeltaY<=HIRES_TOUCH_MaxDelta))
-			{
-
-				//ok, the delta algorithm filtered out spikes and the bigger noise
-				//now we perform focus algorithm
-
-				NewDeltaX=mchf_touchscreen.focus_xprev-mchf_touchscreen.xraw;
-				NewDeltaY=mchf_touchscreen.focus_yprev-mchf_touchscreen.yraw;
-
-				if(NewDeltaX<0)
-					NewDeltaX=-NewDeltaX;
-
-				if(NewDeltaY<0)
-					NewDeltaX=-NewDeltaY;
-
-				if((NewDeltaX<=HIRES_TOUCH_MaxFocus) && (NewDeltaY<=HIRES_TOUCH_MaxFocus))
-				{
-					mchf_touchscreen.xraw=mchf_touchscreen.focus_xprev;
-					mchf_touchscreen.yraw=mchf_touchscreen.focus_yprev;
-				}
-				else
-				{
-					mchf_touchscreen.focus_xprev=mchf_touchscreen.xraw;
-					mchf_touchscreen.focus_yprev=mchf_touchscreen.yraw;
-				}
-
-
-				mchf_touchscreen.state=TP_DATASETS_VALID;
-
-				int32_t x,y;
-
-				x=mchf_touchscreen.xraw;
-				y=mchf_touchscreen.yraw;
-
-				int32_t xn,yn;
-				//transforming the coordinates by calibration coefficients calculated in touchscreen calibration
-				//see the UiDriver_TouchscreenCalibration
-				//xn=Ax+By+C
-				//yn=Dx+Ey+F
-				//all coefficients are in format 16.16
-				xn=mchf_touchscreen.cal[0]*x+mchf_touchscreen.cal[1]*y+mchf_touchscreen.cal[2];
-				yn=mchf_touchscreen.cal[3]*x+mchf_touchscreen.cal[4]*y+mchf_touchscreen.cal[5];
-
-				xn>>=16;
-				yn>>=16;
-
-				mchf_touchscreen.hr_x=(int16_t)xn;
-				mchf_touchscreen.hr_y=(int16_t)yn;
-
-
-			}
-			else
-			{
-				mchf_touchscreen.xraw_m2=mchf_touchscreen.xraw_m1;
-				mchf_touchscreen.yraw_m2=mchf_touchscreen.yraw_m1;
-				mchf_touchscreen.xraw_m1=mchf_touchscreen.xraw;
-				mchf_touchscreen.yraw_m1=mchf_touchscreen.yraw;
-				mchf_touchscreen.state = TP_DATASETS_WAIT;
-			}
+    if (mchf_touchscreen.state < TP_DATASETS_VALID)	// no valid data ready or data ready to process
+    {
+        UiLcdHy28_TouchscreenReadData(&mchf_touchscreen.xraw, &mchf_touchscreen.yraw);
+        const int32_t x = mchf_touchscreen.xraw;
+        const int32_t y = mchf_touchscreen.yraw;
+        if (mchf_touchscreen.state == TP_DATASETS_NONE)
+        {
+            /* first sample of this press: start a new sample cluster */
+            mchf_touchscreen.focus_xprev = (int16_t)x;
+            mchf_touchscreen.focus_yprev = (int16_t)y;
+            mchf_touchscreen.xraw_m1 = (int16_t)x;      // cluster sum X
+            mchf_touchscreen.yraw_m1 = (int16_t)y;      // cluster sum Y
+            mchf_touchscreen.xraw_m2 = 1;               // cluster count
+            mchf_touchscreen.yraw_m2 = 1;               // attempts
+            mchf_touchscreen.state = TP_DATASETS_WAIT;
+            return;
+        }
+        int32_t sumx = mchf_touchscreen.xraw_m1;
+        int32_t sumy = mchf_touchscreen.yraw_m1;
+        int32_t cnt  = mchf_touchscreen.xraw_m2;
+        int32_t att  = mchf_touchscreen.yraw_m2;
+        int32_t dx = x - (int32_t)mchf_touchscreen.focus_xprev;
+        int32_t dy = y - (int32_t)mchf_touchscreen.focus_yprev;
+        if (dx < 0) dx = -dx;
+        if (dy < 0) dy = -dy;
+        const bool stable = (dx <= TOUCH_MAX_DELTA) && (dy <= TOUCH_MAX_DELTA);
+        if (stable && cnt > 0)
+        {
+            sumx += x;
+            sumy += y;
+            cnt++;
         }
         else
         {
-        	mchf_touchscreen.state = TP_DATASETS_WAIT;		// restart machine
+            /* outlier (light touch jitter): restart the cluster from this sample */
+            sumx = x;
+            sumy = y;
+            cnt = 1;
         }
+        att++;
+        mchf_touchscreen.focus_xprev = (int16_t)x;
+        mchf_touchscreen.focus_yprev = (int16_t)y;
+        mchf_touchscreen.xraw_m1 = (int16_t)sumx;       // sums fit int16: 5 * 4095
+        mchf_touchscreen.yraw_m1 = (int16_t)sumy;
+        mchf_touchscreen.xraw_m2 = (int16_t)cnt;
+        mchf_touchscreen.yraw_m2 = (int16_t)att;
+        if (!(stable && cnt >= 2) && att < TOUCH_MAX_ATTEMPTS)
+            return;                                     /* need more samples */
+        /* accept the cluster average (2+ agreeing samples, or the latest samples after
+           TOUCH_MAX_ATTEMPTS attempts) */
+        const int32_t fx = (cnt > 0) ? (sumx / cnt) : x;
+        const int32_t fy = (cnt > 0) ? (sumy / cnt) : y;
+        int32_t xn = mchf_touchscreen.cal[0] * fx + mchf_touchscreen.cal[1] * fy + mchf_touchscreen.cal[2];
+        int32_t yn = mchf_touchscreen.cal[3] * fx + mchf_touchscreen.cal[4] * fy + mchf_touchscreen.cal[5];
+        xn >>= 16;
+        yn >>= 16;
+        mchf_touchscreen.hr_x = (int16_t)xn;
+        mchf_touchscreen.hr_y = (int16_t)yn;
+        mchf_touchscreen.state = TP_DATASETS_VALID;
     }
-
 }
 
 bool UiLcdHy28_TouchscreenPresenceDetection()
