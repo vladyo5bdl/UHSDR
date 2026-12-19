@@ -1162,6 +1162,14 @@ static void UiSpectrum_DrawWaterfall(void)
 
     if(!sd.wfall_line_update)                               // if it's count is zero, it's time to move the waterfall up
     {
+        if (UiHandheld_ClassicDrawBlocked())
+        {
+            /* modern/handheld screen owns the display: the engine's classic waterfall LCD calls
+               are swallowed anyway and the modern renderer draws the waterfall from the ring
+               buffer itself. Skip composing the classic pixel rows (52 x 320) - this code runs
+               on every waterfall line and only slows the main loop / the FFT state machine. */
+            return;
+        }
         if (UiHandheld_3DModeActive() && !UiHandheld_IsActive() && !UiModern_IsActive() && UiHandheld_Draw3DClassic())
         {
             /* classic screen with the 3D waterfall view: the new line is in the ring buffer now,

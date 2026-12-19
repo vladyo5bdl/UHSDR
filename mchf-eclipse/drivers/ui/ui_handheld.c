@@ -6048,7 +6048,8 @@ static bool lm_dec_overlay_mode(const lm_specgeom_t* g)
 }
 
 static bool lm_decoder_field(char* field, size_t nf);
-static void lm_dec_overlay_row(uint16_t* row, int rw, int strip_row, const char* field, uint16_t fg, uint16_t outline);
+static void lm_dec_prepare_masks(const char* field);
+static void lm_dec_overlay_row(uint16_t* row, int rw, int strip_row, uint16_t fg, uint16_t outline);
 
 /* Tuning line fixed in the middle (same rule as the handheld screen, 320 wide): the spectrum
    views are centred on sd.marker_pos[0]. Returns the engine columns to shift. */
@@ -6505,11 +6506,12 @@ static void lm_draw_waterfall(uint16_t wy, uint16_t R)
     const lm_cols_t* C = lm_cols_main();
     char field[52];
     const bool dec = (R >= LM_DEC_H) && lm_decoder_field(field, sizeof(field));
+    if (dec) lm_dec_prepare_masks(field);
     const uint16_t j0 = (uint16_t)(R - LM_DEC_H);
     UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, wy, R);
     for (uint16_t j = 0; j < R; j++) {
         lm_wf_compose_row(lm_rowbuf, j, &w);
-        if (dec && j >= j0) lm_dec_overlay_row(lm_rowbuf, LM_W, (int)(j - j0), field, C->dec, 0x0000);
+        if (dec && j >= j0) lm_dec_overlay_row(lm_rowbuf, LM_W, (int)(j - j0), C->dec, 0x0000);
         UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, LM_W);
     }
     UiLcdHy28_BulkPixel_CloseWrite();
@@ -6525,13 +6527,14 @@ static void lm_draw_waterfall_dec_line(uint16_t wy, uint16_t R)
     const lm_cols_t* C = lm_cols_main();
     char field[52];
     const bool dec = lm_decoder_field(field, sizeof(field));
+    if (dec) lm_dec_prepare_masks(field);
     const uint16_t y0 = (uint16_t)(wy + R - LM_DEC_H);
     const uint16_t j0 = (uint16_t)(R - LM_DEC_H);
     hh_begin();
     UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, y0, LM_DEC_H);
     for (uint16_t k = 0; k < LM_DEC_H; k++) {
         lm_wf_compose_row(lm_rowbuf, (uint16_t)(j0 + k), &w);
-        if (dec) lm_dec_overlay_row(lm_rowbuf, LM_W, (int)k, field, C->dec, 0x0000);
+        if (dec) lm_dec_overlay_row(lm_rowbuf, LM_W, (int)k, C->dec, 0x0000);
         UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, LM_W);
     }
     UiLcdHy28_BulkPixel_CloseWrite();
@@ -6763,23 +6766,33 @@ static bool lm_dec_bit(const uint32_t* m, int x)
     return ((m[x >> 5] >> (x & 31)) & 1u) != 0;
 }
 
+/* glyph masks of the 8 text rows of the decoder line, built once per draw (lm_dec_prepare_masks)
+   and reused for every overlaid strip row */
+static uint32_t lm_dec_mrows[8][LM_DEC_MASK_W];
+static const uint32_t lm_dec_mzero[LM_DEC_MASK_W];      /* all zero: row outside the glyph area */
+
+static void lm_dec_prepare_masks(const char* field)
+{
+    if (field == NULL) field = "";
+    for (int jr = 0; jr < 8; jr++) lm_dec_glyph_row(lm_dec_mrows[jr], LM_W, field, jr);
+}
+
 /* overlay one row of the 12 px decoder strip onto a waterfall row buffer (transparent overlay:
    glyph pixels in fg with a 1 px dark outline for contrast, every other pixel stays waterfall).
    strip_row 0..11; the glyph rows are strip rows 2..9, the outline may reach rows 1 and 10. */
-static uint32_t lm_dec_mc[LM_DEC_MASK_W], lm_dec_mp[LM_DEC_MASK_W], lm_dec_mn[LM_DEC_MASK_W];
-static void lm_dec_overlay_row(uint16_t* row, int rw, int strip_row, const char* field, uint16_t fg, uint16_t outline)
+static void lm_dec_overlay_row(uint16_t* row, int rw, int strip_row, uint16_t fg, uint16_t outline)
 {
-    if (row == NULL || field == NULL || rw <= 0 || rw > LM_W) return;
+    if (row == NULL || rw <= 0 || rw > LM_W) return;
     const int jr = strip_row - 2;
     if (jr < -1 || jr > 8) return;
-    lm_dec_glyph_row(lm_dec_mc, rw, field, jr);
-    lm_dec_glyph_row(lm_dec_mp, rw, field, jr - 1);
-    lm_dec_glyph_row(lm_dec_mn, rw, field, jr + 1);
+    const uint32_t* mc = (jr >= 0 && jr < 8) ? lm_dec_mrows[jr] : lm_dec_mzero;
+    const uint32_t* mp = (jr - 1 >= 0 && jr - 1 < 8) ? lm_dec_mrows[jr - 1] : lm_dec_mzero;
+    const uint32_t* mn = (jr + 1 >= 0 && jr + 1 < 8) ? lm_dec_mrows[jr + 1] : lm_dec_mzero;
     for (int x = 0; x < rw; x++) {
-        if (lm_dec_bit(lm_dec_mc, x)) { row[x] = fg; continue; }
-        const bool nb = (x > 0 && lm_dec_bit(lm_dec_mc, x - 1)) ||
-                        (x + 1 < rw && lm_dec_bit(lm_dec_mc, x + 1)) ||
-                        lm_dec_bit(lm_dec_mp, x) || lm_dec_bit(lm_dec_mn, x);
+        if (lm_dec_bit(mc, x)) { row[x] = fg; continue; }
+        const bool nb = (x > 0 && lm_dec_bit(mc, x - 1)) ||
+                        (x + 1 < rw && lm_dec_bit(mc, x + 1)) ||
+                        lm_dec_bit(mp, x) || lm_dec_bit(mn, x);
         if (nb) row[x] = outline;
     }
 }

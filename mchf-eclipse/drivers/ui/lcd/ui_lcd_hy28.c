@@ -15,6 +15,7 @@
 // Common
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "uhsdr_board.h"
 #include "uhsdr_board_config.h"
@@ -1356,9 +1357,22 @@ inline void UiLcdHy28_BulkPixel_PutBuffer(uint16_t* pixel_buffer, uint32_t len)
     // interface (memory to memory DMA)
     if(UiLcdHy28_SpiDisplayUsed())         // SPI enabled?
     {
-        for (uint32_t idx = 0; idx < len; idx++)
+        /* bulk copy into the DMA double buffer (chunks up to the 512 pixel buffer size)
+           instead of one function call per pixel - the waterfall/scope redraw a full frame
+           per update, so this runs tens of thousands of times per second */
+        uint32_t idx = 0;
+        while (idx < len)
         {
-            UiLcdHy28_BulkPixel_Put(pixel_buffer[idx]);
+            uint32_t space = (uint32_t)PIXELBUFFERSIZE - (uint32_t)pixelcount;
+            uint32_t n = len - idx;
+            if (n > space) n = space;
+            memcpy(&pixelbuffer[pixelbufidx][pixelcount], &pixel_buffer[idx], n * sizeof(uint16_t));
+            pixelcount = (uint16_t)(pixelcount + n);
+            idx += n;
+            if (pixelcount == PIXELBUFFERSIZE)
+            {
+                UiLcdHy28_BulkPixel_BufferFlush();
+            }
         }
     }
     else
