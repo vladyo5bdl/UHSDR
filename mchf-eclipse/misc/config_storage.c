@@ -20,6 +20,7 @@
 #include "ui_configuration.h"
 #include "serial_eeprom.h"
 #include "uhsdr_flash.h"
+#include "ui_swclock.h"
 
 static uint8_t config_ramcache[MAX_VAR_ADDR*2+2];
 
@@ -73,7 +74,9 @@ void ConfigStorage_CopySerial2Flash(void)
 #define CONFIG_BACKUP_FLASH_ADDRESS  0x080E0000UL   /* free 128 KB sector 11 */
 #define CONFIG_BACKUP_SECTOR         11
 #define CONFIG_BACKUP_MAGIC          0x4B434142UL   /* "BACK" */
-#define CONFIG_BACKUP_VERSION        1u
+#define CONFIG_BACKUP_VERSION        2u             /* v2: header has 32 bytes and carries the UTC date/time */
+#define CONFIG_BACKUP_HDR_WORDS      8u
+#define CONFIG_BACKUP_HDR_SIZE       (CONFIG_BACKUP_HDR_WORDS * 4u)    /* 32 bytes */
 #define CONFIG_BACKUP_SIZE           (2u * PAGE_SIZE)   /* both config pages: 32 KB */
 
 static uint32_t ConfigStorage_BackupHash(const uint8_t* p, uint32_t len)
@@ -87,6 +90,53 @@ static uint32_t ConfigStorage_BackupHash(const uint8_t* p, uint32_t len)
     return h;
 }
 
+/* Optional built-in config image (personalised firmware build only): a 32 KB image of the two
+   config pages (same layout as the flash-backup payload) linked into the firmware as const
+   data, plus its FNV-1a hash and the date string shown in the menu. A build that provides the
+   symbols (a generated ui_personal_cfg.c) gets it offered by "Restore Config" when no flash
+   backup exists; normal builds leave the weak references undefined (NULL) and nothing changes. */
+extern const uint8_t  ui_personal_cfg_image[] __attribute__((weak));
+extern const uint32_t ui_personal_cfg_hash __attribute__((weak));
+extern const char     ui_personal_cfg_date[] __attribute__((weak));
+
+static bool ConfigStorage_EmbeddedCfgPresent(void)
+{
+    /* weak-undefined symbols resolve to address 0: the pointers are NULL in a normal build */
+    const void* pimg = (const void*)ui_personal_cfg_image;
+    const void* phash = (const void*)&ui_personal_cfg_hash;
+    const void* pdate = (const void*)ui_personal_cfg_date;
+    return pimg != NULL && phash != NULL && pdate != NULL;
+}
+
+/* date/time the backup was made (UTC clock): "DD.MM.YYYY HH:MM"; false when no valid backup
+   (falls back to the built-in config image of a personalised build) */
+bool ConfigStorage_FlashBackupDate(char* out, size_t n)
+{
+    if (out != NULL && n > 0) out[0] = 0;
+    if (!ConfigStorage_FlashBackupValid())
+    {
+        if (ConfigStorage_EmbeddedCfgPresent())
+        {
+            if (out != NULL && n > 0) snprintf(out, n, "%s", ui_personal_cfg_date);
+            return true;
+        }
+        return false;
+    }
+    const uint32_t* h = (const uint32_t*)CONFIG_BACKUP_FLASH_ADDRESS;
+    const uint32_t w4 = h[4];
+    const uint32_t w5 = h[5];
+    const unsigned year = w4 & 0xFFFFu;
+    const unsigned month = (w4 >> 16) & 0xFFu;
+    const unsigned day = (w4 >> 24) & 0xFFu;
+    const unsigned hour = w5 & 0xFFu;
+    const unsigned minute = (w5 >> 8) & 0xFFu;
+    if (out != NULL && n > 0)
+    {
+        snprintf(out, n, "%02u.%02u.%04u %02u:%02u", day, month, year, hour, minute);
+    }
+    return true;
+}
+
 bool ConfigStorage_FlashBackupValid(void)
 {
     const uint32_t* h = (const uint32_t*)CONFIG_BACKUP_FLASH_ADDRESS;
@@ -94,7 +144,7 @@ bool ConfigStorage_FlashBackupValid(void)
     {
         return false;
     }
-    return h[3] == ConfigStorage_BackupHash((const uint8_t*)(CONFIG_BACKUP_FLASH_ADDRESS + 16u), CONFIG_BACKUP_SIZE);
+    return h[3] == ConfigStorage_BackupHash((const uint8_t*)(CONFIG_BACKUP_FLASH_ADDRESS + CONFIG_BACKUP_HDR_SIZE), CONFIG_BACKUP_SIZE);
 }
 
 bool ConfigStorage_FlashBackupSave(void)
@@ -102,6 +152,10 @@ bool ConfigStorage_FlashBackupSave(void)
     FLASH_EraseInitTypeDef erase;
     uint32_t sectorError = 0;
     bool ok = true;
+    uint16_t year = 0;
+    uint8_t month = 0, day = 0, hour = 0, minute = 0, second = 0;
+
+    UiSwClock_GetUtc(&year, &month, &day, &hour, &minute, &second);
 
     HAL_FLASH_Unlock();
     erase.TypeErase = FLASH_TYPEERASE_SECTORS;
@@ -113,16 +167,21 @@ bool ConfigStorage_FlashBackupSave(void)
         HAL_FLASH_Lock();
         return false;
     }
-    const uint32_t hdr[4] = { CONFIG_BACKUP_MAGIC, CONFIG_BACKUP_VERSION, CONFIG_BACKUP_SIZE,
-                              ConfigStorage_BackupHash((const uint8_t*)EEPROM_START_ADDRESS, CONFIG_BACKUP_SIZE) };
-    for (uint32_t i = 0; i < 4u && ok; i++)
+    const uint32_t hdr[CONFIG_BACKUP_HDR_WORDS] = {
+        CONFIG_BACKUP_MAGIC, CONFIG_BACKUP_VERSION, CONFIG_BACKUP_SIZE,
+        ConfigStorage_BackupHash((const uint8_t*)EEPROM_START_ADDRESS, CONFIG_BACKUP_SIZE),
+        ((uint32_t)year & 0xFFFFu) | ((uint32_t)month << 16) | ((uint32_t)day << 24),
+        ((uint32_t)hour) | ((uint32_t)minute << 8) | ((uint32_t)second << 16),
+        0, 0
+    };
+    for (uint32_t i = 0; i < CONFIG_BACKUP_HDR_WORDS && ok; i++)
     {
         ok = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, CONFIG_BACKUP_FLASH_ADDRESS + i * 4u, hdr[i]) == HAL_OK;
     }
     const uint32_t* src = (const uint32_t*)EEPROM_START_ADDRESS;
     for (uint32_t i = 0; i < CONFIG_BACKUP_SIZE / 4u && ok; i++)
     {
-        ok = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, CONFIG_BACKUP_FLASH_ADDRESS + 16u + i * 4u, src[i]) == HAL_OK;
+        ok = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, CONFIG_BACKUP_FLASH_ADDRESS + CONFIG_BACKUP_HDR_SIZE + i * 4u, src[i]) == HAL_OK;
     }
     HAL_FLASH_Lock();
     return ok;
@@ -133,8 +192,17 @@ bool ConfigStorage_FlashBackupRestore(void)
     FLASH_EraseInitTypeDef erase;
     uint32_t sectorError = 0;
     bool ok = true;
+    const uint8_t* payload = NULL;
 
-    if (!ConfigStorage_FlashBackupValid())
+    if (ConfigStorage_FlashBackupValid())
+    {
+        payload = (const uint8_t*)(CONFIG_BACKUP_FLASH_ADDRESS + CONFIG_BACKUP_HDR_SIZE);
+    }
+    else if (ConfigStorage_EmbeddedCfgPresent() && ConfigStorage_BackupHash(ui_personal_cfg_image, CONFIG_BACKUP_SIZE) == ui_personal_cfg_hash)
+    {
+        payload = ui_personal_cfg_image;            /* personalised build: built-in config image */
+    }
+    else
     {
         return false;
     }
@@ -148,7 +216,7 @@ bool ConfigStorage_FlashBackupRestore(void)
         HAL_FLASH_Lock();
         return false;
     }
-    const uint32_t* src = (const uint32_t*)(CONFIG_BACKUP_FLASH_ADDRESS + 16u);
+    const uint32_t* src = (const uint32_t*)payload;
     for (uint32_t i = 0; i < CONFIG_BACKUP_SIZE / 4u && ok; i++)
     {
         ok = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, EEPROM_START_ADDRESS + i * 4u, src[i]) == HAL_OK;

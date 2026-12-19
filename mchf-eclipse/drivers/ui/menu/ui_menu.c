@@ -2769,7 +2769,16 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
       	  switch(test)
       	  {
       		case 0:
-          	  txt_ptr = "press DEFLT";
+      		{
+      		    /* flash-config radio with a valid backup: show when it was made ("DD.MM.YYYY HH:MM") */
+      		    static char bkdate[24];
+      		    clr = White;
+      		    txt_ptr = "press DEFLT";
+      		    if (ts.configstore_in_use == CONFIGSTORE_IN_USE_FLASH && ConfigStorage_FlashBackupDate(bkdate, sizeof(bkdate)))
+      		    {
+      		        txt_ptr = bkdate;
+      		    }
+      		}
           	  break;
       		case 10:
           	  UiMenu_DisplayValue("    Working",Red,pos);
@@ -2807,15 +2816,27 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
       	  switch(test)
       	  {
       		case 0:
-          	  if (ts.configstore_in_use == CONFIGSTORE_IN_USE_FLASH && !ConfigStorage_FlashBackupValid())
-          	  {
-          	      txt_ptr = "no backup";
-          	      clr = Red;
-          	  }
-          	  else
-          	  {
-          	      txt_ptr = "press DEFLT";
-          	  }
+      		{
+      		    /* flash-config radio: show the date of the backup that would be restored */
+      		    static char bkdate[24];
+      		    clr = White;
+      		    if (ts.configstore_in_use == CONFIGSTORE_IN_USE_FLASH)
+      		    {
+      		        if (ConfigStorage_FlashBackupDate(bkdate, sizeof(bkdate)))
+      		        {
+      		            txt_ptr = bkdate;
+      		        }
+      		        else
+      		        {
+      		            txt_ptr = "no backup";
+      		            clr = Red;
+      		        }
+      		    }
+      		    else
+      		    {
+      		        txt_ptr = "press DEFLT";
+      		    }
+      		}
           	  break;
       		case 10:
           	  UiMenu_DisplayValue("    Working",Red,pos);

@@ -34,6 +34,8 @@ void ConfigStorage_CopySerial2Flash(void);
 bool ConfigStorage_FlashBackupValid(void);
 bool ConfigStorage_FlashBackupSave(void);
 bool ConfigStorage_FlashBackupRestore(void);
+/* UTC date/time of the stored backup as "DD.MM.YYYY HH:MM"; false when there is no valid backup */
+bool ConfigStorage_FlashBackupDate(char* out, size_t n);
 
 void ConfigStorage_CopySerial2RAMCache(void);
 uint16_t ConfigStorage_CopyRAMCache2Serial(void);
