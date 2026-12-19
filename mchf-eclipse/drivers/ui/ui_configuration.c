@@ -410,6 +410,8 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     /* modern main screen BRT / CON pills: backlight level (12-step ladder) + gamma/contrast preset */
     { ConfigEntry_UInt8, EEPROM_MODERN_BRIGHT, &ts.lcd_backlight_brightness, 0, 0, LCD_BRIGHTNESS_LEVEL_MAX },
     { ConfigEntry_UInt8, EEPROM_MODERN_GAMMA, &ts.lcd_gamma_preset, 0, 0, 2 },
+    /* Display menu "LCD SPI Fast": LCD SPI clock /2 (21 MHz) instead of /4 (10.5 MHz), default OFF */
+    { ConfigEntry_UInt8, EEPROM_LCD_SPI_FAST, &ts.lcd_spi_fast, 0, 0, 1 },
     // the entry below MUST be the last entry, and only at the last position Stop is allowed
     {
         ConfigEntry_Stop

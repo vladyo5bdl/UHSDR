@@ -963,6 +963,8 @@ void UiDriver_Init()
 
 	// CON pill: apply the stored LCD gamma/contrast preset (display init ran before the config load)
 	UiLcdHy28_SetGammaPreset(ts.lcd_gamma_preset);
+	// "LCD SPI Fast": apply the stored LCD SPI clock (/2 fast or /4 default)
+	UiLcdHy28_SetSpiFast(ts.lcd_spi_fast);
 
 	// set the encoders to their default values
 

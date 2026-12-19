@@ -765,7 +765,10 @@ void		UiConfiguration_UpdateMacroCap(void);
 #define EEPROM_MODERN_BRIGHT                         913
 #define EEPROM_MODERN_GAMMA                          914
 
-#define EEPROM_FIRST_UNUSED                          915  // change this if new value ids are introduced, must be correct at any time
+/* Display menu "LCD SPI Fast": LCD SPI clock /2 (21 MHz) instead of /4 (10.5 MHz), 0 = OFF default */
+#define EEPROM_LCD_SPI_FAST                          915
+
+#define EEPROM_FIRST_UNUSED                          916  // change this if new value ids are introduced, must be correct at any time
 
 #define MAX_VAR_ADDR (EEPROM_FIRST_UNUSED - 1)
 

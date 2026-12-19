@@ -3721,7 +3721,8 @@ void UiHandheld_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
         return;
     }
 
-    /* top bar pills: PWR = cycle TX power, band/mode = band chooser, VFO = swap VFO A/B */
+    /* top bar pills: PWR = cycle TX power, band/mode = band chooser, VFO = swap VFO A/B
+       (long press on VFO = open the classic menu, the touch-only way out of handheld mode) */
     if (py < HH_TOP_H) {
         hh_top_layout();
         for (int i = 0; i < (int)hh_tb.n; i++) {
@@ -3736,7 +3737,11 @@ void UiHandheld_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
                     hh_band_open();
                     break;
                 case HH_TP_VFO:
-                    if (!long_press) {
+                    if (long_press) {
+                        /* classic menu (drawn in landscape, like F1): Display -> "Handheld mode"
+                           OFF, leave the menu -> back to the landscape main screen */
+                        UiDriver_ToggleMenuMode();
+                    } else {
                         UiAction_ToggleVfoAB();
                         hh_draw_freq();
                     }
@@ -16191,10 +16196,12 @@ void UiModern_Tick(void)
         return;
     }
     uint32_t now = ts.sysclock;
-    if ((uint32_t)(now - lm.last_spec_tick) >= 4U) {
-        lm.last_spec_tick = now;
-        lm_refresh_spectrum();
-    }
+    /* poll on every pass: lm_refresh_spectrum() only compares cheap signatures and draws when the
+       engine produced a new scope frame / waterfall line. The old 40 ms gate (>= 4 sysclock ticks)
+       capped the modern waterfall at ~25 lines/s and made it visibly slower than the classic screen
+       (which draws every line as soon as the engine has it). */
+    lm.last_spec_tick = now;
+    lm_refresh_spectrum();
     if ((uint32_t)(now - lm.last_tick) < 8U) {
         return;
     }

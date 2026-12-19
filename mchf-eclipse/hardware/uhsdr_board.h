@@ -786,6 +786,7 @@ typedef struct TransceiverState
     uint8_t cw_beacon_slot; // CW beacon (modern UI CW BEACON page): CW MESSAGES slot 0..5 (EEPROM id 911)
     uint8_t cw_beacon_int_idx; // CW beacon interval index 0..4 = 1/3/5/10/15 minutes (EEPROM id 912)
     uint8_t lcd_gamma_preset; // modern UI CON pill: LCD gamma/contrast preset 0 = STD, 1 = HIGH, 2 = LOW (EEPROM id 914)
+    uint8_t lcd_spi_fast; // Display menu "LCD SPI Fast": LCD SPI clock /2 (21 MHz) instead of /4 (10.5 MHz) for faster waterfall/scope redraws, experimental (EEPROM id 915)
     bool codec_present; // we detected a working codec
     bool codecWM8731_Audio_present; // we detected a working codec
     bool codecCS4270_present; // we detected a working codec

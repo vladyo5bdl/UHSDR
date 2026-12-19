@@ -1861,6 +1861,16 @@ void UiSpectrum_Redraw()
             }
         }
         UiSpectrum_RedrawSpectrum();
+        /* modern landscape / handheld screens draw from the engine data themselves and swallow
+           the classic LCD calls. When a scope/waterfall update is due, finish the whole FFT state
+           machine in this pass instead of spreading it over 6 main-loop passes: the data is then
+           ready for the renderer in the same pass and a blocking frame transfer cannot delay the
+           next line */
+        if ((UiModern_IsActive() || UiHandheld_IsActive()) && sd.RedrawType != 0) {
+            for (int i = 0; i < 8 && sd.state != 0; i++) {
+                UiSpectrum_RedrawSpectrum();
+            }
+        }
     }
 }
 

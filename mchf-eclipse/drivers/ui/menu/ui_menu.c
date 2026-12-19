@@ -3039,6 +3039,12 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
         if (var_change) UiLcdHy28_SetGammaPreset(ts.lcd_gamma_preset);
         snprintf(options, 32, "%s", UiDriver_ContrastLabel());
     }
+    else if (select==MENU_LCD_SPI_FAST) {
+        /* LCD SPI clock: OFF = /4 (10.5 MHz), ON = /2 (21 MHz) - halves waterfall/scope transfer time */
+        var_change = UiDriverMenuItemChangeEnableOnOff(var, mode, &ts.lcd_spi_fast, 0, options, &clr);
+        if (var_change) UiLcdHy28_SetSpiFast(ts.lcd_spi_fast);
+        clr = White;
+    }
 //    case CONFIG_VOLTMETER_CALIBRATION:      // Voltmeter calibration
 	else if(select==CONFIG_VOLTMETER_CALIBRATION)
 	{

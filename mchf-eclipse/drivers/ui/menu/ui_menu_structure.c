@@ -209,6 +209,7 @@ const MenuDescriptor displayGroup[] =
     { MENU_DISPLAY, MENU_ITEM, CONFIG_LCD_AUTO_DIMM_BRIGHT, NULL, "Dimming level", UiMenuDesc("") },
     { MENU_DISPLAY, MENU_ITEM, MENU_LCD_BRIGHTNESS, NULL, "LCD Brightness", UiMenuDesc("Normal LCD backlight brightness: 100 88 81 75 69 63 50 38 25 13 6 OFF (16-step backlight PWM, 6.25% steps)") },
     { MENU_DISPLAY, MENU_ITEM, MENU_LCD_CONTRAST, NULL, "LCD Contrast", UiMenuDesc("LCD gamma/contrast preset: STD factory, HIGH/LOW raise/lower the gamma amplitude (ILI9325/9328 panel, experimental)") },
+    { MENU_DISPLAY, MENU_ITEM, MENU_LCD_SPI_FAST, NULL, "LCD SPI Fast", UiMenuDesc("LCD SPI clock ON = 21 MHz (/2), OFF = 10.5 MHz (/4). ON halves the time the waterfall and scope frames take to reach the panel (faster modern waterfall). Experimental: if the display shows artifacts or noise, switch it back OFF.") },
     { MENU_DISPLAY, MENU_ITEM, MENU_CW_DECODER_SNAP_ENABLE, NULL,"Show Tune Helper", UiMenuDesc("graphical tune helper: adjust frequency until yellow vertical line is in centre of green box --> right on CW carrier frequency") },
 	{ MENU_DISPLAY, MENU_ITEM, CONFIG_FREQ_STEP_MARKER_LINE, NULL, "Step Size Marker", UiMenuDesc("If enabled, you'll see a line under the digit which is currently representing the selected tuning step size") },
     { MENU_DISPLAY, MENU_ITEM, MENU_NO_SHOW_BNDMEM, NULL, "Don't Show BndMem", UiMenuDesc("Don't show BndMemory.") },
