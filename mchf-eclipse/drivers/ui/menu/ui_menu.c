@@ -104,6 +104,7 @@ void float2fixedstr(char* buf, int maxchar, float32_t f, uint16_t digitsBefore, 
 #include "audio_filter.h"
 #include "audio_management.h"
 #include "ui_driver.h"
+#include "ui_handheld.h"
 #include "cat_driver.h"
 
 // CW generation
@@ -6106,6 +6107,45 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
  ** ===================================================================================== */
 extern const uint16_t ui_menu_group_count;
 
+/* Classic-look display settings: they configure the appearance of the CLASSIC main screen
+   (colours/fonts/layout of the old UI). The modern landscape screen has its own renderer and
+   palette (see the COLOURS page), so these entries are hidden from the tile menu while the
+   modern main screen is active - the menu only shows what actually affects what is on screen. */
+static bool tile_classic_look_item(uint16_t number)
+{
+    switch (number) {
+    case MENU_SCOPE_TRACE_COLOUR:
+    case MENU_SCOPE_TRACE_HL_COLOUR:
+    case MENU_SCOPE_BACKGROUND_HL_COLOUR:
+    case MENU_SCOPE_GRID_COLOUR:
+    case MENU_SPECTRUM_FREQSCALE_COLOUR:
+    case MENU_SPECTRUM_CENTER_LINE_COLOUR:
+    case MENU_SCOPE_LIGHT_ENABLE:
+    case MENU_SCOPE_GRATICULE:
+    case MENU_SPECTRUM_SIZE:
+    case MENU_METER_COLOUR_UP:
+    case MENU_METER_COLOUR_DOWN:
+    case MENU_BOX_COLOUR:
+    case MENU_TXTLINE_COLOUR:
+    case MENU_FREQ_FONT:
+    case CONFIG_FREQ_STEP_MARKER_LINE:
+    case MENU_NO_SHOW_BNDMEM:
+    case CONFIG_DISP_FILTER_BANDWIDTH:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* true = the entry is visible in the tile menu (enabled + not a classic-only display setting
+   while the modern main screen is active) */
+static bool tile_entry_visible(const MenuDescriptor* e)
+{
+    if (!(e->enabled == NULL || *e->enabled)) return false;
+    if (UiModern_IsActive() && tile_classic_look_item(e->number)) return false;
+    return true;
+}
+
 static const MenuDescriptor* tile_find(uint16_t groupId, uint16_t idx)
 {
     if (groupId >= ui_menu_group_count) return NULL;
@@ -6113,7 +6153,7 @@ static const MenuDescriptor* tile_find(uint16_t groupId, uint16_t idx)
     if (e == NULL) return NULL;
     uint16_t n = 0;
     for (; e->kind != MENU_STOP; e++) {
-        if (!(e->enabled == NULL || *e->enabled)) continue;
+        if (!tile_entry_visible(e)) continue;
         if (e->kind == MENU_SEP || e->kind == MENU_BLANK) continue;
         if (n == idx) return e;
         n++;
@@ -6167,7 +6207,7 @@ uint16_t UiMenu_TileChildCount(uint16_t groupId)
     uint16_t n = 0;
     if (e == NULL) return 0;
     for (; e->kind != MENU_STOP; e++) {
-        if (!(e->enabled == NULL || *e->enabled)) continue;
+        if (!tile_entry_visible(e)) continue;
         if (e->kind == MENU_SEP || e->kind == MENU_BLANK) continue;
         n++;
     }
