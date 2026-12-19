@@ -4021,6 +4021,12 @@ void UiHandheld_Tick(void)
     hh_refresh_periodic();
 }
 
+/* stop the handheld screen right away (F1 leaves handheld mode, see UiAction_ExitHandheldMode) */
+void UiHandheld_Deactivate(void)
+{
+    hh.active = false;
+}
+
 void UiHandheld_OnMenuExit(void)
 {
     hh.active = false;

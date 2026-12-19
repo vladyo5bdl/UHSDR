@@ -245,10 +245,6 @@ void    UiLcdHy28_BacklightEnable(bool on);
    no-op on the other controllers */
 void    UiLcdHy28_SetGammaPreset(uint8_t preset);
 
-/* Display menu "LCD SPI Fast": 0 = default LCD SPI clock (/4 = 10.5 MHz), 1 = fast (/2 = 21 MHz)
-   for faster waterfall/scope frame transfers (experimental, default OFF) */
-void    UiLcdHy28_SetSpiFast(uint8_t fast);
-
 typedef struct
 {
     uint8_t state;

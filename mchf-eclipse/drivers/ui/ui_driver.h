@@ -212,7 +212,7 @@ extern bool filter_path_change;
 void UiDriver_SetSplitMode(bool mode_active);
 
 /* actions used by the modern landscape main screen touch buttons (ui_handheld.c) */
-void UiDriver_ToggleMenuMode(void);   /* same as F1: classic menu on/off */
+void UiDriver_ToggleMenuMode(void);   /* classic list menu on/off (handheld: long press VFO pill; F1 exits handheld mode) */
 void UiDriver_TriggerSnap(void);      /* same as F2: CW/PSK zero-beat snap */
 void UiDriver_ToggleTuneMode(void);   /* same as F5: tune carrier on/off */
 void UiDriver_ToggleTxDisable(void);   /* same as F5 long press: TX disable / practice mode */

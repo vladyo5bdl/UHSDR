@@ -963,8 +963,6 @@ void UiDriver_Init()
 
 	// CON pill: apply the stored LCD gamma/contrast preset (display init ran before the config load)
 	UiLcdHy28_SetGammaPreset(ts.lcd_gamma_preset);
-	// "LCD SPI Fast": apply the stored LCD SPI clock (/2 fast or /4 default)
-	UiLcdHy28_SetSpiFast(ts.lcd_spi_fast);
 
 	// set the encoders to their default values
 
@@ -7812,11 +7810,8 @@ static void UiAction_ToggleSplitModeOrToggleMemMode(void)
 
 static bool menu_from_handheld = false;   /* the classic menu was opened over the handheld screen */
 
-static void UiAction_ToggleMenuMode(void) {
-	if (UiModern_IsActive()) {		/* modern landscape screen: tile menu (IC-7300 / FT-710 style) */
-		UiModern_ToggleTileMenu();
-		return;
-	}
+/* the classic landscape list menu (F1 when no modern/handheld screen owns the display) */
+static void UiAction_ToggleClassicMenu(void) {
 	if (!ts.mem_disp)	 			// allow only if NOT in memory display mode
 	{
 		if(ts.menu_mode == false)	 	// go into menu mode if NOT already in menu mode and not to halt on startup
@@ -7881,6 +7876,33 @@ static void UiAction_ToggleMenuMode(void) {
 	}
 }
 
+/* F1 on the handheld portrait screen: leave handheld mode (the "Handheld mode" flag in the
+   Display menu is cleared) and return to the landscape main screen - the modern screen if it is
+   enabled, otherwise the classic desktop. Handheld mode can be switched on again from the tile
+   menu (Display -> Handheld mode) or from the classic menu (long press on the VFO pill). */
+static void UiAction_ExitHandheldMode(void) {
+	ts.expflags2 &= (uint16_t)~EXPFLAGS2_HANDHELD_MODE;
+	UiHandheld_Deactivate();
+	UiSpectrum_Init();				// spectrum engine back to the landscape geometry
+	if (UiModern_ConfigEnabled() && UiHandheld_DisplaySupported()) {
+		UiModern_OnMenuExit();		// modern landscape screen takes the display right away
+	} else {
+		UiDriver_RebuildClassicDesktop();
+	}
+}
+
+static void UiAction_ToggleMenuMode(void) {
+	if (UiModern_IsActive()) {		/* modern landscape screen: tile menu (IC-7300 / FT-710 style) */
+		UiModern_ToggleTileMenu();
+		return;
+	}
+	if (UiHandheld_IsActive()) {	/* handheld portrait screen: F1 leaves handheld mode -> landscape */
+		UiAction_ExitHandheldMode();
+		return;
+	}
+	UiAction_ToggleClassicMenu();
+}
+
 /* full rebuild of the classic UHSDR desktop (used when the modern/handheld renderers are
    switched off at runtime: otherwise only partial classic updates are drawn over the old screen) */
 void UiDriver_RebuildClassicDesktop(void)
@@ -7895,10 +7917,12 @@ void UiDriver_RebuildClassicDesktop(void)
 	UiDriver_CreateFunctionButtons(false);
 }
 
-/* public wrappers of the classic key actions, used by the modern landscape screen touch buttons */
+/* public wrappers of the classic key actions, used by the modern landscape / handheld touch buttons */
 void UiDriver_ToggleMenuMode(void)
 {
-	UiAction_ToggleMenuMode();
+	/* always the classic list menu (on the handheld screen: long press on the VFO pill) - unlike
+	   the physical F1 key, which leaves handheld mode instead */
+	UiAction_ToggleClassicMenu();
 }
 
 void UiDriver_TriggerSnap(void)

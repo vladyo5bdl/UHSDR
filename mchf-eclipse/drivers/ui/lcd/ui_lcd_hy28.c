@@ -3009,22 +3009,6 @@ static inline void UiLcdHy28_SetSpiPrescaler(uint32_t baudrate_prescaler)
     SPI_DISPLAY->SPI_BR_REG = tmpreg;
 }
 
-/* LCD SPI clock: 0 = default prescaler (SPI2 /4 = 10.5 MHz on the STM32F4 mcHF), 1 = fast
-   (/2 = 21 MHz). Runtime register only (SPI CR1 BR bits); the display init ran earlier. Halves
-   the time of the bulk waterfall/scope frame transfers. Experimental: a few HY28B panels show
-   artifacts at 21 MHz - in that case switch the "LCD SPI Fast" menu item back OFF. The value is
-   stored in the config (EEPROM id 915) and re-applied by UiDriver_Init() after the config load.
-   Touchscreen reads temporarily switch to SPI_PRESCALE_TS_DEFAULT and restore lcd_spi_prescaler
-   afterwards, so they always run at their safe speed. */
-void UiLcdHy28_SetSpiFast(uint8_t fast)
-{
-    UiLcdHy28_FinishWaitBulkWrite();
-    lcd_spi_prescaler = fast ? SPI_PRESCALE_LCD_HIGH : SPI_PRESCALE_LCD_DEFAULT;
-#if defined(STM32F4) || defined(STM32F7)
-    UiLcdHy28_SetSpiPrescaler(lcd_spi_prescaler);
-#endif
-}
-
 mchf_touchscreen_t mchf_touchscreen;
 
 /*

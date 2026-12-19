@@ -59,6 +59,8 @@ void UiHandheld_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press);
 bool UiHandheld_EncoderStep(int8_t pot_diff);
 /* Called when the classic menu mode is left: re-takes the screen if handheld mode is on. */
 void UiHandheld_OnMenuExit(void);
+/* Immediately stops the handheld renderer (F1 leaves handheld mode for the landscape screen). */
+void UiHandheld_Deactivate(void);
 
 /* 3D waterfall (EXPFLAGS2_WFALL3D): active when the view is waterfall-only + the 3D flag. */
 bool UiHandheld_3DModeActive(void);
