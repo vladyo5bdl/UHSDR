@@ -9029,25 +9029,30 @@ static void lm_ft8_draw_all(void)
     }
 }
 
+/* Decoder pages need the widest standard USB audio window (200..2900 Hz) at the 12 kHz
+   decimated rate: the 2.9 kHz / 12 kHz SSB filter path. Always select it while a decoder page
+   is open - not only when the decimation rate is wrong: with unset/odd SSB filter memories the
+   mode switch could land on a narrow 12 kHz path (e.g. 1.4k/2.3k), which cuts the upper part of
+   the FT8/FT4 audio band (signals above the filter edge are neither heard nor decoded). The
+   user's SSB filter memory is saved/restored by lm_dec_save_ham()/lm_dec_restore_ham(). */
 static void lm_ft8_force_usb_12k(void)
 {
     if (ts.dmod_mode != DEMOD_USB) {
         UiDriver_SetDemodMode(DEMOD_USB);
     }
-    if (ts.filters_p == NULL || ts.filters_p->sample_rate_dec != RX_DECIMATION_RATE_12KHZ) {
-        int pick = -1;
-        for (int i = 0; i < AUDIO_FILTER_PATH_NUM; i++) {
-            const FilterPathDescriptor* f = &FilterPathInfo[i];
-            if ((f->mode & (1u << FILTER_MODE_SSB)) == 0) continue;
-            if (f->sample_rate_dec != RX_DECIMATION_RATE_12KHZ) continue;
-            if (f->id == AUDIO_OFF) continue;
-            if (f->id == AUDIO_2P9KHZ) { pick = i; break; }
-            if (pick < 0) pick = i;
-        }
-        if (pick >= 0) {
-            ts.filter_path_mem[FILTER_MODE_SSB][0] = (uint8_t)pick;
-            AudioDriver_SetProcessingChain(DEMOD_USB, false);
-        }
+    int pick = -1, fallback = -1;
+    for (int i = 0; i < AUDIO_FILTER_PATH_NUM; i++) {
+        const FilterPathDescriptor* f = &FilterPathInfo[i];
+        if ((f->mode & (1u << FILTER_MODE_SSB)) == 0) continue;
+        if (f->sample_rate_dec != RX_DECIMATION_RATE_12KHZ) continue;
+        if (f->id == AUDIO_OFF) continue;
+        if (f->id == AUDIO_2P9KHZ) { pick = i; break; }
+        if (fallback < 0) fallback = i;
+    }
+    if (pick < 0) pick = fallback;
+    if (pick >= 0 && (ts.filters_p == NULL || ts.filter_path != (uint8_t)pick)) {
+        ts.filter_path_mem[FILTER_MODE_SSB][0] = (uint8_t)pick;
+        AudioDriver_SetProcessingChain(DEMOD_USB, false);
     }
 }
 
