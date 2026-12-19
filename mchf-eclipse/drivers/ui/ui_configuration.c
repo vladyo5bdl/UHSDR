@@ -366,7 +366,7 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     { ConfigEntry_UInt8, EEPROM_MODERN_UI, &ts.modern_main_ui, 0, 0, 1},
     { ConfigEntry_UInt8, EEPROM_MODERN_BLUE, &ts.modern_ui_style, 1, 0, 1},   /* main screen style: 1 classic navy-blue (default), 0 dark grey/amber */
     /* modern scope/waterfall colours: preset + editable custom palette (RGB565 values) */
-    { ConfigEntry_UInt8, EEPROM_MODERN_PAL, &ts.modern_col_preset, 0, 0, 5},
+    { ConfigEntry_UInt8, EEPROM_MODERN_PAL, &ts.modern_col_preset, 0, 0, 6},
     { ConfigEntry_UInt16, EEPROM_MODERN_COL0, &ts.modern_col_custom[0], 0x11AC, 0, 0xFFFF},   /* trace dim  (16,54,100) */
     { ConfigEntry_UInt16, EEPROM_MODERN_COL1, &ts.modern_col_custom[1], 0xCF5F, 0, 0xFFFF},   /* trace bright (200,235,248) */
     { ConfigEntry_UInt16, EEPROM_MODERN_COL2, &ts.modern_col_custom[2], 0x2145, 0, 0xFFFF},   /* grid (38,40,46) */

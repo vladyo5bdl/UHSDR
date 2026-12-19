@@ -6118,8 +6118,10 @@ static void lm_rowbuf_text(uint16_t* row, int x0, int j, const char* s, uint16_t
 /* ---------------------------------------- modern scope / waterfall colour palettes
    Presets (ts.modern_col_preset): 0 = default IC-7300 blue look (waterfall keeps the radio's
    classic palette setting), 1 = Xiegu X6100 (black -> blue -> red -> yellow -> white),
-   2 green, 3 amber, 4 violet, 5 = custom (ts.modern_col_custom[8], edited on the COLOURS page). */
-#define LM_PAL_PRESET_COUNT 6
+   2 green, 3 amber, 4 violet, 5 = custom (ts.modern_col_custom[8], edited on the COLOURS page),
+   6 = weak-signal (DX) palette: bright already at low waterfall levels so weak signals just
+   above the noise floor stand out. */
+#define LM_PAL_PRESET_COUNT 7
 
 typedef struct {
     uint16_t bg, grid, passbg, passedge, mark, bodybase;
@@ -6133,8 +6135,28 @@ static uint32_t lm_pal_sig;
 static bool     lm_pal_valid;
 
 static const char* const lm_pal_name[LM_PAL_PRESET_COUNT] = {
-    "DEFAULT", "X6100", "GREEN", "AMBER", "VIOLET", "CUSTOM"
+    "DEFAULT", "X6100", "GREEN", "AMBER", "VIOLET", "CUSTOM", "WEAK"
 };
+
+/* weak-signal waterfall ramp: the low end rises quickly from black to a bright blue/cyan
+   (stops at levels 0, 6, 21, 42, 63) so weak signals just above the noise floor stand out;
+   stronger signals go cyan -> yellow -> white */
+static void lm_pal_wf_weak(uint16_t* out)
+{
+    const uint16_t c0 = HH_RGB565(0, 0, 4);
+    const uint16_t c1 = HH_RGB565(0, 104, 232);     /* level 6  */
+    const uint16_t c2 = HH_RGB565(40, 224, 224);    /* level 21 */
+    const uint16_t c3 = HH_RGB565(255, 214, 60);    /* level 42 */
+    const uint16_t c4 = HH_RGB565(255, 255, 255);   /* level 63 */
+    for (int i = 0; i < NUMBER_WATERFALL_COLOURS; i++) {
+        uint16_t col;
+        if (i <= 6) col = hh_lerp565(c0, c1, (i * 256) / 6);
+        else if (i <= 21) col = hh_lerp565(c1, c2, ((i - 6) * 256) / 15);
+        else if (i <= 42) col = hh_lerp565(c2, c3, ((i - 21) * 256) / 21);
+        else col = hh_lerp565(c3, c4, ((i - 42) * 256) / 21);
+        out[i] = col;
+    }
+}
 
 static void lm_pal_wf5(uint16_t* out, uint16_t c0, uint16_t c1, uint16_t c2, uint16_t c3, uint16_t c4)
 {
@@ -6218,6 +6240,14 @@ static const lm_pal_t* lm_palette_get(void)
         p->highm = HH_RGB565(194, 124, 255); p->hi = HH_RGB565(246, 228, 255);
         lm_pal_wf5(p->wf, HH_RGB565(4, 3, 8), HH_RGB565(60, 18, 112), HH_RGB565(142, 42, 192),
                    HH_RGB565(232, 112, 192), HH_RGB565(255, 236, 246));
+        break;
+    case 6:     /* weak-signal (DX) palette: see lm_pal_wf_weak() - the low levels are already
+                   bright so weak signals are visible; scope matched in bright cyan/yellow */
+        p->bg = HH_RGB565(0, 2, 8); p->grid = HH_RGB565(20, 44, 70); p->passbg = HH_RGB565(0, 24, 52);
+        p->passedge = HH_RGB565(50, 150, 190); p->mark = HH_RGB565(255, 80, 48); p->bodybase = HH_RGB565(0, 8, 18);
+        p->lo = HH_RGB565(0, 96, 150); p->mid = HH_RGB565(0, 170, 210);
+        p->highm = HH_RGB565(255, 190, 60); p->hi = HH_RGB565(255, 255, 255);
+        lm_pal_wf_weak(p->wf);
         break;
     default:    /* custom palette */
     {
@@ -10511,14 +10541,19 @@ static void lm_menu_touch(int px, int py, bool long_press)
  **   COLOURS page (LM_SCREEN_COLORS): scope / waterfall colour presets + custom palette.
  **   Opened from the "COLOURS" tile on the tile-menu home. Presets: Default (IC-7300 blue,
  **   waterfall = classic radio palette), X6100 (black -> blue -> red -> yellow -> white),
- **   Green, Amber, Violet, Custom. Custom: pick an element (trace dim/bright, grid, centre
- **   line, 4 waterfall stops) and tap a colour; choosing a colour while a preset is active
- **   first seeds the custom palette from that preset. Values live in ts.modern_col_preset /
- **   ts.modern_col_custom (config ids 316, 318..325) and save with the rest of the settings.
+ **   Green, Amber, Violet, Custom, Weak (bright low levels so weak signals stand out).
+ **   Custom: pick an element (trace dim/bright, grid, centre line, 4 waterfall stops) and tap
+ **   a colour; choosing a colour while a preset is active first seeds the custom palette from
+ **   that preset. Values live in ts.modern_col_preset / ts.modern_col_custom (config ids 316,
+ **   318..325) and save with the rest of the settings.
  ** ===================================================================================== */
 #define LM_CO_PT_Y0     33
 #define LM_CO_PT_H      22
 #define LM_CO_PT_YGAP   4
+#define LM_CO_PT_X0     3       /* preset tiles: 4 columns x 2 rows (7 presets) */
+#define LM_CO_PT_COLS   4
+#define LM_CO_PT_W      76
+#define LM_CO_PT_XSTEP  79
 #define LM_CO_TAB_Y     124
 #define LM_CO_TAB_H     15
 #define LM_CO_TAB_X0    5
@@ -10553,14 +10588,14 @@ static const uint16_t lm_col_default[8] = {
 
 static uint8_t lmc_sel;
 static uint8_t lmc_cur_on;                  /* encoder cursor visible on the page */
-static uint8_t lmc_cur;                     /* encoder cursor position (0..45) */
-/* encoder cursor ring in visual order: 0..5 presets, 6..13 element tabs, 14..43 colour
-   swatches, 44 BACK, 45 RESET CUSTOM */
-#define LMC_CUR_TAB0    6
-#define LMC_CUR_SW0     14
-#define LMC_CUR_BACK    44
-#define LMC_CUR_RESET   45
-#define LMC_CUR_COUNT   46
+static uint8_t lmc_cur;                     /* encoder cursor position (0..46) */
+/* encoder cursor ring in visual order: 0..6 presets, 7..14 element tabs, 15..44 colour
+   swatches, 45 BACK, 46 RESET CUSTOM */
+#define LMC_CUR_TAB0    7
+#define LMC_CUR_SW0     15
+#define LMC_CUR_BACK    45
+#define LMC_CUR_RESET   46
+#define LMC_CUR_COUNT   47
 static int16_t lmc_pend_steps;              /* VFO encoder detents (audio ISR) -> applied in tick */
 
 /* copy the currently active preset into the custom fields (so custom starts from what is
@@ -10643,15 +10678,15 @@ static void lm_colors_draw_preset(int i)
 {
     uint8_t preset = ts.modern_col_preset;
     if (preset >= LM_PAL_PRESET_COUNT) preset = 0;
-    const int col = i % 3, row = i / 3;
-    const uint16_t x = (uint16_t)(3 + col * 106);
+    const int col = i % LM_CO_PT_COLS, row = i / LM_CO_PT_COLS;
+    const uint16_t x = (uint16_t)(LM_CO_PT_X0 + col * LM_CO_PT_XSTEP);
     const uint16_t y = (uint16_t)(LM_CO_PT_Y0 + row * (LM_CO_PT_H + LM_CO_PT_YGAP));
     const bool sel = ((int)preset == i);
     const bool cur = (lmc_cur_on && lmc_cur == (uint8_t)i);
     const uint16_t bg = cur ? LM_COL_VALUE : LM_COL_CARD;
     const uint16_t fg = cur ? LM_COL_BG : (sel ? LM_COL_VALUE : LM_COL_TEXT);
-    lm_round_panel(x, y, 102, LM_CO_PT_H, 5, (sel || cur) ? LM_COL_VALUE : LM_COL_CARDBRD, bg, LM_COL_BG);
-    lm_text_c(x, (uint16_t)(y + (LM_CO_PT_H - 12) / 2), 102, lm_pal_name[i], fg, bg, HH_F_SMALL);
+    lm_round_panel(x, y, LM_CO_PT_W, LM_CO_PT_H, 5, (sel || cur) ? LM_COL_VALUE : LM_COL_CARDBRD, bg, LM_COL_BG);
+    lm_text_c(x, (uint16_t)(y + (LM_CO_PT_H - 12) / 2), LM_CO_PT_W, lm_pal_name[i], fg, bg, HH_F_SMALL);
 }
 
 static void lm_colors_draw_tab(int i)
@@ -10735,7 +10770,7 @@ static void lm_colors_draw(void)
     lm_text(6, 16, "COLOURS", LM_COL_TEXT, LM_COL_TITLE, HH_F_SMALL);
     lm_text_r(314, 16, lm_pal_name[preset], LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
 
-    for (int i = 0; i < LM_PAL_PRESET_COUNT; i++) lm_colors_draw_preset(i);   /* preset tiles 3 x 2 */
+    for (int i = 0; i < LM_PAL_PRESET_COUNT; i++) lm_colors_draw_preset(i);   /* preset tiles 4 x 2 */
     lm_colors_preview(p);
     for (int i = 0; i < 8; i++) lm_colors_draw_tab(i);                         /* element tabs */
     for (int i = 0; i < LM_COL_LIST_N; i++) lm_colors_draw_swatch(i);          /* colour swatches 15 x 2 */
@@ -10756,15 +10791,15 @@ static void lm_colors_open(void)
 static void lm_colors_touch(int px, int py, bool long_press)
 {
     if (long_press) return;
-    /* preset tiles */
+    /* preset tiles (4 columns x 2 rows) */
     if (py >= LM_CO_PT_Y0 && py < LM_CO_PT_Y0 + 2 * (LM_CO_PT_H + LM_CO_PT_YGAP) - LM_CO_PT_YGAP) {
         const int row = (py - LM_CO_PT_Y0) / (LM_CO_PT_H + LM_CO_PT_YGAP);
-        const int col = (px - 3) / 106;
-        if (px >= 3 && col >= 0 && col < 3) {
-            const int x0 = 3 + col * 106;
+        const int col = (px - LM_CO_PT_X0) / LM_CO_PT_XSTEP;
+        if (px >= LM_CO_PT_X0 && col >= 0 && col < LM_CO_PT_COLS) {
+            const int x0 = LM_CO_PT_X0 + col * LM_CO_PT_XSTEP;
             const int y0 = LM_CO_PT_Y0 + row * (LM_CO_PT_H + LM_CO_PT_YGAP);
-            if (px < x0 + 102 && py >= y0 && py < y0 + LM_CO_PT_H) {
-                const int i = row * 3 + col;
+            if (px < x0 + LM_CO_PT_W && py >= y0 && py < y0 + LM_CO_PT_H) {
+                const int i = row * LM_CO_PT_COLS + col;
                 if (i < LM_PAL_PRESET_COUNT) {
                     ts.modern_col_preset = (uint8_t)i;
                     lmc_cur_on = 0;
