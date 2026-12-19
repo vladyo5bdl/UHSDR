@@ -949,3 +949,38 @@ void Ft8_RxRenderWfRow(uint16_t* dst, int w, int row, int rows, const uint16_t* 
         dst[x] = pal[ci];
     }
 }
+
+void Ft8_RxSpectrum(uint8_t* dst, int w, int blocks_back)
+{
+    if (dst == 0 || w <= 0) return;
+    const int nb = ft8_wf.num_blocks;
+    if (nb <= 0) {
+        for (int x = 0; x < w; x++) dst[x] = 0;
+        return;
+    }
+    if (blocks_back <= 0) blocks_back = 8;
+    int b0 = nb - blocks_back;
+    if (b0 < 0) b0 = 0;
+    const int stride = ft8_wf.block_stride;
+    const int sub = (ft8_wf.time_osr > 1) ? ft8_wf.time_osr : 1;
+    for (int x = 0; x < w; x++) {
+        int bin0 = (x * ft8_num_bins) / w;
+        int bin1 = ((x + 1) * ft8_num_bins) / w;
+        if (bin1 <= bin0) bin1 = bin0 + 1;
+        if (bin1 > ft8_num_bins) bin1 = ft8_num_bins;
+        uint8_t v = 0;
+        for (int blk = b0; blk < nb; blk++) {
+            const uint8_t* line = ft8_mag + (uint32_t)blk * (uint32_t)stride;
+            for (int s = 0; s < sub; s++) {
+                const uint8_t* ln = line + (uint32_t)s * (uint32_t)ft8_num_bins;
+                for (int b = bin0; b < bin1; b++) {
+                    if (ln[b] > v) v = ln[b];
+                }
+            }
+        }
+        int a = ((int)v - 55) * 255 / 150;
+        if (a < 0) a = 0;
+        if (a > 255) a = 255;
+        dst[x] = (uint8_t)a;
+    }
+}

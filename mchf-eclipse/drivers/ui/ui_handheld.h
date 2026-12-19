@@ -24,18 +24,18 @@
    so its scope heights (sd.Old_PosData), the waterfall ring buffer (sd.waterfall) and the grid
    arrays can be drawn in portrait by ui_handheld.c. */
 #define HH_SPEC_W           240
-#define HH_SPEC_Y           98      /* top of the spectrum area */
-#define HH_SPEC_BOTTOM      232     /* end (exclusive) of the spectrum area */
-#define HH_SPEC_RULER_H     16      /* frequency scale bar height */
-#define HH_SPEC_SCOPE_H     46      /* dual view: scope height (y 98..143) */
-#define HH_SPEC_WFALL_H     70      /* dual view: waterfall height (y 162..231) */
-#define HH_SPEC_DUAL_RULER_Y (HH_SPEC_Y + HH_SPEC_SCOPE_H + 1)                  /* 145..160 */
-#define HH_SPEC_DUAL_WFALL_Y (HH_SPEC_DUAL_RULER_Y + HH_SPEC_RULER_H + 1)       /* 162..231 */
-#define HH_SPEC_BIG_H       (HH_SPEC_BOTTOM - HH_SPEC_Y - 1 - HH_SPEC_RULER_H)  /* 117: single view display height */
-#define HH_SPEC_SINGLE_RULER_Y (HH_SPEC_BOTTOM - HH_SPEC_RULER_H)               /* 216..231 */
+#define HH_SPEC_Y           85      /* top of the spectrum area */
+#define HH_SPEC_BOTTOM      227     /* end (exclusive) of the spectrum area (decoder card starts at 229) */
+#define HH_SPEC_RULER_H     14      /* frequency scale bar height (8x12 labels) */
+#define HH_SPEC_SCOPE_H     56      /* dual view: scope height (y 85..140) */
+#define HH_SPEC_WFALL_H     72      /* dual view: waterfall height (y 155..226) */
+#define HH_SPEC_DUAL_RULER_Y (HH_SPEC_Y + HH_SPEC_SCOPE_H)                      /* 141..154 */
+#define HH_SPEC_DUAL_WFALL_Y (HH_SPEC_DUAL_RULER_Y + HH_SPEC_RULER_H)           /* 155..226 */
+#define HH_SPEC_SINGLE_RULER_Y (HH_SPEC_BOTTOM - HH_SPEC_RULER_H)               /* 213..226 */
+#define HH_SPEC_BIG_H       (HH_SPEC_SINGLE_RULER_Y - HH_SPEC_Y)                /* 128: single view display height */
 #define HH_SPEC_WFALL_ENGINE_H 80   /* engine ring size in handheld waterfall-only view: <= (WATERFALL_HEIGHT+10) = 80 entries of waterfall_frequencies[] and 80*240 = 19200 <= 20480 bytes */
-#define HH_DEC_Y            236     /* decoder text line (CW decoder / RTTY / PSK): 236 .. 251 */
-#define HH_DEC_H            16
+#define HH_DEC_Y            229     /* decoder text card (CW decoder / RTTY / PSK): 229 .. 248 */
+#define HH_DEC_H            20
 
 /* Config flag set = handheld screen enabled (stored in ts.expflags2, EEPROM). */
 bool UiHandheld_ConfigEnabled(void);
