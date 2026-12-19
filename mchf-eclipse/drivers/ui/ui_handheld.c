@@ -4131,10 +4131,17 @@ void UiHandheld_OnMenuExit(void)
 #define LM_FREQ_GAP         8       /* gap between thousands groups */
 #define LM_FREQ_PILL_RIGHT  314     /* right edge of the mode pill (old FILn text removed) */
 #define LM_STEP_LINE_Y      66
-/* frequency underline: rows 66..67; chip row 1: pill/clear 68..77, text 69..76; chip row 2:
+/* frequency underline: rows 66..67.
+   Grey style (modern_ui_style = 0): chip row 1: pill/clear 68..77, text 69..76; chip row 2:
    pill/clear 78..87, text 79..86; title band ("SPECTRUM SCOPE" delimiter) 88..99; spectrum:
    dual scope/waterfall: scope 100..151 (52), ruler 152..165 (14), waterfall 166..199 (34);
-   single view: 86 px + ruler 186..199 (14); buttons 201..236 (36) */
+   single view: 86 px + ruler 186..199 (14); buttons 201..236 (36).
+   Default slate-navy style (modern_ui_style = 1): one chip row 70..81, title band 84..95,
+   spectrum 96..210 (115 px: dual scope 96..155 (60), ruler 156..169 (14), waterfall 170..210
+   (41); single view 101 px + ruler 197..210), buttons 212..235 (24). The geometry helpers
+   lm_title_y()/lm_spec_y()/lm_spec_bottom()/lm_scope_dual_h() below return the active style's
+   values (the old spectrum bottom was tied to the grey-style button row and left rows
+   200..209 empty above the 210 buttons). */
 #define LM_CHIP1_Y          69
 #define LM_CHIP2_Y          79
 #define LM_CHIP_BLUE_Y      74       /* classic-blue style: one row of chips (condensed 4x7 font) */
@@ -4145,12 +4152,9 @@ void UiHandheld_OnMenuExit(void)
 #define LM_BTN_Y            201
 #define LM_BTN_H            36
 #define LM_BTN_NUM          5
-#define LM_SPEC_BOTTOM      (LM_BTN_Y - 1)                       /* exclusive bottom of the spectrum area */
 #define LM_SCOPE_H          52
 #define LM_RULER_H          14
-#define LM_BIG_H            (LM_SPEC_BOTTOM - LM_SPEC_Y - LM_RULER_H)
-#define LM_RULER_SINGLE_Y   (LM_SPEC_Y + LM_BIG_H)
-#define LM_WF_LINES_MAX     96
+#define LM_WF_LINES_MAX     112      /* >= single-view waterfall height (101 px) */
 
 /* screens of the modern renderer */
 #define LM_SCREEN_MAIN      0
@@ -4261,7 +4265,7 @@ static uint8_t  lm_freq_n;
 static uint16_t lm_mhz_x, lm_pill_x, lm_pill_w;
 static uint16_t lm_btn_x[LM_BTN_NUM];
 static const uint8_t lm_btn_w[LM_BTN_NUM] = { 42, 62, 46, 62, 90 };
-#define LM_BTN_Y_CL         210      /* classic style: smaller buttons, IC-7300-like */
+#define LM_BTN_Y_CL         212      /* classic style: smaller buttons, IC-7300-like (4 px bottom margin) */
 #define LM_BTN_H_CL         24
 static const uint8_t lm_btn_w_cl[LM_BTN_NUM] = { 42, 62, 46, 62, 90 };
 static const char* const lm_btn_txt_main[LM_BTN_NUM] = { "MENU", NULL, "SPLIT", "VFO A/B", "CW MESSAGES" };
@@ -4319,6 +4323,16 @@ static bool lm_style_blue(void)
 {
     return ts.modern_ui_style != 0;
 }
+
+/* main-screen vertical geometry of the active style. The default slate-navy style gives the
+   scope/waterfall area 15 px more: the spectrum bottom follows the actual button row (the old
+   fixed bottom left rows 200..209 empty above the 210 buttons), the two 4 px gaps around the
+   single chip row are now 2 px (chips 70..81, title band 84..95 -> spectrum starts at 96
+   instead of 100) and the buttons moved down 2 px (212..235, 4 px bottom margin). */
+static uint16_t lm_title_y(void)      { return lm_style_blue() ? 84 : LM_TITLE_Y; }
+static uint16_t lm_spec_y(void)       { return lm_style_blue() ? 96 : LM_SPEC_Y; }
+static uint16_t lm_spec_bottom(void)  { return (uint16_t)(lm_btn_y() - 1); }   /* exclusive */
+static uint16_t lm_scope_dual_h(void) { return lm_style_blue() ? 60 : LM_SCOPE_H; }
 
 /* palette for the drawing functions: the slate-navy style palette when the modern style is ON
    (main screen, popups, tile menu AND the top bar on the decoder pages, which all draw with the
@@ -5845,7 +5859,7 @@ typedef struct {
     uint16_t x[7], w[7], lx[7], vx[7], end[7];
 } lm_bchips_t;
 
-#define LM_BC_Y         72      /* single chip row: 72..83 (between step underline and title band) */
+#define LM_BC_Y         70      /* single chip row: 70..81 (between step underline and title band) */
 #define LM_BC_H         12
 #define LM_BC_GAP       2
 /* fixed chip slots in characters (label+value): the slot widths never depend on the current
@@ -5985,26 +5999,30 @@ static void lm_spec_geom(lm_specgeom_t* g)
 {
     const bool sc = is_scopemode() != 0;
     const bool wf = is_waterfallmode() != 0;
+    const uint16_t sy = lm_spec_y();
+    const uint16_t bottom = lm_spec_bottom();
+    const uint16_t big_h = (uint16_t)(bottom - sy - LM_RULER_H);
     g->scope_on = sc;
     g->wf_on = wf;
     if (sc && wf) {
-        g->scope_y = LM_SPEC_Y;                                    /* 100..151 */
-        g->scope_h = LM_SCOPE_H;
-        g->ruler_y = (uint16_t)(LM_SPEC_Y + LM_SCOPE_H);           /* 152..165 */
-        g->wfall_y = (uint16_t)(g->ruler_y + LM_RULER_H);          /* 166..199 */
-        g->wfall_h = (uint16_t)(LM_SPEC_BOTTOM - g->wfall_y);
+        const uint16_t sh = lm_scope_dual_h();
+        g->scope_y = sy;
+        g->scope_h = sh;
+        g->ruler_y = (uint16_t)(sy + sh);
+        g->wfall_y = (uint16_t)(g->ruler_y + LM_RULER_H);
+        g->wfall_h = (uint16_t)(bottom - g->wfall_y);
     } else if (sc) {
-        g->scope_y = LM_SPEC_Y;                                    /* 100..185 */
-        g->scope_h = LM_BIG_H;
-        g->ruler_y = LM_RULER_SINGLE_Y;                            /* 186..199 */
+        g->scope_y = sy;
+        g->scope_h = big_h;
+        g->ruler_y = (uint16_t)(sy + big_h);
         g->wfall_y = 0;
         g->wfall_h = 0;
     } else {
         g->scope_y = 0;
         g->scope_h = 0;
-        g->wfall_y = LM_SPEC_Y;
-        g->wfall_h = LM_BIG_H;
-        g->ruler_y = LM_RULER_SINGLE_Y;
+        g->wfall_y = sy;
+        g->wfall_h = big_h;
+        g->ruler_y = (uint16_t)(sy + big_h);
     }
 }
 
@@ -6612,7 +6630,7 @@ static void lm_draw_hint(void)
 {
     const lm_cols_t* C = lm_cols_main();
     hh_begin();
-    lm_fill(0, LM_SPEC_Y, LM_W, LM_SPEC_BOTTOM - LM_SPEC_Y, C->bg);
+    lm_fill(0, lm_spec_y(), LM_W, (uint16_t)(lm_spec_bottom() - lm_spec_y()), C->bg);
     if (ts.tp == NULL || !ts.tp->present) {
         lm_text_c(0, 144, LM_W, "No touch panel detected", C->hint, C->bg, HH_F_SMALL);
     } else {
@@ -6636,7 +6654,7 @@ static void lm_draw_scope_dbm(bool force)
     snprintf(field, sizeof(field), "%10s", t);
     if (!force && strcmp(field, lm_scope_dbm_sig) == 0) return;
     snprintf(lm_scope_dbm_sig, sizeof(lm_scope_dbm_sig), "%s", field);
-    lm_text((uint16_t)(LM_W - 3 - 10 * 7), (uint16_t)(LM_TITLE_Y + 2), field, C->label, C->title, HH_F_TINY);
+    lm_text((uint16_t)(LM_W - 3 - 10 * 7), (uint16_t)(lm_title_y() + 2), field, C->label, C->title, HH_F_TINY);
 }
 
 /* delimiter band between the chips and the spectrum ("SPECTRUM SCOPE") */
@@ -6644,10 +6662,11 @@ static void lm_draw_title(void)
 {
     const lm_cols_t* C = lm_cols_main();
     hh_begin();
-    lm_fill(0, LM_TITLE_Y, LM_W, LM_TITLE_H, C->title);
-    lm_fill(0, LM_TITLE_Y, LM_W, 1, C->cardbrd);
-    lm_fill(0, (uint16_t)(LM_TITLE_Y + LM_TITLE_H - 1), LM_W, 1, C->rulbrd);
-    lm_text_c(0, LM_TITLE_Y, LM_W, "SPECTRUM SCOPE", C->btntxt, C->title, HH_F_SMALL);
+    const uint16_t ty = lm_title_y();
+    lm_fill(0, ty, LM_W, LM_TITLE_H, C->title);
+    lm_fill(0, ty, LM_W, 1, C->cardbrd);
+    lm_fill(0, (uint16_t)(ty + LM_TITLE_H - 1), LM_W, 1, C->rulbrd);
+    lm_text_c(0, ty, LM_W, "SPECTRUM SCOPE", C->btntxt, C->title, HH_F_SMALL);
     hh_end();
     lm_draw_scope_dbm(true);
 }
@@ -6663,14 +6682,17 @@ static void lm_draw_middle_force(void)
         lm_draw_hint();
         return;
     }
+    const uint16_t ty = lm_title_y();
+    const uint16_t sy = lm_spec_y();
+    const uint16_t sb = lm_spec_bottom();
     hh_begin();
-    lm_fill(0, LM_TITLE_Y, LM_W, LM_SPEC_BOTTOM - LM_TITLE_Y, C->bg);
+    lm_fill(0, ty, LM_W, (uint16_t)(sb - ty), C->bg);
     hh_end();
     lm_draw_title();
     if (!g.scope_on && !g.wf_on) {
         hh_begin();
-        lm_fill(0, LM_SPEC_Y, LM_W, LM_SPEC_BOTTOM - LM_SPEC_Y, C->specbg);
-        lm_text_c(0, (uint16_t)(LM_SPEC_Y + (LM_SPEC_BOTTOM - LM_SPEC_Y - 12) / 2), LM_W, "DISABLED", HH_COL_SPEC_DIS, C->specbg, HH_F_SMALL);
+        lm_fill(0, sy, LM_W, (uint16_t)(sb - sy), C->specbg);
+        lm_text_c(0, (uint16_t)(sy + (sb - sy - 12) / 2), LM_W, "DISABLED", HH_COL_SPEC_DIS, C->specbg, HH_F_SMALL);
         hh_end();
         lm.scope_sig = lm_scope_sig();
         lm.wf_line_seen = sd.wfall_line;
@@ -7666,7 +7688,7 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
     /* frequency block: chips rows or frequency area (classic: the tap band of the 12 px chip
        row extends over the title band below it, so slightly offset fingers still hit the chip) */
     {
-        const int chip_bot = (lm_cols_main() == &lm_cols_blue) ? (LM_TITLE_Y + LM_TITLE_H) : LM_TITLE_Y;
+        const int chip_bot = (lm_cols_main() == &lm_cols_blue) ? (int)lm_spec_y() : (int)LM_TITLE_Y;
         if (py >= LM_CHIP1_Y && py < chip_bot) {
             lm_chip_touch(px, py, long_press);
             return;
@@ -7688,10 +7710,10 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
         return;
     }
     /* title band: display only */
-    if (py >= LM_TITLE_Y && py < LM_SPEC_Y) return;
+    if (py >= (int)lm_title_y() && py < (int)lm_spec_y()) return;
     /* spectrum / waterfall / ruler area: tap a signal to tune directly to that frequency
        (the display is centred on the tuning line, so x -> offset = (x - centre) * Hz/pixel) */
-    if (py >= LM_SPEC_Y && py < LM_SPEC_BOTTOM) {
+    if (py >= (int)lm_spec_y() && py < (int)lm_spec_bottom()) {
         if (!long_press && ts.txrx_mode == TRX_MODE_RX && sd.hz_per_pixel > 0.0f) {
             const float32_t dx = (float32_t)px - ((float32_t)LM_W / 2.0f - 0.5f);
             int32_t tgt = (int32_t)df.tune_new + (int32_t)lroundf(dx * sd.hz_per_pixel);
