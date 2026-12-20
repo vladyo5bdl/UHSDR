@@ -22,6 +22,7 @@
 #include "audio_driver.h"
 #include "radio_management.h"
 #include "config_storage.h"
+#include "ui_swclock.h"
 
 uint8_t limit_4bits(uint32_t in)
 {
@@ -738,7 +739,63 @@ typedef enum
     FT817_NOOP          = 0xff,
 
     UHSDR_ID            = 0x42, // this command is not known to the FT817 so we can use this to identify a UHSDR
+    UHSDR_SET_TIME      = 0x43, // UHSDR extension: req[0..3] = UTC seconds since 2000-01-01, LE (answers 0x00 / 0xFF)
+    UHSDR_GET_TIME      = 0x44, // UHSDR extension: answers 4 bytes = the same UTC seconds, LE
 } Ft817_CatCmd_t;
+
+/* UHSDR clock extension (modern-v117): a tablet / phone / PC connected over the USB cable
+   (the virtual COM port that carries this CAT) can set the radio's UTC clock. It keeps the
+   software clock used by FT8/WSPR/HFDL/NAVTEX and the time display in step and writes the
+   hardware RTC, so the time also survives a power cycle.
+   Wire format keeps the FT-817 five-byte shape: [data0..data3][opcode 0x43 | 0x44]. */
+static bool CatDriver_SecsToUtc(uint32_t secs, uint16_t* year, uint8_t* month, uint8_t* day,
+                                uint8_t* hour, uint8_t* minute, uint8_t* second)
+{
+    static const uint8_t dm[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    uint32_t days = secs / 86400u;
+    uint32_t rem = secs % 86400u;
+    uint16_t y = 2000;
+    for (; y <= 2099; y++) {
+        const uint32_t yl = ((y % 4u) == 0u) ? 366u : 365u;
+        if (days < yl) break;
+        days -= yl;
+    }
+    if (y > 2099) return false;
+    uint8_t m = 1;
+    for (; m < 12; m++) {
+        uint32_t d = dm[m - 1];
+        if (m == 2 && (y % 4u) == 0u) d = 29;
+        if (days < d) break;
+        days -= d;
+    }
+    *year = y;
+    *month = m;
+    *day = (uint8_t)(days + 1u);
+    *hour = (uint8_t)(rem / 3600u);
+    *minute = (uint8_t)((rem % 3600u) / 60u);
+    *second = (uint8_t)(rem % 60u);
+    return true;
+}
+
+static uint32_t CatDriver_UtcToSecs(uint16_t year, uint8_t month, uint8_t day,
+                                    uint8_t hour, uint8_t minute, uint8_t second)
+{
+    static const uint8_t dm[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    uint32_t days = 0;
+    if (year < 2000u) year = 2000u;
+    if (year > 2099u) year = 2099u;
+    for (uint16_t y = 2000; y < year; y++) days += ((y % 4u) == 0u) ? 366u : 365u;
+    if (month < 1u) month = 1u;
+    if (month > 12u) month = 12u;
+    for (uint8_t m = 1; m < month; m++) {
+        uint32_t d = dm[m - 1];
+        if (m == 2 && (year % 4u) == 0u) d = 29;
+        days += d;
+    }
+    if (day < 1u) day = 1u;
+    days += (uint32_t)(day - 1u);
+    return days * 86400u + (uint32_t)hour * 3600u + (uint32_t)minute * 60u + (uint32_t)second;
+}
 
 struct FT817 ft817;
 
@@ -1319,6 +1376,36 @@ static void CatDriver_HandleCommands(void)
             resp[4] = 'R';
             bc = 5;
             break;
+
+        case UHSDR_SET_TIME: /* set the UTC clock (seconds since 2000-01-01, little endian) */
+        {
+            uint16_t y;
+            uint8_t mo, d, h, mi, s;
+            const uint32_t secs = (uint32_t)ft817.req[0] | ((uint32_t)ft817.req[1] << 8)
+                                | ((uint32_t)ft817.req[2] << 16) | ((uint32_t)ft817.req[3] << 24);
+            if (CatDriver_SecsToUtc(secs, &y, &mo, &d, &h, &mi, &s)) {
+                UiSwClock_SetUtcFull(y, mo, d, h, mi, s);
+                resp[0] = 0x00;     /* ACK */
+            } else {
+                resp[0] = 0xFF;     /* outside 2000..2099 */
+            }
+            bc = 1;
+            break;
+        }
+
+        case UHSDR_GET_TIME: /* read the UTC clock (seconds since 2000-01-01, little endian) */
+        {
+            uint16_t y;
+            uint8_t mo, d, h, mi, s;
+            UiSwClock_GetUtc(&y, &mo, &d, &h, &mi, &s);
+            const uint32_t secs = CatDriver_UtcToSecs(y, mo, d, h, mi, s);
+            resp[0] = (uint8_t)(secs & 0xFFu);
+            resp[1] = (uint8_t)((secs >> 8) & 0xFFu);
+            resp[2] = (uint8_t)((secs >> 16) & 0xFFu);
+            resp[3] = (uint8_t)((secs >> 24) & 0xFFu);
+            bc = 4;
+            break;
+        }
             // default:
             // while (1);
 

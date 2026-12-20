@@ -240,7 +240,7 @@ typedef struct {
     hfdl_squitter_t sq;
     hfdl_ac_t      ac[HFDL_AC_MAX];
     uint32_t       ac_seq;
-    uint32_t       icao_cache[128];
+    uint32_t       icao_cache[256];
     uint8_t        a_bits[A_LEN];
     uint8_t        br0[32], br1[32];
     uint8_t        psk_neigh[4][8][2];
@@ -516,7 +516,7 @@ static uint32_t hf_parse_icao(const uint8_t* b)
     return r;
 }
 
-static void hf_ac_update(const uint8_t* b, uint8_t ac_id, uint8_t gs_id)
+static int hf_ac_update(const uint8_t* b, uint8_t ac_id, uint8_t gs_id)
 {
     char fid[8];
     int n = 0;
@@ -527,7 +527,7 @@ static void hf_ac_update(const uint8_t* b, uint8_t ac_id, uint8_t gs_id)
     }
     while (n > 0 && fid[n - 1] == ' ') n--;
     fid[n] = 0;
-    if (n == 0) return;
+    if (n == 0) return -1;
     const uint32_t c1 = (uint32_t)b[8] | ((uint32_t)b[9] << 8) | (((uint32_t)b[10] & 0x0Fu) << 16);
     const uint32_t c2 = (((uint32_t)b[10] & 0xF0u) >> 4) | ((uint32_t)b[11] << 4) | ((uint32_t)b[12] << 12);
     const uint32_t utc = 2u * (uint32_t)((uint16_t)b[13] | ((uint16_t)b[14] << 8));
@@ -543,7 +543,7 @@ static void hf_ac_update(const uint8_t* b, uint8_t ac_id, uint8_t gs_id)
     if (idx < 0) idx = oldest;
     hfdl_ac_t* a = &hf->ac[idx];
     uint8_t icao_ok = 0; uint32_t icao = 0;
-    if (ac_id < 128 && hf->icao_cache[ac_id]) { icao_ok = 1; icao = hf->icao_cache[ac_id]; }
+    if (ac_id != 255u && hf->icao_cache[ac_id]) { icao_ok = 1; icao = hf->icao_cache[ac_id]; }
     memset(a, 0, sizeof(*a));
     memcpy(a->flight, fid, (size_t)n + 1);
     a->lat_mdeg = hf_coord_mdeg(c1);
@@ -558,6 +558,7 @@ static void hf_ac_update(const uint8_t* b, uint8_t ac_id, uint8_t gs_id)
     a->seq = ++hf->ac_seq;
     hf->st.ac_updates++;
     hf->st.last_kind = 2;
+    return idx;
 }
 
 static void hf_parse_spdu(const uint8_t* buf, uint32_t len)
@@ -588,8 +589,22 @@ static void hf_parse_spdu(const uint8_t* buf, uint32_t len)
     hf->st.last_kind = 1;
 }
 
-/* one LPDU inside a downlink MPDU */
-static void hf_parse_lpdu(const uint8_t* buf, uint32_t len, uint8_t src_ac, uint8_t dst_gs)
+/* remember the ICAO address the ground station / the aircraft itself announced for an
+   HFDL aircraft id (AC ID): the table row is named with the hex ICAO instead of "Axxx"
+   (dumphfdl's AC cache, keyed by the AC ID that every MPDU carries as source/destination).
+   The id is a full byte (0..255, seen in the wild: 0xfb, 0xfc, 0xd8) - 255 is the
+   broadcast id and names no aircraft */
+static void hf_ac_set_icao_by_id(uint8_t ac_id, uint32_t icao)
+{
+    if (ac_id == 255u || icao == 0) return;
+    hf->icao_cache[ac_id] = icao;
+    for (int i = 0; i < HFDL_AC_MAX; i++) {
+        if (hf->ac[i].flight[0] && hf->ac[i].ac_id == ac_id) { hf->ac[i].icao = icao; hf->ac[i].icao_valid = 1; }
+    }
+}
+
+/* one LPDU inside a downlink MPDU (aircraft -> ground) */
+static void hf_parse_lpdu_dl(const uint8_t* buf, uint32_t len, uint8_t src_ac, uint8_t dst_gs)
 {
     if (len < 3) return;
     if (!hfdl_fcs_ok(buf, len - 2)) return;
@@ -597,16 +612,21 @@ static void hf_parse_lpdu(const uint8_t* buf, uint32_t len, uint8_t src_ac, uint
     const uint8_t type = buf[0];
     uint32_t off = 0;
     if (type == 0x0D || type == 0x1D) {
-        off = 1;
+        off = 1;                                        /* HFNPDU follows the type octet */
     } else if (type == 0x9F || type == 0x5F) {          /* logon confirm / resume confirm */
-        if (len >= 8) {
-            const uint32_t icao = hf_parse_icao(buf + 1);
-            const uint8_t acid = buf[4];
-            if (acid < 128 && icao) hf->icao_cache[acid] = icao;
-            for (int i = 0; i < HFDL_AC_MAX; i++) {
-                if (hf->ac[i].flight[0] && hf->ac[i].ac_id == acid) { hf->ac[i].icao = icao; hf->ac[i].icao_valid = 1; }
-            }
-        }
+        if (len >= 8) hf_ac_set_icao_by_id(buf[4], hf_parse_icao(buf + 1));
+        return;
+    } else if (type == 0x8F || type == 0x4F || type == 0xBF) {
+        /* logon request (normal/DLS) / logon resume: type octet + 24 bit ICAO, then an
+           HFNPDU (in the air almost always frequency data: flight id, position, UTC) -
+           dumphfdl parses both (lpdu.c: logon_request_parse, then hfnpdu_parse on the
+           rest). Frames like these were counted as OK but their aircraft never reached
+           the table. Their MPDU source id is 255 (no AC id assigned yet), so only map
+           the ICAO for a real id. */
+        if (len >= 4) hf_ac_set_icao_by_id(src_ac, hf_parse_icao(buf + 1));
+        off = 4;
+    } else if (type == 0x3F || type == 0x2F) {          /* logoff request / logon denied */
+        if (len >= 4) hf_ac_set_icao_by_id(src_ac, hf_parse_icao(buf + 1));
         return;
     } else {
         return;
@@ -617,7 +637,25 @@ static void hf_parse_lpdu(const uint8_t* buf, uint32_t len, uint8_t src_ac, uint
     if (hp[0] != 0xFF) return;
     const uint8_t htype = hp[1];
     if ((htype == 0xD1 && hlen >= 47) || (htype == 0xD5 && hlen >= 15)) {
-        hf_ac_update(hp, src_ac, dst_gs);
+        const int idx = hf_ac_update(hp, src_ac, dst_gs);
+        if (idx >= 0 && type != 0x0D && type != 0x1D) {
+            /* logon request/resume frame: the LPDU's own ICAO field names the aircraft */
+            const uint32_t icao = hf_parse_icao(buf + 1);
+            if (icao != 0) { hf->ac[idx].icao = icao; hf->ac[idx].icao_valid = 1; }
+        }
+    }
+}
+
+/* one LPDU inside an uplink MPDU (ground -> aircraft): only the logon confirm / resume
+   confirm matters here - it names the aircraft id the ground station assigned to an ICAO */
+static void hf_parse_lpdu_ul(const uint8_t* buf, uint32_t len)
+{
+    if (len < 3) return;
+    if (!hfdl_fcs_ok(buf, len - 2)) return;
+    hf->st.lpdus_ok++;
+    const uint8_t type = buf[0];
+    if ((type == 0x9F || type == 0x5F) && len >= 8) {
+        hf_ac_set_icao_by_id(buf[4], hf_parse_icao(buf + 1));
     }
 }
 
@@ -639,7 +677,7 @@ static void hf_parse_mpdu(const uint8_t* buf, uint32_t len)
         for (uint32_t j = 0; j < lpdu_cnt; j++) {
             const uint32_t ll = (uint32_t)sizes[j] + 1u;
             if (data + ll > end) break;
-            hf_parse_lpdu(data, ll, src_id, dst_id);
+            hf_parse_lpdu_dl(data, ll, src_id, dst_id);
             data += ll;
         }
         hf->st.frames_ok++;
@@ -654,6 +692,22 @@ static void hf_parse_mpdu(const uint8_t* buf, uint32_t len)
         if (len < hdr_len + 2) { hf->st.frames_bad++; return; }
         if (!hfdl_fcs_ok(buf, hdr_len)) { hf->st.frames_bad++; return; }
         hf->st.frames_ok++;
+        /* walk the per-aircraft LPDU lists again (dumphfdl's mpdu_parse): each aircraft
+           block is [dst AC id][NLP/LPDU count][size octets] followed by the LPDUs */
+        const uint8_t* end = buf + len;
+        uint32_t hpos = 2, dpos = hdr_len + 2;
+        for (uint32_t i = 0; i < aircraft_cnt; i++) {
+            if (hpos + 2 > hdr_len) break;
+            const uint32_t cnt = (uint32_t)((buf[hpos + 1] >> 4) & 0x0Fu);
+            const uint8_t* sizes = buf + hpos + 2;
+            hpos += 2 + cnt;
+            for (uint32_t j = 0; j < cnt; j++) {
+                const uint32_t ll = (uint32_t)sizes[j] + 1u;
+                if (buf + dpos + ll > end) break;
+                hf_parse_lpdu_ul(buf + dpos, ll);
+                dpos += ll;
+            }
+        }
     }
 }
 

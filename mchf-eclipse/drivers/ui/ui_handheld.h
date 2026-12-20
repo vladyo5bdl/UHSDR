@@ -124,6 +124,7 @@ bool UiModern_NavtexEncoderStep(int8_t dir);
    steps through the HFDL channel list */
 bool UiModern_HfdlActive(void);
 bool UiModern_HfdlEncoderStep(int8_t dir);
+bool UiModern_CwMsgEncoderStep(int8_t dir);
 /* broadcast bands: confine df.tune_new to the allocated band (BROADCAST page and AM/SAM listening) */
 void UiModern_ClampBroadcastFreq(void);
 

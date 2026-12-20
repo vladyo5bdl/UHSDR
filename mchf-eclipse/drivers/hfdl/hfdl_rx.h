@@ -15,7 +15,7 @@
 #include <stdint.h>
 /* NOTE: no <stdbool.h> here (UHSDR defines its own bool) */
 
-#define HFDL_AC_MAX 6
+#define HFDL_AC_MAX 8
 
 typedef struct {
     char     flight[8];         /* 6-char flight id + NUL */

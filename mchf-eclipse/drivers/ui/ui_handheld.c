@@ -6121,12 +6121,16 @@ static void lm_rowbuf_text(uint16_t* row, int x0, int j, const char* s, uint16_t
    classic palette setting), 1 = Xiegu X6100 (black -> blue -> red -> yellow -> white),
    2 green, 3 amber, 4 violet, 5 = custom (ts.modern_col_custom[8], edited on the COLOURS page),
    6 = weak-signal (DX) palette: bright already at low waterfall levels so weak signals just
-   above the noise floor stand out. */
+   above the noise floor stand out; the scope is drawn in bright green/lime -> yellow -> white
+   on a near-black background so it contrasts with the blue waterfall and weak peaks are as
+   visible as on the waterfall. */
 #define LM_PAL_PRESET_COUNT 7
 
 typedef struct {
     uint16_t bg, grid, passbg, passedge, mark, bodybase;
     uint16_t lo, mid, highm, hi;                /* scope trace ramp (see lm_draw_scope) */
+    uint8_t  body_k;                            /* scope body fill blend 0..255 (0 = 120) */
+    uint8_t  trace2;                            /* 1 = second trace pixel is brightened too */
     uint8_t  use_radio_wf;                      /* 1 = waterfall follows sd.waterfall_colours */
     uint16_t wf[NUMBER_WATERFALL_COLOURS + 1];  /* 0..63 data colours, 64 = marker line colour */
 } lm_pal_t;
@@ -6243,11 +6247,16 @@ static const lm_pal_t* lm_palette_get(void)
                    HH_RGB565(232, 112, 192), HH_RGB565(255, 236, 246));
         break;
     case 6:     /* weak-signal (DX) palette: see lm_pal_wf_weak() - the low levels are already
-                   bright so weak signals are visible; scope matched in bright cyan/yellow */
-        p->bg = HH_RGB565(0, 2, 8); p->grid = HH_RGB565(20, 44, 70); p->passbg = HH_RGB565(0, 24, 52);
-        p->passedge = HH_RGB565(50, 150, 190); p->mark = HH_RGB565(255, 80, 48); p->bodybase = HH_RGB565(0, 8, 18);
-        p->lo = HH_RGB565(0, 96, 150); p->mid = HH_RGB565(0, 170, 210);
-        p->highm = HH_RGB565(255, 190, 60); p->hi = HH_RGB565(255, 255, 255);
+                   bright so weak signals are visible; the scope (20.12: "waterfallul este
+                   superb dar culorile la spectru nu imi plac. as vrea ceva mai vizibil pe
+                   spectru") is green -> lime -> yellow -> white on a near-black background:
+                   a different hue from the blue waterfall, a brighter body fill (body_k) and
+                   a two pixel bright trace so weak peaks stand out too */
+        p->bg = HH_RGB565(0, 3, 6); p->grid = HH_RGB565(14, 40, 32); p->passbg = HH_RGB565(0, 26, 44);
+        p->passedge = HH_RGB565(40, 150, 170); p->mark = HH_RGB565(255, 80, 48); p->bodybase = HH_RGB565(0, 12, 8);
+        p->lo = HH_RGB565(0, 196, 96); p->mid = HH_RGB565(128, 246, 72);
+        p->highm = HH_RGB565(255, 226, 40); p->hi = HH_RGB565(255, 255, 255);
+        p->body_k = 150; p->trace2 = 1;
         lm_pal_wf_weak(p->wf);
         break;
     default:    /* custom palette */
@@ -6345,7 +6354,7 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
         else if (t > 55) col = hh_lerp565(pal->mid, pal->highm, ((t - 55) * 256) / 33);
         else col = hh_lerp565(pal->lo, pal->mid, (t * 256) / 55);
         lm_col_c[x] = col;
-        lm_col_b[x] = hh_lerp565(pal->bodybase, col, 120);   /* softer body: less bright area redrawn */
+        lm_col_b[x] = hh_lerp565(pal->bodybase, col, pal->body_k ? pal->body_k : 120);   /* softer body: less bright area redrawn */
     }
     lm_scope_hold_valid = 1;
     /* span labels (-<khz>k / 0 / +<khz>k): baked into the same bulk stream as the scope rows, so
@@ -6383,7 +6392,11 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
             else if (((x % 40) == 0) && x != 0 && (x % 80) != 0) c = pal->grid;
             else if ((int)x >= il && (int)x <= ir) c = (((int)x == il) || ((int)x == ir)) ? pal->passedge : pal->passbg;
             else c = pal->bg;
-            if ((int)j >= (int)H - h) c = ((int)j == (int)H - h) ? lm_col_c[x] : lm_col_b[x];
+            if ((int)j >= (int)H - h) {
+                if ((int)j == (int)H - h) c = lm_col_c[x];
+                else if (pal->trace2 && (int)j == (int)H - h + 1) c = hh_lerp565(pal->bodybase, lm_col_c[x], 205);
+                else c = lm_col_b[x];
+            }
             if (j >= 11) {
                 for (int i = 0; i < nmk; i++) {
                     if ((int)x == mka[i] || (int)x == mkb[i]) { c = pal->mark; break; }   /* 0 / carrier line on top */
@@ -10674,7 +10687,9 @@ static void lm_colors_preview(const lm_pal_t* p)
                 if (t > 88) col = p->hi;
                 else if (t > 55) col = hh_lerp565(p->mid, p->highm, ((t - 55) * 256) / 33);
                 else col = hh_lerp565(p->lo, p->mid, (t * 256) / 55);
-                c = (j == H - hpx) ? col : hh_lerp565(p->bodybase, col, 120);
+                if (j == H - hpx) c = col;
+                else if (p->trace2 && j == H - hpx + 1) c = hh_lerp565(p->bodybase, col, 205);
+                else c = hh_lerp565(p->bodybase, col, p->body_k ? p->body_k : 120);
             }
             if ((x == 153 || x == 154) && j >= 4) c = p->mark;
             lm_rowbuf[x] = c;
@@ -12696,6 +12711,8 @@ static struct {
     uint8_t  playing;            /* slot being sent (0xFF = none) */
     char     edit[CW_MSG_LEN];   /* editor buffer */
     char     status[40];         /* hint / error text */
+    char     freq_sig[16];       /* last frequency drawn in the header */
+    int16_t  pend_steps;         /* VFO encoder detents (audio ISR) -> applied in tick */
     uint32_t last_tick;
 } lmcw;
 
@@ -12799,6 +12816,20 @@ static void lm_cwmsg_draw_status(void)
               LM_COL_TITLE, HH_F_SMALL);
 }
 
+/* frequency (the dial shown on the main screen, CW offset applied) in the free middle of the
+   CW MESSAGES title band: 10 chars (8x12) at x=116, between the title (ends x=94) and the
+   right-hand status field (12 chars from x=218) - redrawn only when it changes */
+static void lm_cwmsg_draw_freq(void)
+{
+    char fs[16];
+    hh_fmt_freq_dots(hh_display_freq(), fs, sizeof(fs));
+    if (strcmp(fs, lmcw.freq_sig) == 0) return;
+    snprintf(lmcw.freq_sig, sizeof(lmcw.freq_sig), "%s", fs);
+    char field[16];
+    lm_pad_field(field, sizeof(field), fs, 10);
+    lm_text(116, 16, field, LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
+}
+
 static void lm_cwmsg_draw_header(void)
 {
     hh_begin();
@@ -12806,6 +12837,7 @@ static void lm_cwmsg_draw_header(void)
     lm_fill(0, LM_CWMS_HDR_Y, LM_W, 1, LM_COL_CARDBRD);
     lm_fill(0, 31, LM_W, 1, LM_COL_RULBRD);
     lm_text(6, 16, "CW MESSAGES", LM_COL_TEXT, LM_COL_TITLE, HH_F_SMALL);
+    lm_cwmsg_draw_freq();
     lm_cwmsg_draw_status();
     hh_end();
 }
@@ -12842,6 +12874,21 @@ static void lm_cwmsg_draw_button(int i)
                    lit ? LM_COL_VALUE : LM_COL_BTNBRD, LM_COL_BTN, LM_COL_BG);
     lm_text_c(x, (uint16_t)(LM_CWMS_BTN_Y + (LM_CWMS_BTN_H - 12) / 2), LM_CWMS_BTN_W, bt[i],
               lit ? LM_COL_VALUE : LM_COL_BTNTXT, LM_COL_BTN, HH_F_SMALL);
+}
+
+/* move the encoder selection one row (dir +-1, wrap): redraws only the rows that changed */
+static void lm_cwmsg_cursor_move(int dir)
+{
+    if (dir == 0) return;
+    const uint8_t prev = lmcw.sel;
+    int ns = (int)prev + ((dir > 0) ? 1 : -1);
+    if (ns < 0) ns = CW_MSG_COUNT - 1;
+    if (ns >= CW_MSG_COUNT) ns = 0;
+    lmcw.sel = (uint8_t)ns;
+    if (lmcw.sel != prev) {
+        lm_cwmsg_draw_row(prev);
+        lm_cwmsg_draw_row(lmcw.sel);
+    }
 }
 
 /* full redraw of the CW MESSAGES list page */
@@ -13146,13 +13193,47 @@ static void lm_cwmsg_touch(int px, int py, bool long_press)
     }
 }
 
+/* encoder press on the CW MESSAGES list: short press sends the selected message (contest use),
+   long press is BACK. An empty slot opens the editor instead (same as tapping an empty row). */
+static void lm_cwmsg_encoder_press(bool long_press)
+{
+    if (long_press) {
+        lm_cwmsg_close();
+        return;
+    }
+    const uint8_t row = lmcw.sel;
+    char txt[CW_MSG_LEN + 2];
+    lm_cwmsg_read_slot(row, txt, sizeof(txt));
+    const uint8_t prev_play = lmcw.playing;
+    if (txt[0] == 0) {
+        lm_cwmsg_edit_open(row);
+        return;
+    }
+    lm_cwmsg_send(txt);
+    lmcw.playing = lmcw.tx_active ? row : 0xFF;
+    lm_cwmsg_draw_status();
+    lm_cwmsg_draw_row(row);
+    if (prev_play < CW_MSG_COUNT && prev_play != row) lm_cwmsg_draw_row(prev_play);
+    lm_cwmsg_draw_button(1);
+}
+
 static void lm_cwmsg_tick(void)
 {
     const uint32_t now = ts.sysclock;
     if ((uint32_t)(now - lmcw.last_tick) < 10U) return;
     lmcw.last_tick = now;
     lm_draw_top(false);             /* keep the top bar clock (HH:MM:SS) running on both views */
-    if (lmcw.editing) return;
+    if (lmcw.editing) { lmcw.pend_steps = 0; return; }
+    if (lmcw.pend_steps != 0) {
+        /* VFO encoder detents collected in the audio ISR (UiModern_CwMsgEncoderStep) */
+        int s = lmcw.pend_steps;
+        lmcw.pend_steps = 0;
+        const int dir = (s > 0) ? 1 : -1;
+        if (s > 12) s = 12; else if (s < -12) s = -12;
+        if (s < 0) s = -s;
+        while (s-- > 0) lm_cwmsg_cursor_move(dir);
+    }
+    lm_cwmsg_draw_freq();
     if (lmcw.tx_active && ts.txrx_mode != TRX_MODE_TX && !DigiModes_TxBufferHasData()) {
         /* the keyer has sent the whole message and the radio is back in RX: update only the
            sending row, the header status and the STOP button (no full-page flicker) */
@@ -13174,6 +13255,8 @@ static void lm_cwmsg_open(void)
     lmcw.playing = 0xFF;
     lmcw.status[0] = 0;
     lmcw.sel = 0;
+    lmcw.freq_sig[0] = 0;
+    lmcw.pend_steps = 0;
     lm_cwmsg_draw_list();
 }
 
@@ -15200,8 +15283,8 @@ static void lm_ibp_touch(int px, int py, bool long_press)
 #define LM_HFDL_BTN_NUM     4
 #define LM_HFDL_BTN_X0      5
 #define LM_HFDL_BTN_GAP     4
-#define LM_HFDL_ROWS        5
-#define LM_HFDL_ROW_Y0      120
+#define LM_HFDL_ROWS        6
+#define LM_HFDL_ROW_Y0      119
 #define LM_HFDL_ROW_STEP    12
 /* map view inside the lower card (aircraft positions on the world map) */
 #define LM_HFDL_MAP_X       6
@@ -15395,7 +15478,7 @@ static void lm_hfdl_draw_ac(bool force)
     if (!force && strcmp(rowsig, lmh.ac_sig) == 0) return;
     snprintf(lmh.ac_sig, sizeof(lmh.ac_sig), "%s", rowsig);
     hh_begin();
-    lm_fill(6, 118, 308, 68, LM_COL_SPECBG);
+    lm_fill(6, 118, 308, 70, LM_COL_SPECBG);
     hh_end();
     char fld[52];
     if (n == 0) {
@@ -15628,6 +15711,16 @@ bool UiModern_HfdlEncoderStep(int8_t dir)
     /* audio ISR context: defer the channel step + redraw to lm_hfdl_tick */
     lmh.pend_steps += dir;
     lmh.pend = 1;
+    return true;
+}
+
+/* frequency (VFO) encoder rotation on the CW MESSAGES page: collects the detents (audio ISR
+   context), lm_cwmsg_tick moves the selection - the turn is spent here, the radio is not
+   retuned (the message is sent by pressing an encoder, UiModern_EncoderPress) */
+bool UiModern_CwMsgEncoderStep(int8_t dir)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_CWMSG || lmcw.editing) return false;
+    if (dir != 0) lmcw.pend_steps += dir;
     return true;
 }
 
@@ -15937,6 +16030,13 @@ bool UiModern_EncoderStep(int8_t pot_diff)
         if (pot_diff != 0) lm_fsel_cursor_move(pot_diff > 0 ? 1 : -1);
         return true;
     }
+    if (lm.screen == LM_SCREEN_CWMSG) {
+        /* CW MESSAGES list: the encoders move the amber selection across the six messages;
+           pressing an encoder sends the selected message (UiModern_EncoderPress) */
+        if (lmcw.editing) return false;
+        if (pot_diff != 0) lm_cwmsg_cursor_move((pot_diff > 0) ? 1 : -1);
+        return true;
+    }
     if (lm.screen == LM_SCREEN_FREQ) {
         if (pot_diff != 0) {
             lmfq.pend_steps += (int16_t)((pot_diff > 0) ? 1 : -1);
@@ -16006,6 +16106,12 @@ bool UiModern_EncoderPress(bool long_press)
 {
     if (!lm.active) return false;
     if (fsel.active) return lm_fsel_encoder_press(long_press);
+    if (lm.screen == LM_SCREEN_CWMSG) {
+        /* short press = send the selected message, long press = BACK */
+        if (lmcw.editing) return false;
+        lm_cwmsg_encoder_press(long_press);
+        return true;
+    }
     if (lm.screen == LM_SCREEN_FREQ) return lm_freq_encoder_press(long_press);
     if (lm.screen == LM_SCREEN_BCAST) {
         if (long_press) {                       /* long press = BACK to the main screen */
