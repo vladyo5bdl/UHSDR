@@ -230,8 +230,11 @@ typedef struct {
 #define HH_SCOPE_MAX_H      160         /* >= HH_SPEC_BIG_H (152) and all other boxes */
 #define HH3D_DEPTH          44          /* number of history lines in the 3D waterfall surface */
 #define HH3D_MAXWALL        16          /* vertical grid lines of the two perspective side walls */
-#define HH3D_STRIP          8           /* classic screen: columns per LCD window in 3D mode
-                                           (8 keeps the strip buffer small: stack headroom) */
+#define HH3D_STRIP          4           /* columns per LCD window in 3D mode (classic + modern):
+                                           the strip buffer is HH3D_STRIP * HH3D_CLASSIC_MAXH pixels;
+                                           4 instead of 8 frees 896 bytes of BSS for stack headroom
+                                           (v118: stack vs newlib heap collision when the USB
+                                           interrupt nests on the audio ISR) */
 #define HH3D_CLASSIC_MAXH   112         /* classic waterfall-only area is up to 104 px high (SPECTRUM_BIG) */
 
 static uint16_t hh_scope_hgt[HH_SPEC_W];

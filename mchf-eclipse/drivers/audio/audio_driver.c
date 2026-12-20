@@ -2080,8 +2080,11 @@ static void AudioDriver_DemodSAM(float32_t* i_buffer, float32_t* q_buffer, float
             float32_t ai, bi, aq, bq;
             float32_t Sin, Cos;
 
-
-            sincosf(sam_data.phs,&Sin,&Cos);
+            /* CMSIS table lookup (degrees) instead of libm sincosf: libm runs the generic
+               float argument reduction (~370 byte call chain) on top of the audio ISR stack
+               for every sample; arm_sin_cos_f32 is a few instructions, same ~1e-5 accuracy
+               (modern-v118: stack overflow when the USB interrupt nested on the audio ISR) */
+            arm_sin_cos_f32((float32_t)sam_data.phs * 57.29577951308232f, &Sin, &Cos);
             ai = Cos * i_buffer[i];
             bi = Sin * i_buffer[i];
             aq = Cos * q_buffer[i];

@@ -111,7 +111,11 @@ typedef struct _USBD_CDC_Itf
 
 typedef struct
 {
-  uint32_t data[CDC_DATA_HS_MAX_PACKET_SIZE/4];      /* Force 32bits alignment */
+  /* Control-transfer data buffer: the mcHF composite device is USB Full Speed only, so the
+     EP0 packets are at most 64 bytes (CDC_DATA_FS_MAX_PACKET_SIZE). It used to be sized for
+     HS (512 bytes): the handle is malloc'd from the same newlib heap that shares the little
+     RAM left between _ebss and the stack, so 448 bytes back = stack headroom (modern-v118). */
+  uint32_t data[CDC_DATA_FS_MAX_PACKET_SIZE/4];      /* Force 32bits alignment */
   uint8_t  CmdOpCode;
   uint8_t  CmdLength;    
   uint8_t  *RxBuffer;  

@@ -534,6 +534,10 @@ static uint8_t  USBD_CDC_Init (USBD_HandleTypeDef *pdev,
     /* Init Xfer states */
     hcdc->TxState =0;
     hcdc->RxState =0;
+    /* no control data OUT request pending yet: the handle comes from malloc (not zeroed
+       on a warm restart), and EP0_RxReady tests CmdOpCode against 0xFF */
+    hcdc->CmdOpCode = 0xFF;
+    hcdc->CmdLength = 0;
        
     if(pdev->dev_speed == USBD_SPEED_HIGH  ) 
     {      
