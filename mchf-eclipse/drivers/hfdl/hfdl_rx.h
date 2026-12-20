@@ -15,7 +15,7 @@
 #include <stdint.h>
 /* NOTE: no <stdbool.h> here (UHSDR defines its own bool) */
 
-#define HFDL_AC_MAX 8
+#define HFDL_AC_MAX 32           /* distinct aircraft kept (newest first); the page scrolls */
 
 typedef struct {
     char     flight[8];         /* 6-char flight id + NUL */
@@ -69,5 +69,7 @@ void Hfdl_Task(void);
 void Hfdl_Status(hfdl_status_t* st);
 void Hfdl_Squitter(hfdl_squitter_t* sq);
 int  Hfdl_AircraftList(hfdl_ac_t* out, int max);   /* newest first */
+int  Hfdl_AircraftPage(hfdl_ac_t* out, int max, int first); /* newest first, from rank `first` */
+int  Hfdl_AircraftCount(void);
 
 #endif /* HFDL_RX_H_ */

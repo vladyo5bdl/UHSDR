@@ -15268,6 +15268,11 @@ static void lm_ibp_touch(int px, int py, bool long_press)
  **   reports (flight id, lat/lon, UTC time, ICAO when a logon confirm was seen).
  **   The frequency in the header opens the list of all HFDL channels with their ground
  **   station names; TUNE / frequency encoder step through the same channel list.
+ **   The aircraft table is drawn as a real table (grid lines delimit FLIGHT | LAT | LON |
+ **   UTC | ID), holds 6 visible rows of the decoded list with the small encoders moving the
+ **   amber cursor and scrolling through it; tapping a row (or pressing the encoder on the
+ **   cursor row) opens an aircraft info card: flight, ICAO / AC ID, position + Maidenhead
+ **   grid, distance/bearing from MY INFO, report UTC + age, ground station.
  **   Opened from the "HFDL" tile in the tile menu (page 2); BACK restores the HAM VFO.
  ** ===================================================================================== */
 #define LM_HFDL_BTN_Y       199
@@ -15276,15 +15281,28 @@ static void lm_ibp_touch(int px, int py, bool long_press)
 #define LM_HFDL_BTN_X0      5
 #define LM_HFDL_BTN_GAP     4
 #define LM_HFDL_ROWS        6
-#define LM_HFDL_ROW_Y0      119
-#define LM_HFDL_ROW_STEP    12
+/* aircraft table geometry: outer frame 8..312, header band 105..117, 6 row cells of 11 px
+   (lines at 117, 128, 139, 150, 161, 172, 183); column separators at 56 / 108 / 166 / 236 */
+#define LM_HFDL_TBL_X0      8
+#define LM_HFDL_TBL_X1      312
+#define LM_HFDL_TBL_Y0      105
+#define LM_HFDL_HDR_H       12
+#define LM_HFDL_CELL_H      11
+#define LM_HFDL_ROW_Y0      (LM_HFDL_TBL_Y0 + LM_HFDL_HDR_H)
+#define LM_HFDL_ROW_Y(i)    (LM_HFDL_ROW_Y0 + (i) * LM_HFDL_CELL_H)
+#define LM_HFDL_TBL_Y1      LM_HFDL_ROW_Y(LM_HFDL_ROWS)
 /* map view inside the lower card (aircraft positions on the world map) */
 #define LM_HFDL_MAP_X       6
 #define LM_HFDL_MAP_Y       94
 #define LM_HFDL_MAP_W       308
 #define LM_HFDL_MAP_H       93
 static const uint8_t lm_hfdl_btn_w[LM_HFDL_BTN_NUM] = { 68, 84, 76, 68 };
+static const uint16_t lm_hfdl_colx[5] = { LM_HFDL_TBL_X0, 56, 108, 166, 236 };
+static const uint16_t lm_hfdl_colw[5] = { 48, 52, 58, 70, LM_HFDL_TBL_X1 - 236 };
 static void lm_hfdl_draw_map(bool force);
+static void lm_hfdl_draw_info(void);
+static void lm_hfdl_info_open(int rank);
+static void lm_hfdl_redraw(void);
 
 static struct {
     uint32_t last_tick;
@@ -15298,6 +15316,12 @@ static struct {
     uint8_t  map_view;
     uint8_t  pend;
     int16_t  pend_steps;
+    uint8_t  top;               /* first visible aircraft rank (scroll window) */
+    uint8_t  sel;               /* cursor rank in the decoded list */
+    uint8_t  sel_on;            /* encoder cursor shown */
+    uint8_t  info_view;         /* aircraft info card open */
+    char     sel_flight[8];     /* flight id under the cursor (kept across list updates) */
+    hfdl_ac_t info_ac;          /* copy of the aircraft shown in the info card */
 } lmh;
 
 static uint16_t lm_hfdl_btn_x(int i)
@@ -15441,11 +15465,200 @@ static void lm_hfdl_draw_sq(bool force)
     lm_hfdl_draw_cycle_bar(sq.valid ? 76 : 69);
 }
 
+/* ---------------------------------------- HFDL aircraft table (grid) + info card */
+
+/* Maidenhead locator (6 characters) for a latitude/longitude in degrees */
+static void lm_hfdl_latlon_grid(float lat, float lon, char* out, size_t n)
+{
+    if (lon < -180.0f) lon = -180.0f;
+    if (lon > 179.9999f) lon = 179.9999f;
+    if (lat < -90.0f) lat = -90.0f;
+    if (lat > 89.9999f) lat = 89.9999f;
+    const float x = lon + 180.0f, y = lat + 90.0f;
+    int A = (int)(x / 20.0f); if (A > 17) A = 17;
+    int B = (int)(y / 10.0f); if (B > 17) B = 17;
+    float xr = x - (float)A * 20.0f, yr = y - (float)B * 10.0f;
+    int C = (int)(xr / 2.0f); if (C > 9) C = 9;
+    int D = (int)yr; if (D > 9) D = 9;
+    xr -= (float)C * 2.0f;
+    yr -= (float)D;
+    int E = (int)(xr * 12.0f); if (E > 23) E = 23;      /* 2 deg / 24 fields = 5' */
+    int F = (int)(yr * 24.0f); if (F > 23) F = 23;      /* 1 deg / 24 = 2.5' */
+    snprintf(out, n, "%c%c%c%c%c%c", 'A' + A, 'A' + B, '0' + C, '0' + D, 'a' + E, 'a' + F);
+}
+
+/* great-circle distance (km) and initial bearing (deg) between two lat/lon points */
+static void lm_hfdl_dist_bearing(float lat1, float lon1, float lat2, float lon2,
+                                 uint16_t* km, uint16_t* az)
+{
+    const float d2r = 3.14159265f / 180.0f;
+    const float p1 = lat1 * d2r, p2 = lat2 * d2r;
+    const float dp = (lat2 - lat1) * d2r, dl = (lon2 - lon1) * d2r;
+    const float sd = sinf(dp / 2.0f), sl = sinf(dl / 2.0f);
+    float a = sd * sd + cosf(p1) * cosf(p2) * sl * sl;
+    if (a < 0.0f) a = 0.0f;
+    if (a > 1.0f) a = 1.0f;
+    const float c = 2.0f * atan2f(sqrtf(a), sqrtf(1.0f - a));
+    const float y = sinf(dl) * cosf(p2);
+    const float x = cosf(p1) * sinf(p2) - sinf(p1) * cosf(p2) * cosf(dl);
+    float b = atan2f(y, x) / d2r;
+    if (b < 0.0f) b += 360.0f;
+    *km = (uint16_t)(6371.0088f * c + 0.5f);
+    *az = (uint16_t)((int)(b + 0.5f) % 360);
+}
+
+/* clear the list cursor / scroll window (new frequency, CLEAR, page open) */
+static void lm_hfdl_list_reset(void)
+{
+    lmh.top = 0;
+    lmh.sel = 0;
+    lmh.sel_on = 0;
+    lmh.info_view = 0;
+    lmh.sel_flight[0] = 0;
+}
+
+/* encoder step on the aircraft table: the first turn puts the amber cursor on the first
+   visible row, the next ones walk through the list (wrap) and scroll the 6-row window when
+   the selection leaves it. The cursor keeps its aircraft by flight id across list updates. */
+static void lm_hfdl_list_move(int dir)
+{
+    const int total = Hfdl_AircraftCount();
+    if (total <= 0) return;
+    int sel = (int)lmh.sel;
+    if (!lmh.sel_on) {
+        lmh.sel_on = 1;
+        sel = (int)lmh.top;
+    } else {
+        sel += ((dir > 0) ? 1 : -1);
+        if (sel < 0) sel = total - 1;
+        if (sel >= total) sel = 0;
+    }
+    if (sel < 0) sel = 0;
+    if (sel >= total) sel = total - 1;
+    lmh.sel = (uint8_t)sel;
+    lmh.sel_flight[0] = 0;
+    hfdl_ac_t t;
+    if (Hfdl_AircraftPage(&t, 1, sel) == 1) snprintf(lmh.sel_flight, sizeof(lmh.sel_flight), "%s", t.flight);
+    int top = (int)lmh.top;
+    if (sel < top) top = sel;
+    if (sel >= top + LM_HFDL_ROWS) top = sel - LM_HFDL_ROWS + 1;
+    const int max_top = (total > LM_HFDL_ROWS) ? total - LM_HFDL_ROWS : 0;
+    if (top > max_top) top = max_top;
+    if (top < 0) top = 0;
+    lmh.top = (uint8_t)top;
+    lmh.last_tick = ts.sysclock - 10u;      /* lm_hfdl_tick redraws at once */
+}
+
+/* tap a row / press the encoder on the cursor row: show the aircraft info card */
+static void lm_hfdl_info_open(int rank)
+{
+    if (Hfdl_AircraftPage(&lmh.info_ac, 1, rank) != 1) return;
+    lmh.sel = (uint8_t)rank;
+    lmh.sel_on = 1;
+    snprintf(lmh.sel_flight, sizeof(lmh.sel_flight), "%s", lmh.info_ac.flight);
+    lmh.info_view = 1;
+    lm_hfdl_draw_info();
+}
+
+static void lm_hfdl_draw_info(void)
+{
+    const hfdl_ac_t* a = &lmh.info_ac;
+    char ln[48];
+    lm_round_panel(4, 32, 312, 160, 6, LM_COL_VALUE, LM_COL_CARD, LM_COL_BG);
+    snprintf(ln, sizeof(ln), "%.6s", a->flight);
+    lm_text(14, 38, ln, LM_COL_TEXT, LM_COL_CARD, HH_F_BIG);
+    /* right column: ICAO hex (from a logon frame) and the HFDL aircraft id */
+    if (a->icao_valid) {
+        snprintf(ln, sizeof(ln), "ICAO %06lX", (unsigned long)a->icao);
+        lm_text_r(308, 40, ln, LM_COL_CYAN, LM_COL_CARD, HH_F_SMALL);
+    } else {
+        lm_text_r(308, 40, "ICAO unknown", LM_COL_DIMTXT, LM_COL_CARD, HH_F_SMALL);
+    }
+    snprintf(ln, sizeof(ln), "AC ID %u", (unsigned)a->ac_id);
+    lm_text_r(308, 56, ln, LM_COL_LABEL, LM_COL_CARD, HH_F_SMALL);
+    /* position + Maidenhead locator */
+    const int32_t la = (a->lat_mdeg < 0) ? -a->lat_mdeg : a->lat_mdeg;
+    const int32_t lo = (a->lon_mdeg < 0) ? -a->lon_mdeg : a->lon_mdeg;
+    const float flat = (float)a->lat_mdeg / 1000.0f;
+    const float flon = (float)a->lon_mdeg / 1000.0f;
+    char grid[8];
+    lm_hfdl_latlon_grid(flat, flon, grid, sizeof(grid));
+    snprintf(ln, sizeof(ln), "Pos %2ld.%02ld%c %3ld.%02ld%c  %s",
+             (long)(la / 1000), (long)((la % 1000) / 10), (a->lat_mdeg < 0) ? 'S' : 'N',
+             (long)(lo / 1000), (long)((lo % 1000) / 10), (a->lon_mdeg < 0) ? 'W' : 'E', grid);
+    lm_text(14, 70, ln, LM_COL_TEXT, LM_COL_CARD, HH_F_SMALL);
+    /* distance / bearing from MY INFO (the same grid the HFDL map uses) */
+    lm_myinfo_load();
+    float mylat = 0.0f, mylon = 0.0f;
+    if (Ft8_LocValid(lm_my.grid) && Ft8_LocLatLon(lm_my.grid, &mylat, &mylon)) {
+        uint16_t km = 0, az = 0;
+        lm_hfdl_dist_bearing(mylat, mylon, flat, flon, &km, &az);
+        snprintf(ln, sizeof(ln), "From %s: %u km  az %u", lm_my.grid, (unsigned)km, (unsigned)az);
+        lm_text(14, 86, ln, LM_COL_LABEL, LM_COL_CARD, HH_F_SMALL);
+    } else {
+        lm_text(14, 86, "MY INFO grid not set", LM_COL_DIMTXT, LM_COL_CARD, HH_F_SMALL);
+    }
+    /* report time and its age against the radio clock */
+    {
+        uint8_t h = 0, mi = 0, s = 0;
+        UiSwClock_GetUtc(0, 0, 0, &h, &mi, &s);
+        const int now_s = (int)h * 3600 + (int)mi * 60 + (int)s;
+        const int rep_s = (int)a->hour * 3600 + (int)a->min * 60 + (int)a->sec;
+        int age = (now_s - rep_s) % 86400;
+        if (age < 0) age += 86400;
+        if (age <= 43200) {
+            snprintf(ln, sizeof(ln), "Report %02u:%02u:%02uZ  (%d s ago)",
+                     (unsigned)a->hour, (unsigned)a->min, (unsigned)a->sec, age);
+        } else {
+            snprintf(ln, sizeof(ln), "Report %02u:%02u:%02uZ",
+                     (unsigned)a->hour, (unsigned)a->min, (unsigned)a->sec);
+        }
+        lm_text(14, 102, ln, LM_COL_LABEL, LM_COL_CARD, HH_F_SMALL);
+    }
+    /* ground station the report came through */
+    {
+        const char* nm = Hfdl_StationName(a->gs_id);
+        if (nm != NULL) snprintf(ln, sizeof(ln), "GS %u %.24s", (unsigned)a->gs_id, nm);
+        else snprintf(ln, sizeof(ln), "GS %u", (unsigned)a->gs_id);
+        lm_text(14, 118, ln, LM_COL_LABEL, LM_COL_CARD, HH_F_SMALL);
+    }
+    hh_begin();
+    lm_fill(14, 146, 292, 1, LM_COL_SEP);
+    hh_end();
+    lm_text_c(14, 160, 292, "Tap anywhere to close", LM_COL_LABEL, LM_COL_CARD, HH_F_TINY);
+}
+
 static void lm_hfdl_draw_ac(bool force)
 {
     if (lmh.map_view) { lm_hfdl_draw_map(force); return; }
+    const int total = Hfdl_AircraftCount();
+    const int max_top = (total > LM_HFDL_ROWS) ? total - LM_HFDL_ROWS : 0;
+    int top = (int)lmh.top;
+    if (top > max_top) top = max_top;
+    if (top < 0) top = 0;
+    int sel = (int)lmh.sel;
+    const int sel_show = (lmh.sel_on && total > 0) ? 1 : 0;
+    if (sel_show) {
+        /* keep the cursor on its aircraft when new decodes push the rows down */
+        if (lmh.sel_flight[0]) {
+            int found = -1;
+            for (int k = 0; k < total; k++) {
+                hfdl_ac_t t;
+                if (Hfdl_AircraftPage(&t, 1, k) == 1 && strcmp(t.flight, lmh.sel_flight) == 0) { found = k; break; }
+            }
+            if (found >= 0) sel = found;
+        }
+        if (sel < 0) sel = 0;
+        if (sel >= total) sel = total - 1;
+        if (sel < top) top = sel;
+        if (sel >= top + LM_HFDL_ROWS) top = sel - LM_HFDL_ROWS + 1;
+        if (top > max_top) top = max_top;
+        if (top < 0) top = 0;
+    }
+    lmh.top = (uint8_t)top;
+    lmh.sel = (uint8_t)sel;
     hfdl_ac_t ac[LM_HFDL_ROWS];
-    const int n = Hfdl_AircraftList(ac, LM_HFDL_ROWS);
+    const int n = Hfdl_AircraftPage(ac, LM_HFDL_ROWS, top);
     static char lines[LM_HFDL_ROWS][48];
     for (int i = 0; i < LM_HFDL_ROWS; i++) {
         lines[i][0] = 0;
@@ -15465,24 +15678,95 @@ static void lm_hfdl_draw_ac(bool force)
     for (int i = 0; i < n; i++) {
         for (const char* p = lines[i]; *p; p++) hs = (hs ^ (uint8_t)*p) * 16777619u;
     }
-    char rowsig[24];
-    snprintf(rowsig, sizeof(rowsig), "%d|%08lx", n, (unsigned long)hs);
+    /* the signature covers the rows, the scroll window and the cursor: any of them changing
+       redraws the table */
+    char rowsig[40];
+    snprintf(rowsig, sizeof(rowsig), "%d|%d|%d|%d|%08lx", total, top, sel_show ? sel : -1, n, (unsigned long)hs);
     if (!force && strcmp(rowsig, lmh.ac_sig) == 0) return;
     snprintf(lmh.ac_sig, sizeof(lmh.ac_sig), "%s", rowsig);
+
+    const uint16_t tx0 = LM_HFDL_TBL_X0, tx1 = LM_HFDL_TBL_X1;
+    const uint16_t tw = (uint16_t)(tx1 - tx0 + 1);
     hh_begin();
-    lm_fill(6, 118, 308, 70, LM_COL_SPECBG);
-    hh_end();
-    char fld[52];
-    if (n == 0) {
-        lm_text_c(10, 138, 300, "Waiting for aircraft performance reports...",
-                  LM_COL_DIMTXT, LM_COL_SPECBG, HH_F_TINY);
-        return;
-    }
+    /* table background (clears the old rows) */
+    lm_fill(tx0, LM_HFDL_TBL_Y0, tw, (uint16_t)(LM_HFDL_TBL_Y1 - LM_HFDL_TBL_Y0 + 1), LM_COL_SPECBG);
+    /* header band and the row bands: the cursor row in TRACK, the newest row in PASSBG */
+    lm_fill((uint16_t)(tx0 + 1), (uint16_t)(LM_HFDL_TBL_Y0 + 1), (uint16_t)(tw - 2),
+            (uint16_t)(LM_HFDL_HDR_H - 1), LM_COL_CARD);
     for (int i = 0; i < LM_HFDL_ROWS; i++) {
-        if (i >= n) break;
-        const uint16_t y = (uint16_t)(LM_HFDL_ROW_Y0 + i * LM_HFDL_ROW_STEP);
-        lm_pad_field(fld, sizeof(fld), lines[i], 42);
-        lm_text(10, y, fld, (i == 0) ? LM_COL_TEXT : LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
+        const int rank = top + i;
+        uint16_t bg = LM_COL_SPECBG;
+        if (rank < total) {
+            if (sel_show && rank == sel) bg = LM_COL_TRACK;
+            else if (rank == 0) bg = LM_COL_PASSBG;
+        }
+        if (bg != LM_COL_SPECBG) {
+            lm_fill((uint16_t)(tx0 + 1), (uint16_t)(LM_HFDL_ROW_Y(i) + 1), (uint16_t)(tw - 2),
+                    (uint16_t)(LM_HFDL_CELL_H - 1), bg);
+        }
+    }
+    /* grid: outer frame + header underline in the card border colour, cell lines dimmer */
+    lm_fill(tx0, LM_HFDL_TBL_Y0, tw, 1, LM_COL_CARDBRD);
+    lm_fill(tx0, LM_HFDL_TBL_Y1, tw, 1, LM_COL_CARDBRD);
+    lm_fill(tx0, LM_HFDL_TBL_Y0, 1, (uint16_t)(LM_HFDL_TBL_Y1 - LM_HFDL_TBL_Y0 + 1), LM_COL_CARDBRD);
+    lm_fill(tx1, LM_HFDL_TBL_Y0, 1, (uint16_t)(LM_HFDL_TBL_Y1 - LM_HFDL_TBL_Y0 + 1), LM_COL_CARDBRD);
+    lm_fill((uint16_t)(tx0 + 1), LM_HFDL_ROW_Y0, (uint16_t)(tw - 2), 1, LM_COL_CARDBRD);
+    for (int k = 1; k < LM_HFDL_ROWS; k++) {
+        lm_fill((uint16_t)(tx0 + 1), (uint16_t)LM_HFDL_ROW_Y(k), (uint16_t)(tw - 2), 1, LM_COL_GRID);
+    }
+    for (int c = 1; c < 5; c++) {
+        lm_fill(lm_hfdl_colx[c], LM_HFDL_TBL_Y0, 1, (uint16_t)(LM_HFDL_HDR_H + 1), LM_COL_CARDBRD);
+        lm_fill(lm_hfdl_colx[c], (uint16_t)(LM_HFDL_ROW_Y0 + 1), 1,
+                (uint16_t)(LM_HFDL_TBL_Y1 - LM_HFDL_ROW_Y0 - 1), LM_COL_GRID);
+    }
+    hh_end();
+    /* header cells */
+    {
+        static const char* const hdr[5] = { "FLIGHT", "LAT", "LON", "UTC", "ID" };
+        for (int c = 0; c < 5; c++) {
+            lm_text_c(lm_hfdl_colx[c], (uint16_t)(LM_HFDL_TBL_Y0 + 2), lm_hfdl_colw[c], hdr[c],
+                      LM_COL_LABEL, LM_COL_CARD, HH_F_TINY);
+        }
+    }
+    if (n == 0) {
+        lm_text_c((uint16_t)(tx0 + 1), 146, (uint16_t)(tw - 2), "Waiting for aircraft reports...",
+                  LM_COL_DIMTXT, LM_COL_SPECBG, HH_F_TINY);
+    }
+    /* row cells: every field in its own column, centred */
+    for (int i = 0; i < n; i++) {
+        const hfdl_ac_t* a = &ac[i];
+        const int rank = top + i;
+        const int is_cur = (sel_show && rank == sel);
+        const uint16_t bg = is_cur ? LM_COL_TRACK : ((rank == 0) ? LM_COL_PASSBG : LM_COL_SPECBG);
+        /* the newest decode (rank 0) stands out in yellow; the cursor row in amber on TRACK */
+        const uint16_t fg = is_cur ? LM_COL_VALUE : ((rank == 0) ? LM_COL_YELLOW : LM_COL_LABEL);
+        const uint16_t y = (uint16_t)(LM_HFDL_ROW_Y(i) + 1);
+        const int32_t la = (a->lat_mdeg < 0) ? -a->lat_mdeg : a->lat_mdeg;
+        const int32_t lo = (a->lon_mdeg < 0) ? -a->lon_mdeg : a->lon_mdeg;
+        char lat[10], lon[10], utc[12], idbuf[10];
+        snprintf(lat, sizeof(lat), "%2ld.%02ld%c", (long)(la / 1000), (long)((la % 1000) / 10), (a->lat_mdeg < 0) ? 'S' : 'N');
+        snprintf(lon, sizeof(lon), "%3ld.%02ld%c", (long)(lo / 1000), (long)((lo % 1000) / 10), (a->lon_mdeg < 0) ? 'W' : 'E');
+        snprintf(utc, sizeof(utc), "%02u:%02u:%02uZ", (unsigned)a->hour, (unsigned)a->min, (unsigned)a->sec);
+        if (a->icao_valid) snprintf(idbuf, sizeof(idbuf), "%06lX", (unsigned long)a->icao);
+        else snprintf(idbuf, sizeof(idbuf), "A%03u", (unsigned)a->ac_id);
+        lm_text_c(lm_hfdl_colx[0], y, lm_hfdl_colw[0], a->flight, fg, bg, HH_F_TINY);
+        lm_text_c(lm_hfdl_colx[1], y, lm_hfdl_colw[1], lat, fg, bg, HH_F_TINY);
+        lm_text_c(lm_hfdl_colx[2], y, lm_hfdl_colw[2], lon, fg, bg, HH_F_TINY);
+        lm_text_c(lm_hfdl_colx[3], y, lm_hfdl_colw[3], utc, fg, bg, HH_F_TINY);
+        lm_text_c(lm_hfdl_colx[4], y, lm_hfdl_colw[4], idbuf,
+                  is_cur ? LM_COL_VALUE : ((rank == 0) ? LM_COL_YELLOW
+                                           : (a->icao_valid ? LM_COL_CYAN : LM_COL_LABEL)), bg, HH_F_TINY);
+    }
+    /* total count, right side of the title line ("N AC", fixed 6-character field) */
+    {
+        char cnt[12], cntf[12];
+        snprintf(cnt, sizeof(cnt), "%d AC", total);
+        memset(cntf, ' ', 6);
+        int cl = (int)strlen(cnt);
+        if (cl > 6) cl = 6;
+        memcpy(cntf + (6 - cl), cnt, (size_t)cl);
+        cntf[6] = 0;
+        lm_text((uint16_t)(314 - 6 * 7), 95, cntf, LM_COL_CYAN, LM_COL_SPECBG, HH_F_TINY);
     }
 }
 
@@ -15502,8 +15786,9 @@ static void lm_hfdl_draw_map(bool force)
 {
     hfdl_squitter_t sq;
     Hfdl_Squitter(&sq);
-    hfdl_ac_t ac[HFDL_AC_MAX];
-    const int na = Hfdl_AircraftList(ac, HFDL_AC_MAX);
+    /* every decoded aircraft (up to HFDL_AC_MAX) is drawn and named: the records are read
+       one at a time (Hfdl_AircraftPage) so no 32-entry copy sits on the stack */
+    const int na = Hfdl_AircraftCount();
     lm_myinfo_load();
     char mygrid[8];
     snprintf(mygrid, sizeof(mygrid), "%s", lm_my.grid);
@@ -15515,18 +15800,25 @@ static void lm_hfdl_draw_map(bool force)
     uint32_t hs = 0x4846444Cu ^ (uint32_t)(have_st ? (sq.gs_id + 1) : 0);
     for (const char* p = mygrid; *p; p++) hs = hs * 31u + (uint8_t)*p;
     for (int i = 0; i < na; i++) {
-        hs = hs * 33u + (uint32_t)ac[i].lat_mdeg;
-        hs = hs * 33u + (uint32_t)ac[i].lon_mdeg;
-        for (const char* p = ac[i].flight; *p; p++) hs = hs * 29u + (uint8_t)*p;
+        hfdl_ac_t a;
+        if (Hfdl_AircraftPage(&a, 1, i) != 1) break;
+        hs = hs * 33u + (uint32_t)a.lat_mdeg;
+        hs = hs * 33u + (uint32_t)a.lon_mdeg;
+        for (const char* p = a.flight; *p; p++) hs = hs * 29u + (uint8_t)*p;
     }
     char msig[24];
     snprintf(msig, sizeof(msig), "%d|%08lx", na, (unsigned long)hs);
     if (!force && strcmp(msig, lmh.map_sig) == 0) return;
     snprintf(lmh.map_sig, sizeof(lmh.map_sig), "%s", msig);
 
-    int sx[HFDL_AC_MAX], sy[HFDL_AC_MAX];
+    int16_t sx[HFDL_AC_MAX], sy[HFDL_AC_MAX];
     for (int i = 0; i < na; i++) {
-        lm_hfdl_map_xy((float)ac[i].lat_mdeg / 1000.0f, (float)ac[i].lon_mdeg / 1000.0f, &sx[i], &sy[i]);
+        hfdl_ac_t a;
+        if (Hfdl_AircraftPage(&a, 1, i) != 1) break;
+        int px = 0, py = 0;
+        lm_hfdl_map_xy((float)a.lat_mdeg / 1000.0f, (float)a.lon_mdeg / 1000.0f, &px, &py);
+        sx[i] = (int16_t)px;
+        sy[i] = (int16_t)py;
     }
     int stx = 0, sty = 0, hx = 0, hy = 0;
     if (have_st) lm_hfdl_map_xy(slat, slon, &stx, &sty);
@@ -15604,26 +15896,52 @@ static void lm_hfdl_draw_map(bool force)
     UiLcdHy28_BulkPixel_CloseWrite();
     hh_end();
 
-    /* flight labels: newest first, skip overlaps */
+    /* flight labels: ALL decoded aircraft are named. Around its dot each label tries the
+       nearest free spot (right, left, below, above, further out) so neighbours are pushed
+       aside instead of dropped; the newest aircraft reserve their spot first and if no
+       spot is free the default position is used anyway (no aircraft goes unnamed). The
+       labels are painted oldest first, so the newest stays on top. */
     {
-        struct { int x, y, w; } used[LM_HFDL_ROWS];
-        int nu = 0;
-        for (int k = 0; k < na && nu < LM_HFDL_ROWS; k++) {
-            if (!ac[k].flight[0]) continue;
-            const int tw = (int)lm_text_w(ac[k].flight, HH_F_TINY);
-            int lx = sx[k] + 4;
-            if (lx + tw > x0 + w - 2) lx = sx[k] - 4 - tw;
-            int ly = sy[k] - 8;
-            if (ly < y0 + 2) ly = sy[k] + 4;
-            if (lx < x0 + 2) lx = x0 + 2;
-            bool clash = false;
-            for (int u = 0; u < nu && !clash; u++) {
-                if (lx < used[u].x + used[u].w + 2 && lx + tw + 2 > used[u].x &&
-                    ly < used[u].y + 9 && ly + 9 > used[u].y) clash = true;
+        /* used[k] doubles as the placed label of aircraft rank k: x < 0 = none placed */
+        static struct { int16_t x, y, w; } used[HFDL_AC_MAX];
+        static const int8_t cdx[12] = { 4, -4, 4, -4, 0, 0, 10, -10, 10, -10, 0, 0 };
+        static const int8_t cdy[12] = { -4, -4, 3, 3, -11, 5, -10, -10, 8, 8, -19, 13 };
+        for (int k = 0; k < HFDL_AC_MAX; k++) { used[k].x = -1; used[k].y = -1; used[k].w = 0; }
+        for (int k = 0; k < na && k < HFDL_AC_MAX; k++) {
+            hfdl_ac_t a;
+            if (Hfdl_AircraftPage(&a, 1, k) != 1 || !a.flight[0]) continue;
+            const int tw = (int)lm_text_w(a.flight, HH_F_TINY);
+            const int maxlx = x0 + w - 2 - tw;
+            const int maxly = y0 + h - 10;
+            int lx = 0, ly = 0;
+            for (int c = 0; c < 12; c++) {
+                int cx;
+                if (cdx[c] > 0) cx = (int)sx[k] + cdx[c];
+                else if (cdx[c] < 0) cx = (int)sx[k] + cdx[c] - tw;
+                else cx = (int)sx[k] - tw / 2;
+                int cy = (int)sy[k] + cdy[c];
+                if (cx > maxlx) cx = maxlx;
+                if (cx < x0 + 1) cx = x0 + 1;
+                if (cy > maxly) cy = maxly;
+                if (cy < y0 + 1) cy = y0 + 1;
+                bool clash = false;
+                for (int u = 0; u < k && !clash; u++) {
+                    if (used[u].x < 0) continue;
+                    if (cx < used[u].x + used[u].w + 1 && cx + tw + 1 > used[u].x &&
+                        cy < used[u].y + 9 && cy + 9 > used[u].y) clash = true;
+                }
+                if (c == 0) { lx = cx; ly = cy; }            /* fallback = the default spot */
+                if (!clash) { lx = cx; ly = cy; break; }
             }
-            if (clash) continue;
-            used[nu].x = lx; used[nu].y = ly; used[nu].w = tw; nu++;
-            lm_text((uint16_t)lx, (uint16_t)ly, ac[k].flight, (k == 0) ? LM_COL_VALUE : LM_COL_TEXT, LM_MAP_SEA, HH_F_TINY);
+            used[k].x = (int16_t)lx;
+            used[k].y = (int16_t)ly;
+            used[k].w = (int16_t)tw;
+        }
+        for (int k = na - 1; k >= 0; k--) {
+            if (k >= HFDL_AC_MAX || used[k].x < 0) continue;
+            hfdl_ac_t a;
+            if (Hfdl_AircraftPage(&a, 1, k) != 1) continue;
+            lm_text((uint16_t)used[k].x, (uint16_t)used[k].y, a.flight, (k == 0) ? LM_COL_VALUE : LM_COL_TEXT, LM_MAP_SEA, HH_F_TINY);
         }
         if (na == 0) {
             lm_text_c(x0, (uint16_t)(y0 + h / 2 - 6), w, "Waiting for aircraft positions...", LM_COL_DIMTXT, LM_MAP_SEA, HH_F_TINY);
@@ -15649,7 +15967,7 @@ static void lm_hfdl_static(void)
     hh_end();
     lm_text(6, 16, "HFDL DECODER", LM_COL_CYAN, LM_COL_TITLE, HH_F_SMALL);
     lm_text(10, 95, "AIRCRAFT TRAFFIC REPORTS", LM_COL_VALUE, LM_COL_SPECBG, HH_F_TINY);
-    lm_text(10, 108, "FLIGHT   LAT      LON        UTC      ID", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
+    /* the table itself (grid + header cells + rows) is drawn by lm_hfdl_draw_ac() */
     lm_hfdl_draw_freq(true);
     lm_hfdl_buttons_draw();
     lm_hfdl_draw_status(true);
@@ -15693,6 +16011,7 @@ static void lm_hfdl_tune_step(int dir)
     lm_ft8_force_usb_12k();
     Hfdl_Clear();
     lm_hfdl_reset_sigs();
+    lm_hfdl_list_reset();
     lmh.last_tick = ts.sysclock - 10u;      /* UI redraw happens in lm_hfdl_tick (main loop) */
 }
 
@@ -15717,6 +16036,7 @@ static void lm_hfdl_fs_apply(uint8_t arg, uint8_t arg2)
     lm_ft8_force_usb_12k();
     Hfdl_Clear();
     lm_hfdl_reset_sigs();
+    lm_hfdl_list_reset();
 }
 
 static void lm_hfdl_fs_get(int idx, char* text, size_t n, uint32_t* freq, uint8_t* arg, uint8_t* arg2)
@@ -15773,6 +16093,7 @@ static void lm_hfdl_tick(void)
     lmh.last_tick = now;
     lm_draw_top(false);
     if (fsel.active) return;
+    if (lmh.info_view) return;                              /* aircraft info card is up: keep it */
     lm_hfdl_draw_freq(false);
     lm_hfdl_draw_status(false);
     lm_hfdl_draw_sq(false);
@@ -15790,7 +16111,9 @@ static void lm_hfdl_open(void)
     Hfdl_Start();
     lm.screen = LM_SCREEN_HFDL;
     lmh.last_tick = 0;
+    lmh.map_view = 0;
     lm_hfdl_reset_sigs();
+    lm_hfdl_list_reset();
     lm_hfdl_static();
     lm_hfdl_tick();
 }
@@ -15807,10 +16130,26 @@ static void lm_hfdl_touch(int px, int py, bool long_press)
         if (lm_fsel_touch(px, py)) lm_hfdl_redraw();
         return;
     }
+    if (lmh.info_view) {
+        /* any tap closes the aircraft info card and returns to the table */
+        lmh.info_view = 0;
+        lm_hfdl_redraw();
+        return;
+    }
     if (long_press) return;
     if (py >= 13 && py < 31 && px >= 170) {
         lm_hfdl_open_fsel();
         return;
+    }
+    /* tap an aircraft row: its info card (the table rows are the grid cells) */
+    if (!lmh.map_view && px >= LM_HFDL_TBL_X0 && px <= LM_HFDL_TBL_X1 &&
+        py >= LM_HFDL_ROW_Y0 && py < LM_HFDL_TBL_Y1) {
+        const int i = (py - LM_HFDL_ROW_Y0) / LM_HFDL_CELL_H;
+        const int rank = (int)lmh.top + i;
+        if (rank >= 0 && rank < Hfdl_AircraftCount()) {
+            lm_hfdl_info_open(rank);
+            return;
+        }
     }
     if (py < LM_HFDL_BTN_Y || py >= LM_HFDL_BTN_Y + LM_HFDL_BTN_H) return;
     for (int i = 0; i < LM_HFDL_BTN_NUM; i++) {
@@ -15825,6 +16164,7 @@ static void lm_hfdl_touch(int px, int py, bool long_press)
             case 2:
                 Hfdl_Clear();
                 lm_hfdl_reset_sigs();
+                lm_hfdl_list_reset();
                 lm_hfdl_draw_status(true);
                 lm_hfdl_draw_sq(true);
                 lm_hfdl_draw_ac(true);
@@ -15832,6 +16172,7 @@ static void lm_hfdl_touch(int px, int py, bool long_press)
                 break;
             default:
                 lmh.map_view = (uint8_t)(lmh.map_view ? 0 : 1);
+                lmh.info_view = 0;
                 lm_hfdl_reset_sigs();
                 lm_hfdl_static();
                 lm_tap_flash((uint16_t)x, LM_HFDL_BTN_Y, lm_hfdl_btn_w[i], LM_HFDL_BTN_H, lmh.map_view ? "MAP" : "LIST", HH_F_SMALL);
@@ -16051,6 +16392,17 @@ bool UiModern_EncoderStep(int8_t pot_diff)
         if (pot_diff != 0) lm_colors_cursor_step((pot_diff > 0) ? 1 : -1);
         return true;
     }
+    if (lm.screen == LM_SCREEN_HFDL) {
+        /* HFDL page: the small encoders move the amber cursor through the decoded aircraft
+           list and scroll the table past its 6 visible rows; pressing opens the aircraft
+           info card (UiModern_EncoderPress). The VFO encoder is not touched here - it keeps
+           stepping the HFDL channels (UiModern_HfdlEncoderStep). While the info card is up
+           the turn is swallowed so the encoders do not change AFG/RFG/WPM behind it. */
+        if (lmh.info_view) return true;
+        if (lmh.map_view) return false;
+        if (pot_diff != 0) lm_hfdl_list_move((pot_diff > 0) ? 1 : -1);
+        return true;
+    }
     if (lm.screen != LM_SCREEN_MENU) return false;
     if (lmm.detail) {
         if (lmm.sel_kind != (uint8_t)MENU_ITEM) return true;
@@ -16094,6 +16446,27 @@ bool UiModern_EncoderPress(bool long_press)
         /* short press = send the selected message, long press = BACK */
         if (lmcw.editing) return false;
         lm_cwmsg_encoder_press(long_press);
+        return true;
+    }
+    if (lm.screen == LM_SCREEN_HFDL) {
+        /* info card up: any press closes it; otherwise short press puts the cursor on the
+           first visible row (when hidden) or opens the info card of the cursor row */
+        if (lmh.info_view) {
+            lmh.info_view = 0;
+            lm_hfdl_redraw();
+            return true;
+        }
+        if (long_press || lmh.map_view) return false;
+        if (!lmh.sel_on) {
+            lmh.sel_on = 1;
+            lmh.sel = lmh.top;
+            lmh.sel_flight[0] = 0;
+            hfdl_ac_t t;
+            if (Hfdl_AircraftPage(&t, 1, (int)lmh.sel) == 1) snprintf(lmh.sel_flight, sizeof(lmh.sel_flight), "%s", t.flight);
+            lmh.last_tick = ts.sysclock - 10u;
+        } else {
+            lm_hfdl_info_open((int)lmh.sel);
+        }
         return true;
     }
     if (lm.screen == LM_SCREEN_FREQ) return lm_freq_encoder_press(long_press);

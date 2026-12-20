@@ -1243,18 +1243,38 @@ void Hfdl_Squitter(hfdl_squitter_t* sq)
     *sq = hf->sq;
 }
 
-int Hfdl_AircraftList(hfdl_ac_t* out, int max)
+int Hfdl_AircraftCount(void)
 {
-    if (!hf_running || hf == 0 || out == 0 || max <= 0) return 0;
-    int idx[HFDL_AC_MAX];
+    if (!hf_running || hf == 0) return 0;
     int n = 0;
-    for (int i = 0; i < HFDL_AC_MAX; i++) if (hf->ac[i].flight[0]) idx[n++] = i;
-    for (int i = 1; i < n; i++) {
-        for (int j = i; j > 0 && hf->ac[idx[j]].seq > hf->ac[idx[j - 1]].seq; j--) {
-            int t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t;
+    for (int i = 0; i < HFDL_AC_MAX; i++) if (hf->ac[i].flight[0]) n++;
+    return n;
+}
+
+/* newest first, starting at rank `first` (0 = the newest): the HFDL page shows a 6-row
+   window and scrolls through the whole table with the encoder. A 32 bit mask marks the
+   slots already picked (HFDL_AC_MAX is 32) - no index array, no extra stack. */
+int Hfdl_AircraftPage(hfdl_ac_t* out, int max, int first)
+{
+    if (!hf_running || hf == 0 || out == 0 || max <= 0 || first < 0) return 0;
+    uint32_t chosen = 0;
+    int k = 0, copied = 0;
+    for (;;) {
+        int best = -1;
+        uint32_t bestseq = 0;
+        for (int i = 0; i < HFDL_AC_MAX; i++) {
+            if (((chosen >> i) & 1u) || !hf->ac[i].flight[0]) continue;
+            if (best < 0 || hf->ac[i].seq > bestseq) { best = i; bestseq = hf->ac[i].seq; }
         }
+        if (best < 0) break;
+        chosen |= (uint32_t)1u << best;
+        if (k >= first && copied < max) out[copied++] = hf->ac[best];
+        k++;
     }
-    int k = 0;
-    for (int i = 0; i < n && k < max; i++) out[k++] = hf->ac[idx[i]];
-    return k;
+    return copied;
+}
+
+int Hfdl_AircraftList(hfdl_ac_t* out, int max)   /* newest first */
+{
+    return Hfdl_AircraftPage(out, max, 0);
 }
