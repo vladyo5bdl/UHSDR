@@ -12670,6 +12670,9 @@ bool UiModern_WsprRxActive(void)
  **   as the classic F1-F4 macros; iambic A/B or ultimatic keyer mode), tap another message
  **   while sending switches to it, STOP aborts; long press on a row (or EDIT) opens the
  **   editor with an on-screen keyboard (letters, digits, '/', '.', SPACE) + DEL/CLR/SAVE.
+ **   Contest use (20.12): the header shows the tuned frequency; the small encoders move
+ **   the amber selection over the 6 messages and a short encoder press sends the selected
+ **   one (long press = BACK); the VFO encoder still tunes the radio.
  **   Opened from the "CW MSG" tile in the tile menu.
  ** ===================================================================================== */
 #define LM_CWMS_HDR_Y       13
@@ -12712,7 +12715,6 @@ static struct {
     char     edit[CW_MSG_LEN];   /* editor buffer */
     char     status[40];         /* hint / error text */
     char     freq_sig[16];       /* last frequency drawn in the header */
-    int16_t  pend_steps;         /* VFO encoder detents (audio ISR) -> applied in tick */
     uint32_t last_tick;
 } lmcw;
 
@@ -13223,17 +13225,8 @@ static void lm_cwmsg_tick(void)
     if ((uint32_t)(now - lmcw.last_tick) < 10U) return;
     lmcw.last_tick = now;
     lm_draw_top(false);             /* keep the top bar clock (HH:MM:SS) running on both views */
-    if (lmcw.editing) { lmcw.pend_steps = 0; return; }
-    if (lmcw.pend_steps != 0) {
-        /* VFO encoder detents collected in the audio ISR (UiModern_CwMsgEncoderStep) */
-        int s = lmcw.pend_steps;
-        lmcw.pend_steps = 0;
-        const int dir = (s > 0) ? 1 : -1;
-        if (s > 12) s = 12; else if (s < -12) s = -12;
-        if (s < 0) s = -s;
-        while (s-- > 0) lm_cwmsg_cursor_move(dir);
-    }
-    lm_cwmsg_draw_freq();
+    if (lmcw.editing) return;
+    lm_cwmsg_draw_freq();           /* the VFO encoder keeps tuning the radio: follow it */
     if (lmcw.tx_active && ts.txrx_mode != TRX_MODE_TX && !DigiModes_TxBufferHasData()) {
         /* the keyer has sent the whole message and the radio is back in RX: update only the
            sending row, the header status and the STOP button (no full-page flicker) */
@@ -13256,7 +13249,6 @@ static void lm_cwmsg_open(void)
     lmcw.status[0] = 0;
     lmcw.sel = 0;
     lmcw.freq_sig[0] = 0;
-    lmcw.pend_steps = 0;
     lm_cwmsg_draw_list();
 }
 
@@ -15714,16 +15706,6 @@ bool UiModern_HfdlEncoderStep(int8_t dir)
     return true;
 }
 
-/* frequency (VFO) encoder rotation on the CW MESSAGES page: collects the detents (audio ISR
-   context), lm_cwmsg_tick moves the selection - the turn is spent here, the radio is not
-   retuned (the message is sent by pressing an encoder, UiModern_EncoderPress) */
-bool UiModern_CwMsgEncoderStep(int8_t dir)
-{
-    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_CWMSG || lmcw.editing) return false;
-    if (dir != 0) lmcw.pend_steps += dir;
-    return true;
-}
-
 /* frequency chooser: every HFDL channel with its ground station name */
 static void lm_hfdl_fs_apply(uint8_t arg, uint8_t arg2)
 {
@@ -16031,8 +16013,10 @@ bool UiModern_EncoderStep(int8_t pot_diff)
         return true;
     }
     if (lm.screen == LM_SCREEN_CWMSG) {
-        /* CW MESSAGES list: the encoders move the amber selection across the six messages;
-           pressing an encoder sends the selected message (UiModern_EncoderPress) */
+        /* CW MESSAGES list: the small encoders move the amber selection across the six
+           messages; pressing one sends the selected message (UiModern_EncoderPress).
+           The VFO encoder is not touched here - it keeps tuning the frequency shown in
+           the page header (the operator: "de vfo as vrea sa schimb frecventa") */
         if (lmcw.editing) return false;
         if (pot_diff != 0) lm_cwmsg_cursor_move((pot_diff > 0) ? 1 : -1);
         return true;
