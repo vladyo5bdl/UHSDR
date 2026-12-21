@@ -6547,11 +6547,14 @@ static bool lm_wf_prepare(lm_wfd_t* w, uint16_t R)
     }
     w->pal = p->wf;
     if (p->wf_rel) {
-        /* The app's relative waterfall scale: the newest line's noise floor (20 % percentile)
-           goes to the ramp's dark end and the strongest bin to its top, t^0.9 along the stops
-           - the same rule the RadioPulse panadapter uses (21.12, the app photo). The floor and
-           the top are eased across frames, so the history rows do not repaint in a new scale
-           on every frame. WEAK keeps its absolute ramp (tuned on the radio, 20.12). */
+        /* The relative waterfall scale: the newest line's noise floor (20 % percentile) goes
+           to the ramp's dark end and the strongest bin to its top. Above the floor the ramp is
+           shaped like the 20.12 WEAK preset (22.12, "nu putem aplica acelasi principiu si la
+           restul culorilor de la waterfall?"): the low levels rise quickly (t^0.6 - the WEAK
+           stops 0/6/21/42/63), so a weak signal a few dB above the noise reaches the bright
+           colours in every palette; the app's t^0.9 left it in the dark blue. The floor and the
+           top are eased across frames, so the history rows do not repaint in a new scale on
+           every frame. WEAK itself keeps its absolute ramp (tuned on the radio, 20.12). */
         const uint8_t* nl = lm_wf_lines[0];
         uint16_t hist[NUMBER_WATERFALL_COLOURS];
         memset(hist, 0, sizeof(hist));
@@ -6567,7 +6570,7 @@ static bool lm_wf_prepare(lm_wfd_t* w, uint16_t R)
             if (noise < 0 && acc * 5 >= (int)row_w) noise = i;     /* 20 % percentile */
         }
         if (noise < 0) noise = 0;
-        float lo = (float)noise + 1.5f;
+        float lo = (float)noise + 1.0f;
         float hi = (float)peak + 1.5f;
         if (hi < lo + 26.0f) hi = lo + 26.0f;                       /* a quiet band: ~16 dB window */
         if (hi > (float)NUMBER_WATERFALL_COLOURS - 1.0f) hi = (float)NUMBER_WATERFALL_COLOURS - 1.0f;
@@ -6582,7 +6585,7 @@ static bool lm_wf_prepare(lm_wfd_t* w, uint16_t R)
             float t = ((float)i - lm_wf_lo) / (lm_wf_hi - lm_wf_lo);
             if (t < 0.0f) t = 0.0f;
             if (t > 1.0f) t = 1.0f;
-            t = powf(t, 0.9f);
+            t = powf(t, 0.6f);                      /* the weak-signal shape (WEAK, 20.12) */
             const float pos = t * (float)(NUMBER_WATERFALL_COLOURS - 1);
             int k = (int)pos;
             if (k > NUMBER_WATERFALL_COLOURS - 2) k = NUMBER_WATERFALL_COLOURS - 2;
