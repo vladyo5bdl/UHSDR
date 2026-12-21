@@ -6304,23 +6304,28 @@ static const char* const lm_scopecol_name[LM_SCOPECOL_COUNT] = {
 };
 #define LM_SCOPE_RAINBOW 10
 
-/* weak-signal waterfall ramp: the low end rises quickly from black to a bright blue/cyan
-   (stops at levels 0, 6, 21, 42, 63) so weak signals just above the noise floor stand out;
-   stronger signals go cyan -> yellow -> white */
+/* fixed waterfall ramp of the modern screen (the only palette since v125). Recalibrated 22.12
+   for the normal Wfall Contrast (~110-120) after two photos from the operator: at that
+   contrast the old 20.12 weak ramp (stops 0/6/21/42/63, tuned while his contrast was 10)
+   saturated the noise/signal field to cyan ("prea dur"); the levels measured in the photos
+   were: quiet noise floor ~3-6, strong AM broadcast ~14-26, peaks 30+. New stops:
+   0 black-navy, 8 dark blue, 18 blue, 30 azure, 42 soft cyan, 52 yellow, 63 white:
+   the noise floor stays dark navy, weak signals a few levels above it are clearly bluer,
+   cyan only for strong signals, yellow/white only for very strong ones. */
 static void lm_pal_wf_weak(uint16_t* out)
 {
-    const uint16_t c0 = HH_RGB565(0, 0, 4);
-    const uint16_t c1 = HH_RGB565(0, 104, 232);     /* level 6  */
-    const uint16_t c2 = HH_RGB565(40, 224, 224);    /* level 21 */
-    const uint16_t c3 = HH_RGB565(255, 214, 60);    /* level 42 */
-    const uint16_t c4 = HH_RGB565(255, 255, 255);   /* level 63 */
+    static const uint8_t st_l[7] = { 0, 8, 18, 30, 42, 52, 63 };
+    static const uint8_t st_c[7][3] = {
+        { 0, 0, 6 }, { 0, 34, 104 }, { 0, 92, 194 }, { 32, 172, 236 },
+        { 130, 226, 226 }, { 255, 214, 60 }, { 255, 255, 255 }
+    };
     for (int i = 0; i < NUMBER_WATERFALL_COLOURS; i++) {
-        uint16_t col;
-        if (i <= 6) col = hh_lerp565(c0, c1, (i * 256) / 6);
-        else if (i <= 21) col = hh_lerp565(c1, c2, ((i - 6) * 256) / 15);
-        else if (i <= 42) col = hh_lerp565(c2, c3, ((i - 21) * 256) / 21);
-        else col = hh_lerp565(c3, c4, ((i - 42) * 256) / 21);
-        out[i] = col;
+        int k = 0;
+        while (k < 5 && i > (int)st_l[k + 1]) k++;
+        const int l0 = (int)st_l[k], l1 = (int)st_l[k + 1];
+        const int f = ((i - l0) * 256) / (l1 - l0);
+        out[i] = hh_lerp565(HH_RGB565(st_c[k][0], st_c[k][1], st_c[k][2]),
+                            HH_RGB565(st_c[k + 1][0], st_c[k + 1][1], st_c[k + 1][2]), f);
     }
 }
 
