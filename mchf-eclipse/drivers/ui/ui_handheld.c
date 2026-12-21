@@ -6143,12 +6143,18 @@ typedef struct {
     uint8_t  trace2;                            /* 1 = second trace pixel is brightened too (LIME) */
     uint8_t  rainbow;                           /* 1 = trace + fill follow the rainbow ramp by height */
     uint8_t  weak;                              /* 1 = LIME: the 20.12 weak-signal gradient trace */
+    uint8_t  wf_rel;                            /* 1 = waterfall ramp applied relative to the frame's noise floor/peak (app presets) */
     uint16_t wf[NUMBER_WATERFALL_COLOURS + 1];  /* 0..63 data colours, 64 = marker line colour */
 } lm_pal_t;
 
 static lm_pal_t lm_pal;
 static uint32_t lm_pal_sig;
 static bool     lm_pal_valid;
+/* relative waterfall scale (app presets): the newest line's noise floor and peak, eased
+   across frames, map the 64 levels onto the palette ramp (see lm_wf_prepare) */
+static uint16_t lm_wf_lut[NUMBER_WATERFALL_COLOURS + 1];
+static uint8_t  lm_wf_lut_ready;
+static float    lm_wf_lo, lm_wf_hi;
 
 static const char* const lm_wfpal_name[LM_WFPAL_COUNT] = {
     "BLUE", "GREY", "INVERT", "RAINBOW", "FIRE", "GREEN", "PURPLE", "ICE", "WEAK"
@@ -6227,17 +6233,11 @@ static uint16_t lm_rainbow_at(int t)
                       HH_RGB565(lm_rb_stops[i + 1][0], lm_rb_stops[i + 1][1], lm_rb_stops[i + 1][2]), f);
 }
 
-/* blend n RGB stops over the 64 waterfall levels (t = 0..255 across the stops);
-   gamma > 1 keeps the lowest levels in the ramp's dark end (the mcHF's AGC puts the
-   noise floor there, the app's relative scale puts nothing there: 21.12, the Rainbow
-   look of the app photo - dark navy grass, the signal climbing cyan -> yellow -> white) */
-static void lm_pal_wf_stops_g(uint16_t* out, const uint8_t stops[][3], int n, float gamma)
+/* blend n RGB stops over the 64 waterfall levels (t = 0..255 across the stops) */
+static void lm_pal_wf_stops(uint16_t* out, const uint8_t stops[][3], int n)
 {
     for (int i = 0; i < NUMBER_WATERFALL_COLOURS; i++) {
-        int t = (gamma > 1.0f)
-            ? (int)(powf((float)i / (float)(NUMBER_WATERFALL_COLOURS - 1), gamma) * 256.0f + 0.5f)
-            : (i * 256) / (NUMBER_WATERFALL_COLOURS - 1);
-        if (t > 256) t = 256;
+        const int t = (i * 256) / (NUMBER_WATERFALL_COLOURS - 1);
         const int p = t * (n - 1);
         int k = p >> 8;
         if (k > n - 2) k = n - 2;
@@ -6245,11 +6245,6 @@ static void lm_pal_wf_stops_g(uint16_t* out, const uint8_t stops[][3], int n, fl
         out[i] = hh_lerp565(HH_RGB565(stops[k][0], stops[k][1], stops[k][2]),
                             HH_RGB565(stops[k + 1][0], stops[k + 1][1], stops[k + 1][2]), f);
     }
-}
-
-static void lm_pal_wf_stops(uint16_t* out, const uint8_t stops[][3], int n)
-{
-    lm_pal_wf_stops_g(out, stops, n, 0.0f);
 }
 
 /* the scope trace colour at height t = 0..100 (0 = floor, 100 = top): shared by the scope
@@ -6312,8 +6307,16 @@ static const lm_pal_t* lm_palette_get(void)
     if (wfp >= LM_WFPAL_COUNT) wfp = 3;
     uint8_t sc = ts.modern_scope_col;
     if (sc >= LM_SCOPECOL_COUNT) sc = LM_SCOPE_RAINBOW;
+    lm_wf_lo = -1.0f;
+    lm_wf_hi = -1.0f;
+    lm_wf_lut_ready = 0;
 
-    /* waterfall ramp (the app's predefined palettes; WEAK = the 20.12 DX ramp) */
+    /* waterfall ramp (the app's predefined palettes; WEAK = the 20.12 DX ramp). The app-derived
+       presets are applied RELATIVE to the frame's noise floor/peak (wf_rel, see lm_wf_prepare):
+       the mcHF's AGC leaves the noise floor at a level that moves with the settings (21.12,
+       photo 1000179631: the floor sat at ~level 17 and the absolute RAINBOW ramp painted the
+       whole noise field blue instead of the app photo's dark navy with bright signals) */
+    p->wf_rel = (wfp != 8);
     switch (wfp) {
     case 0: lm_pal_wf_stops(p->wf, lm_wf_blue, 6); break;
     case 1: lm_pal_wf_stops(p->wf, lm_wf_grey, 6); break;
@@ -6324,7 +6327,7 @@ static const lm_pal_t* lm_palette_get(void)
     case 7: lm_pal_wf_stops(p->wf, lm_wf_ice, 6); break;
     case 8: lm_pal_wf_weak(p->wf); break;
     case 3:
-    default: lm_pal_wf_stops_g(p->wf, lm_rb_stops, 13, 1.3f); break;
+    default: lm_pal_wf_stops(p->wf, lm_rb_stops, 13); break;
     }
 
     /* scope colour: the trace, the fill gradient, the grid/passband tint and the marker */
@@ -6543,6 +6546,53 @@ static bool lm_wf_prepare(lm_wfd_t* w, uint16_t R)
         lm_wf_off[j] = prev_off;
     }
     w->pal = p->wf;
+    if (p->wf_rel) {
+        /* The app's relative waterfall scale: the newest line's noise floor (20 % percentile)
+           goes to the ramp's dark end and the strongest bin to its top, t^0.9 along the stops
+           - the same rule the RadioPulse panadapter uses (21.12, the app photo). The floor and
+           the top are eased across frames, so the history rows do not repaint in a new scale
+           on every frame. WEAK keeps its absolute ramp (tuned on the radio, 20.12). */
+        const uint8_t* nl = lm_wf_lines[0];
+        uint16_t hist[NUMBER_WATERFALL_COLOURS];
+        memset(hist, 0, sizeof(hist));
+        for (int i = 0; i < (int)row_w; i++) {
+            uint8_t v = nl[i];
+            if (v >= NUMBER_WATERFALL_COLOURS) v = NUMBER_WATERFALL_COLOURS - 1;
+            hist[v]++;
+        }
+        int acc = 0, noise = -1, peak = 0;
+        for (int i = 0; i < NUMBER_WATERFALL_COLOURS; i++) {
+            if (hist[i]) peak = i;
+            acc += hist[i];
+            if (noise < 0 && acc * 5 >= (int)row_w) noise = i;     /* 20 % percentile */
+        }
+        if (noise < 0) noise = 0;
+        float lo = (float)noise + 1.5f;
+        float hi = (float)peak + 1.5f;
+        if (hi < lo + 26.0f) hi = lo + 26.0f;                       /* a quiet band: ~16 dB window */
+        if (hi > (float)NUMBER_WATERFALL_COLOURS - 1.0f) hi = (float)NUMBER_WATERFALL_COLOURS - 1.0f;
+        if (hi < lo + 10.0f) hi = lo + 10.0f;
+        if (lm_wf_lo < 0.0f || lm_wf_hi <= lm_wf_lo) { lm_wf_lo = lo; lm_wf_hi = hi; }
+        else {
+            lm_wf_lo += (lo - lm_wf_lo) * 0.25f;
+            lm_wf_hi += (hi - lm_wf_hi) * 0.25f;
+        }
+        if (lm_wf_hi < lm_wf_lo + 10.0f) lm_wf_hi = lm_wf_lo + 10.0f;
+        for (int i = 0; i < NUMBER_WATERFALL_COLOURS; i++) {
+            float t = ((float)i - lm_wf_lo) / (lm_wf_hi - lm_wf_lo);
+            if (t < 0.0f) t = 0.0f;
+            if (t > 1.0f) t = 1.0f;
+            t = powf(t, 0.9f);
+            const float pos = t * (float)(NUMBER_WATERFALL_COLOURS - 1);
+            int k = (int)pos;
+            if (k > NUMBER_WATERFALL_COLOURS - 2) k = NUMBER_WATERFALL_COLOURS - 2;
+            const int fr = (int)((pos - (float)k) * 256.0f + 0.5f);
+            lm_wf_lut[i] = hh_lerp565(p->wf[k], p->wf[k + 1], fr);
+        }
+        lm_wf_lut[NUMBER_WATERFALL_COLOURS] = p->wf[NUMBER_WATERFALL_COLOURS];
+        lm_wf_lut_ready = 1;
+        w->pal = lm_wf_lut;
+    }
     int nmk = (int)sd.marker_num;
     if (nmk > SPECTRUM_MAX_MARKER) nmk = SPECTRUM_MAX_MARKER;
     w->nmk = nmk;
@@ -6644,7 +6694,7 @@ static void lm_draw_waterfall3d(uint16_t wy, uint16_t R)
         hh_end();
         return;
     }
-    hh3d_pal = p->wf;   /* modern preset palette for the 3D mountain too */
+    hh3d_pal = (p->wf_rel && lm_wf_lut_ready) ? lm_wf_lut : p->wf;   /* modern preset palette for the 3D mountain too */
     hh3d_shift = (int)hh_shift_i(lm_center_shift());
     for (uint16_t x0 = 0; x0 < LM_W; x0 += HH3D_STRIP) {
         const uint16_t sw = (uint16_t)((LM_W - x0 < HH3D_STRIP) ? (LM_W - x0) : HH3D_STRIP);
