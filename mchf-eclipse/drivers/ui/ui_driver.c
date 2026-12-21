@@ -6947,6 +6947,34 @@ void UiDriver_StartUpScreenInit()
 
 }
 
+/* boot progress bar of the normal start-up hold: an outlined bar fills from 0 to 100% in
+   ~30 ms steps with the percentage in a fixed right-aligned field next to it. Replaces the old
+   "...starting up normally..." text (22.12: "crezi ca putem scapa de scrisul ala de boot
+   starting up normaly? si sa il facem cu o bara care se incarca de la 0 la 100%?"). */
+static void UiDriver_StartUpProgressBar(uint16_t y, uint32_t duration_ms)
+{
+	const uint16_t bx = 32, bw = 216, bh = 16;      /* bar outline: x 32..247, 16 px high */
+	const uint16_t px = 256;                        /* "100%" field right of the bar (256..287) */
+	uint32_t step_ms = duration_ms / 100u;
+	if (step_ms < 10u) step_ms = 10u;
+	UiLcdHy28_DrawEmptyRect(bx, y, bh, bw, Cyan);   /* (x, y, height, width, colour) */
+	for (int p = 0; p <= 100; p++) {
+		if (p > 0) {
+			const uint16_t fw = (uint16_t)(((uint32_t)(bw - 2u) * (uint32_t)p) / 100u);
+			const uint16_t prev = (uint16_t)(((uint32_t)(bw - 2u) * (uint32_t)(p - 1)) / 100u);
+			if (fw > prev) {
+				UiLcdHy28_DrawFullRect((uint16_t)(bx + 1u + prev), (uint16_t)(y + 1u),
+				                       (uint16_t)(bh - 2u), (uint16_t)(fw - prev), Green);
+			}
+		}
+		char t[8];
+		snprintf(t, sizeof(t), "%3d%%", p);
+		UiLcdHy28_PrintText(px, (uint16_t)(y + (bh - 12u) / 2u), t, White, Black, 0);
+		HAL_Delay(step_ms);
+	}
+	HAL_Delay(150u);
+}
+
 void UiDriver_StartUpScreenFinish() {
 	const char* txp;
 	char   tx[100];
@@ -7001,23 +7029,20 @@ void UiDriver_StartUpScreenFinish() {
 		txp = "Boot Delay because of Errors or Warnings";
 		clr = Red3;
 		fg_clr = Black;
+		UiLcdHy28_PrintTextCentered(
+		    ts.Layout->StartUpScreen_START.x,
+		    startUpScreen_nextLineY + 10,
+		    320,
+		    txp,
+		    fg_clr, clr,
+		    0
+		 );
+		HAL_Delay(hold_time);
 	} else {
-		hold_time = 3000; // 3s
-		txp = "...starting up normally...";
-		clr =  Black;
-		fg_clr = Green;
+		/* normal start-up: animated 0..100% progress bar instead of the old
+		   "...starting up normally..." text */
+		UiDriver_StartUpProgressBar((uint16_t)(startUpScreen_nextLineY + 10), 3000);
 	}
-
-	UiLcdHy28_PrintTextCentered(
-	    ts.Layout->StartUpScreen_START.x,
-	    startUpScreen_nextLineY + 10,
-	    320,
-	    txp,
-	    fg_clr, clr,
-	    0
-	 );
-
-	HAL_Delay(hold_time);
 
 #ifdef USE_DISP_480_320
 	ts.Layout = &LcdLayouts[LcdLayout_480x320];
