@@ -6137,10 +6137,12 @@ static void lm_rowbuf_text(uint16_t* row, int x0, int j, const char* s, uint16_t
 
 typedef struct {
     uint16_t bg, grid, passbg, passedge, mark, bodybase;
-    uint16_t lo, mid, highm, hi;                /* scope trace ramp (see lm_draw_scope) */
-    uint8_t  body_k;                            /* scope body fill blend 0..255 (0 = 120) */
-    uint8_t  trace2;                            /* 1 = second trace pixel is brightened too */
-    uint8_t  rainbow;                           /* 1 = scope trace follows the rainbow ramp by height */
+    uint16_t lo, mid, highm, hi;                /* weak-signal trace ramp (LIME) */
+    uint16_t key;                               /* the scope colour itself (flat trace, like the app) */
+    uint8_t  body_k;                            /* weak-signal body fill blend 0..255 (0 = 120) */
+    uint8_t  trace2;                            /* 1 = second trace pixel is brightened too (LIME) */
+    uint8_t  rainbow;                           /* 1 = trace + fill follow the rainbow ramp by height */
+    uint8_t  weak;                              /* 1 = LIME: the 20.12 weak-signal gradient trace */
     uint16_t wf[NUMBER_WATERFALL_COLOURS + 1];  /* 0..63 data colours, 64 = marker line colour */
 } lm_pal_t;
 
@@ -6225,11 +6227,17 @@ static uint16_t lm_rainbow_at(int t)
                       HH_RGB565(lm_rb_stops[i + 1][0], lm_rb_stops[i + 1][1], lm_rb_stops[i + 1][2]), f);
 }
 
-/* blend n RGB stops over the 64 waterfall levels (t = 0..255 across the stops) */
-static void lm_pal_wf_stops(uint16_t* out, const uint8_t stops[][3], int n)
+/* blend n RGB stops over the 64 waterfall levels (t = 0..255 across the stops);
+   gamma > 1 keeps the lowest levels in the ramp's dark end (the mcHF's AGC puts the
+   noise floor there, the app's relative scale puts nothing there: 21.12, the Rainbow
+   look of the app photo - dark navy grass, the signal climbing cyan -> yellow -> white) */
+static void lm_pal_wf_stops_g(uint16_t* out, const uint8_t stops[][3], int n, float gamma)
 {
     for (int i = 0; i < NUMBER_WATERFALL_COLOURS; i++) {
-        const int t = (i * 256) / (NUMBER_WATERFALL_COLOURS - 1);
+        int t = (gamma > 1.0f)
+            ? (int)(powf((float)i / (float)(NUMBER_WATERFALL_COLOURS - 1), gamma) * 256.0f + 0.5f)
+            : (i * 256) / (NUMBER_WATERFALL_COLOURS - 1);
+        if (t > 256) t = 256;
         const int p = t * (n - 1);
         int k = p >> 8;
         if (k > n - 2) k = n - 2;
@@ -6239,14 +6247,48 @@ static void lm_pal_wf_stops(uint16_t* out, const uint8_t stops[][3], int n)
     }
 }
 
+static void lm_pal_wf_stops(uint16_t* out, const uint8_t stops[][3], int n)
+{
+    lm_pal_wf_stops_g(out, stops, n, 0.0f);
+}
+
 /* the scope trace colour at height t = 0..100 (0 = floor, 100 = top): shared by the scope
-   drawing and the COLOURS page preview */
+   drawing and the COLOURS page preview. The app's look (21.12 photo 1000179629): the ten scope
+   colours are flat, RAINBOW is the rainbow ramp by height, and LIME keeps the 20.12
+   weak-signal gradient (green -> lime -> yellow -> white). */
 static uint16_t lm_scope_trace_col(const lm_pal_t* p, int t)
 {
     if (p->rainbow) return lm_rainbow_at((t * 256) / 100);
-    if (t > 88) return p->hi;
-    if (t > 55) return hh_lerp565(p->mid, p->highm, ((t - 55) * 256) / 33);
-    return hh_lerp565(p->lo, p->mid, (t * 256) / 55);
+    if (p->weak) {
+        if (t > 88) return p->hi;
+        if (t > 55) return hh_lerp565(p->mid, p->highm, ((t - 55) * 256) / 33);
+        return hh_lerp565(p->lo, p->mid, (t * 256) / 55);
+    }
+    return p->key;
+}
+
+/* the fill under the trace, row j of H (0 = top): the app's vertical gradient - the colour by
+   height (rainbow: the ramp, flat colours: the colour itself) over the background with the
+   app's own alpha stops (rainbow 0.26/0.30/0.36/0.44/0.58, flat 0.16/0.34/0.58, top -> bottom).
+   The weak-signal LIME trace keeps its old per-column body glow (bodybase/body_k). */
+static uint16_t lm_scope_body_col(const lm_pal_t* p, int j, int H)
+{
+    const int h = (H > 1) ? (H - 1) : 1;
+    int t = ((h - j) * 256) / h;                    /* 0 bottom .. 256 top */
+    if (t < 0) t = 0;
+    if (t > 256) t = 256;
+    const int pp = 256 - t;                         /* 0 top .. 256 bottom */
+    int a;
+    if (p->rainbow) {
+        if (pp < 77) a = 67 + (pp * 10) / 77;               /* 0.26 -> 0.30 */
+        else if (pp < 141) a = 77 + ((pp - 77) * 15) / 64;  /* 0.30 -> 0.36 */
+        else if (pp < 205) a = 92 + ((pp - 141) * 21) / 64; /* 0.36 -> 0.44 */
+        else a = 113 + ((pp - 205) * 35) / 51;              /* 0.44 -> 0.58 */
+        return hh_lerp565(p->bg, lm_rainbow_at(t), a);
+    }
+    if (pp < 141) a = 41 + (pp * 46) / 141;          /* 0.16 -> 0.34 (top 55 %) */
+    else a = 87 + ((pp - 141) * 61) / 115;           /* 0.34 -> 0.58 */
+    return hh_lerp565(p->bg, p->key, a);
 }
 
 static uint32_t lm_pal_calc_sig(void)
@@ -6282,25 +6324,22 @@ static const lm_pal_t* lm_palette_get(void)
     case 7: lm_pal_wf_stops(p->wf, lm_wf_ice, 6); break;
     case 8: lm_pal_wf_weak(p->wf); break;
     case 3:
-    default: lm_pal_wf_stops(p->wf, lm_rb_stops, 13); break;
+    default: lm_pal_wf_stops_g(p->wf, lm_rb_stops, 13, 1.3f); break;
     }
 
-    /* scope colour: the trace gradient, the grid/passband tint and the marker line */
+    /* scope colour: the trace, the fill gradient, the grid/passband tint and the marker */
     p->bg = C->specbg;
     uint16_t key;
     if (sc == LM_SCOPE_RAINBOW) {
         p->rainbow = 1;
         key = lm_rainbow_at(150);
-        p->lo = lm_rainbow_at(0);
-        p->mid = lm_rainbow_at(140);
-        p->highm = lm_rainbow_at(225);
-        p->hi = HH_RGB565(255, 255, 255);
-        p->bodybase = hh_lerp565(p->bg, lm_rainbow_at(24), 120);
+        p->key = key;
     } else if (sc == 8) {
         /* LIME keeps the weak-signal scope of 20.12 ("waterfallul este superb dar culorile la
            spectru nu imi plac. as vrea ceva mai vizibil pe spectru"): green -> lime -> yellow
            -> white, a brighter body fill and a two pixel bright trace */
         key = HH_RGB565(190, 255, 80);
+        p->key = key; p->weak = 1;
         p->lo = HH_RGB565(0, 196, 96); p->mid = HH_RGB565(128, 246, 72);
         p->highm = HH_RGB565(255, 226, 40); p->hi = HH_RGB565(255, 255, 255);
         p->body_k = 150; p->trace2 = 1;
@@ -6308,11 +6347,7 @@ static const lm_pal_t* lm_palette_get(void)
     } else {
         const uint8_t* c = lm_scope_rgb[sc];
         key = HH_RGB565(c[0], c[1], c[2]);
-        p->lo = hh_lerp565(0x0000, key, 82);        /* ~32 % of the colour */
-        p->mid = hh_lerp565(0x0000, key, 160);      /* ~63 % */
-        p->highm = hh_lerp565(0x0000, key, 224);    /* ~88 % */
-        p->hi = hh_lerp565(key, HH_RGB565(255, 255, 255), 150);
-        p->bodybase = hh_lerp565(p->bg, p->lo, 70);
+        p->key = key;                                /* flat trace + gradient fill, like the app */
     }
     p->grid = hh_lerp565(p->bg, key, 76);
     p->passbg = hh_lerp565(p->bg, p->grid, 120);
@@ -6393,7 +6428,9 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
         int t = (hpx * 100) / (int)H;
         const uint16_t col = lm_scope_trace_col(pal, t);
         lm_col_c[x] = col;
-        lm_col_b[x] = hh_lerp565(pal->bodybase, col, pal->body_k ? pal->body_k : 120);   /* softer body: less bright area redrawn */
+        if (pal->weak) {
+            lm_col_b[x] = hh_lerp565(pal->bodybase, col, pal->body_k ? pal->body_k : 120);   /* softer body: less bright area redrawn */
+        }
     }
     lm_scope_hold_valid = 1;
     /* span labels (-<khz>k / 0 / +<khz>k): baked into the same bulk stream as the scope rows, so
@@ -6424,6 +6461,7 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
     UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, sy, H);
     for (uint16_t j = 0; j < H; j++) {
         uint16_t* row = lm_rowbuf;
+        const uint16_t fill = pal->weak ? 0 : lm_scope_body_col(pal, (int)j, (int)H);   /* the app's height gradient, one colour per row */
         for (uint16_t x = 0; x < LM_W; x++) {
             const int h = (int)lm_col_h[x];
             uint16_t c;
@@ -6434,7 +6472,7 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
             if ((int)j >= (int)H - h) {
                 if ((int)j == (int)H - h) c = lm_col_c[x];
                 else if (pal->trace2 && (int)j == (int)H - h + 1) c = hh_lerp565(pal->bodybase, lm_col_c[x], 205);
-                else c = lm_col_b[x];
+                else c = pal->weak ? lm_col_b[x] : fill;
             }
             if (j >= 11) {
                 for (int i = 0; i < nmk; i++) {
@@ -10665,6 +10703,7 @@ static void lm_colors_preview(const lm_pal_t* p)
     }
     UiLcdHy28_BulkPixel_OpenWrite(6, (uint16_t)W, 98, (uint16_t)H);
     for (int j = 0; j < H; j++) {
+        const uint16_t fill = p->weak ? 0 : lm_scope_body_col(p, j, H);
         for (int x = 0; x < W; x++) {
             const int hpx = (int)hs[x];
             uint16_t c;
@@ -10676,7 +10715,7 @@ static void lm_colors_preview(const lm_pal_t* p)
                 const uint16_t col = lm_scope_trace_col(p, t);
                 if (j == H - hpx) c = col;
                 else if (p->trace2 && j == H - hpx + 1) c = hh_lerp565(p->bodybase, col, 205);
-                else c = hh_lerp565(p->bodybase, col, p->body_k ? p->body_k : 120);
+                else c = p->weak ? hh_lerp565(p->bodybase, col, p->body_k ? p->body_k : 120) : fill;
             }
             if ((x == 153 || x == 154) && j >= 4) c = p->mark;
             lm_rowbuf[x] = c;
