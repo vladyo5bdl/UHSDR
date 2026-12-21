@@ -18,7 +18,7 @@
 
 /* custom modern-UI variant shown on the boot splash so the operator can tell which
    firmware is flashed (update this tag for every released build) */
-#define 	UHSDR_MODERN_UI_VERSION	"3.3.0-modern-v123"
+#define 	UHSDR_MODERN_UI_VERSION	"3.3.0-modern-v124"
 
 
 #define		UHSDR_BOOT_VERS			"5.0.4m"

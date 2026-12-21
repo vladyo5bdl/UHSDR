@@ -4133,21 +4133,33 @@ void UiHandheld_OnMenuExit(void)
 #define LM_FREQ_CW          18      /* modern frequency digit cell width (ui_modern_freqfont.h) */
 #define LM_FREQ_GAP         8       /* gap between thousands groups */
 #define LM_FREQ_PILL_RIGHT  314     /* right edge of the mode pill (old FILn text removed) */
+#define LM_PILL_HIT_X0      (LM_FREQ_PILL_RIGHT - 48)   /* touch zone of the mode pill (widest pill = 44 px) */
 #define LM_STEP_LINE_Y      66
 /* frequency underline: rows 66..67.
    Grey style (modern_ui_style = 0): chip row 1: pill/clear 68..77, text 69..76; chip row 2:
    pill/clear 78..87, text 79..86; title band ("SPECTRUM SCOPE" delimiter) 88..99; spectrum:
    dual scope/waterfall: scope 100..151 (52), ruler 152..165 (14), waterfall 166..199 (34);
    single view: 86 px + ruler 186..199 (14); buttons 201..236 (36).
-   Default slate-navy style (modern_ui_style = 1): one chip row 70..81, title band 84..95,
-   spectrum 96..210 (115 px: dual scope 96..155 (60), ruler 156..169 (14), waterfall 170..210
-   (41); single view 101 px + ruler 197..210), buttons 212..235 (24). The geometry helpers
-   lm_title_y()/lm_spec_y()/lm_spec_bottom()/lm_scope_dual_h() below return the active style's
-   values (the old spectrum bottom was tied to the grey-style button row and left rows
-   200..209 empty above the 210 buttons). */
+   Default slate-navy style (modern_ui_style = 1): two rows of bigger chips (22.12: "ce sanse is
+   sa putem mari pillurile BW/STEP/AGC DSP AFG RFG WPM?"): row 1 (BW, STEP, AGC) 69..83 and
+   row 2 (DSP, AFG, RFG, WPM) 85..99, both 15 px tall in the 8x8 font and spanning the full
+   320 px width; title band 102..113; spectrum 114..210 (97 px: dual scope 114..156 (43),
+   ruler 157..170 (14), waterfall 171..210 (40); single view 83 px + ruler 197..210), buttons
+   212..235 (24). The geometry helpers lm_title_y()/lm_spec_y()/lm_spec_bottom()/
+   lm_scope_dual_h()/lm_chips_bottom() below return the active style's values (the old spectrum
+   bottom was tied to the grey-style button row and left rows 200..209 empty above the 210
+   buttons). */
 #define LM_CHIP1_Y          69
 #define LM_CHIP2_Y          79
-#define LM_CHIP_BLUE_Y      74       /* classic-blue style: one row of chips (condensed 4x7 font) */
+/* classic-blue style: two rows of framed chip cells (see lm_bchips_layout) */
+#define LM_BC_R1_Y          69       /* row 1: BW, STEP, AGC */
+#define LM_BC_R2_Y          85       /* row 2: DSP, AFG, RFG, WPM */
+#define LM_BC_H             15
+#define LM_BC_GAP           4
+#define LM_BC_X0            4
+#define LM_BC_X1            316      /* exclusive right edge */
+#define LM_BC_R             4        /* corner radius */
+#define LM_BC_TY            3        /* text row inside the pill: (15 - 8) / 2 */
 #define LM_TITLE_Y          88
 #define LM_TITLE_H          12
 #define LM_SPEC_Y           100
@@ -4178,6 +4190,7 @@ void UiHandheld_OnMenuExit(void)
 #define LM_SCREEN_IBP       15          /* International Beacon Project monitor / tuning page */
 #define LM_SCREEN_HFDL      16          /* HFDL (aviation high frequency data link) page */
 #define LM_SCREEN_FREQ      17          /* manual frequency entry keypad */
+#define LM_SCREEN_MODE      18          /* quick mode chooser (tap the mode pill) */
 
 typedef struct {
     bool     active;
@@ -4200,7 +4213,7 @@ typedef struct {
     uint16_t enc_last_x[3];
     uint8_t  enc_last_style[3], enc_last_len[3], enc_has_last;
     uint8_t  chip_rects_valid;
-    uint32_t bchip_sig[7];          /* classic-blue single chip row: per-chip content hash (only changed chips redraw) */
+    uint32_t bchip_sig[7];          /* classic-blue chip rows: per-chip content hash (only changed chips redraw) */
     uint8_t  bchip_valid;           /* bit i = bchip_sig[i] holds a drawn chip */
     char     meter_bar_sig[24];
     char     meter_txt_sig[48];
@@ -4211,6 +4224,7 @@ typedef struct {
     uint8_t  btn_seen[LM_BTN_NUM];  /* per-button lit/label state last drawn */
     uint16_t underline_x;           /* amber dynamic-tune underline x last drawn (0xFFFF = none) */
     char     freq_chars[12];        /* frequency digits last drawn (only changed digits redrawn) */
+    char     band_seen[8];          /* band name last drawn next to the VFO label (0 = none yet) */
     char     dec_shown[48];
     uint8_t  dec_show_seen;
     uint8_t  freq_n_seen;
@@ -4327,15 +4341,15 @@ static bool lm_style_blue(void)
     return ts.modern_ui_style != 0;
 }
 
-/* main-screen vertical geometry of the active style. The default slate-navy style gives the
-   scope/waterfall area 15 px more: the spectrum bottom follows the actual button row (the old
-   fixed bottom left rows 200..209 empty above the 210 buttons), the two 4 px gaps around the
-   single chip row are now 2 px (chips 70..81, title band 84..95 -> spectrum starts at 96
-   instead of 100) and the buttons moved down 2 px (212..235, 4 px bottom margin). */
-static uint16_t lm_title_y(void)      { return lm_style_blue() ? 84 : LM_TITLE_Y; }
-static uint16_t lm_spec_y(void)       { return lm_style_blue() ? 96 : LM_SPEC_Y; }
+/* main-screen vertical geometry of the active style. The default slate-navy style: two rows of
+   15 px chips (69..83 and 85..99), title band 102..113, spectrum 114..210 (dual scope 43 px +
+   ruler 14 px + waterfall 40 px; the spectrum bottom follows the actual button row 212..235),
+   so the bigger chips of 22.12 cost 18 px of the old 115 px spectrum area. */
+static uint16_t lm_title_y(void)      { return lm_style_blue() ? 102 : LM_TITLE_Y; }
+static uint16_t lm_spec_y(void)       { return lm_style_blue() ? 114 : LM_SPEC_Y; }
 static uint16_t lm_spec_bottom(void)  { return (uint16_t)(lm_btn_y() - 1); }   /* exclusive */
-static uint16_t lm_scope_dual_h(void) { return lm_style_blue() ? 60 : LM_SCOPE_H; }
+static uint16_t lm_scope_dual_h(void) { return lm_style_blue() ? 43 : LM_SCOPE_H; }
+static uint16_t lm_chips_bottom(void) { return lm_style_blue() ? (uint16_t)(LM_BC_R2_Y + LM_BC_H) : LM_TITLE_Y; }  /* exclusive */
 
 /* palette for the drawing functions: the slate-navy style palette when the modern style is ON
    (main screen, popups, tile menu AND the top bar on the decoder pages, which all draw with the
@@ -5334,6 +5348,15 @@ static void lm_band_mode_text(char* out, size_t n)
     }
 }
 
+/* band name of the current frequency ("20m", "40m", "70cm", "Gen" ...) shown next to the VFO
+   label under the frequency: "VFO A / 20m  14.060.000 MHz  [CW-U]" (22.12: "cred ca ii necesar
+   langa frecventa sa apara si banda de lucru") */
+static const char* lm_band_name(void)
+{
+    const BandInfo* b = (ts.band_effective != NULL) ? ts.band_effective : ts.band;
+    return (b != NULL && b->name != NULL) ? b->name : "";
+}
+
 /* layout of the big frequency row: digits (18 px cells) + MHz centred between the VFO label
    and the mode pill; the mode pill is right-aligned at the end of the row (the old FILn text
    at the right was removed) */
@@ -5444,9 +5467,10 @@ static void lm_draw_freq_area(void)
     int ml = (int)strlen(mode_s);
     if (ml > 4) ml = 4;
     const uint16_t new_pill_w = (uint16_t)(ml * 8 + 12);
+    const char* bname = lm_band_name();
     char sig[56];
-    snprintf(sig, sizeof(sig), "%d|%lu|%lu|%u|%lu|%u", sp ? 1 : 0, (unsigned long)f, (unsigned long)txf,
-             (unsigned)is_vfo_b(), (unsigned long)step, (unsigned)new_pill_w);
+    snprintf(sig, sizeof(sig), "%d|%lu|%lu|%u|%lu|%u|%s", sp ? 1 : 0, (unsigned long)f, (unsigned long)txf,
+             (unsigned)is_vfo_b(), (unsigned long)step, (unsigned)new_pill_w, sp ? "" : bname);
     if (strcmp(sig, lm.freq_sig) == 0) return;
     snprintf(lm.freq_sig, sizeof(lm.freq_sig), "%s", sig);
     const int n = lm_freq_digits(f);
@@ -5455,9 +5479,11 @@ static void lm_draw_freq_area(void)
     if (!sp) lm.pill_w_seen = new_pill_w;
     const uint8_t vfo = is_vfo_b() ? 1u : 0u;
     const bool vfo_changed = (vfo != lm.freq_vfo_seen);
+    const bool band_changed = (strcmp(bname, lm.band_seen) != 0);
     lm.freq_sp_seen = sp ? 1 : 0;
     lm.freq_n_seen = (uint8_t)n;
     lm.freq_vfo_seen = vfo;
+    snprintf(lm.band_seen, sizeof(lm.band_seen), "%s", bname);
 
     hh_begin();
     if (layout_changed) {
@@ -5473,12 +5499,15 @@ static void lm_draw_freq_area(void)
             chars[i] = (char)('0' + (int)((f / p10) % 10u));
         }
         chars[lm_freq_n] = 0;
-        if (vfo_changed && !layout_changed) {
-            lm_fill(0, 52, 42, 14, C->bg);      /* clear the VFO A/B label only */
+        /* left label column (x 0..45, rows 42..65): the VFO name on the first 12 px line and the
+           band name ("20m") on the second line, both 8x12 */
+        if ((vfo_changed || band_changed) && !layout_changed) {
+            lm_fill(0, LM_FREQ_Y, 46, 24, C->bg);   /* clear the VFO/band label column only */
             lm.mode_sig[0] = 0;                     /* pill layout may have been cleared by split before */
         }
-        if (layout_changed || vfo_changed) {
-            lm_text(2, 52, vfo ? "VFO B" : "VFO A", C->label, C->bg, HH_F_SMALL);
+        if (layout_changed || vfo_changed || band_changed) {
+            lm_text(2, LM_FREQ_Y, vfo ? "VFO B" : "VFO A", C->label, C->bg, HH_F_SMALL);
+            if (bname[0] != 0) lm_text(2, (uint16_t)(LM_FREQ_Y + 13), bname, C->value, C->bg, HH_F_SMALL);
             if (layout_changed && n < 10 && lm_mhz_x + 24 <= lm_pill_x) {
                 lm_text(lm_mhz_x, 50, "MHz", C->label, C->bg, HH_F_SMALL);
             }
@@ -5859,17 +5888,52 @@ typedef struct {
     char     lbl[7][10];
     char     val[7][16];
     uint8_t  enc_style[3];
-    uint16_t x[7], w[7], lx[7], vx[7], end[7];
+    uint16_t x[7], y[7], w[7], lx[7], vx[7], end[7];
 } lm_bchips_t;
 
-#define LM_BC_Y         70      /* single chip row: 70..81 (between step underline and title band) */
-#define LM_BC_H         12
-#define LM_BC_GAP       2
 /* fixed chip slots in characters (label+value): the slot widths never depend on the current
    text, so the pills never move when the step / filter / encoder value changes. A value
    longer than its slot is cropped (encoder labels are compacted first). */
-static const uint8_t lm_bchip_cap[7] = { 11, 10, 7, 8, 7, 7, 7 };
-#define LM_BC_PADX      2
+static const uint8_t lm_bchip_cap[7] = { 12, 10, 7, 12, 7, 7, 7 };
+
+/* one chip row (chips i0 .. i0+n-1) on row y: pill widths are proportional to the slot sizes
+   and fill the full LM_BC_X0..LM_BC_X1 width, the last chip takes the rounding remainder.
+   Text is the standard 8x8 font (advance 7 px) centred in the pill. */
+static void lm_bchips_row(lm_bchips_t* c, int i0, int n, uint16_t y)
+{
+    int sum = 0;
+    for (int k = 0; k < n; k++) sum += (int)lm_bchip_cap[i0 + k];
+    const int avail = (LM_BC_X1 - LM_BC_X0) - (n - 1) * LM_BC_GAP;
+    const int adv = (int)lm_adv(HH_F_TINY);            /* 7 px */
+    int x = LM_BC_X0;
+    for (int k = 0; k < n; k++) {
+        const int i = i0 + k;
+        const int cap = (int)lm_bchip_cap[i];
+        const int w = (k == n - 1) ? (LM_BC_X1 - x) : (avail * cap / sum);
+        int ll = (int)strlen(c->lbl[i]);
+        int vl = (int)strlen(c->val[i]);
+        if (i >= 4 && ll > 4 && (ll + vl) > cap) {         /* compact encoder label e.g. NTCH: -> NTC: */
+            c->lbl[i][3] = ':';
+            c->lbl[i][4] = 0;
+            ll = (int)strlen(c->lbl[i]);
+        }
+        if (ll + vl > cap) {                               /* crop the value to the fixed slot */
+            if (cap - ll < 0) { ll = cap; c->lbl[i][ll] = 0; }
+            c->val[i][cap - ll] = 0;
+            vl = (int)strlen(c->val[i]);
+        }
+        const int tw = (ll + vl) * adv - 1;                /* 8 px glyphs, 7 px advance */
+        int extra = (w - tw) / 2;                          /* centre label+value inside the pill */
+        if (extra < 3) extra = 3;
+        c->x[i] = (uint16_t)x;
+        c->y[i] = y;
+        c->w[i] = (uint16_t)w;
+        c->lx[i] = (uint16_t)(x + extra);
+        c->vx[i] = (uint16_t)(x + extra + ll * adv);
+        c->end[i] = (uint16_t)(x + w);
+        x = (int)c->end[i] + LM_BC_GAP;
+    }
+}
 
 static void lm_bchips_layout(lm_bchips_t* c)
 {
@@ -5901,39 +5965,15 @@ static void lm_bchips_layout(lm_bchips_t* c)
             snprintf(c->lbl[4 + i], sizeof(c->lbl[4 + i]), "%s", enc);
         }
     }
-    int total = 6 * LM_BC_GAP;
-    for (int i = 0; i < 7; i++) total += (int)lm_bchip_cap[i] * 5 + 3;
-    int x = (LM_W - total) / 2;
-    if (x < 0) x = 0;
-    for (int i = 0; i < 7; i++) {
-        const int cap = (int)lm_bchip_cap[i];
-        int ll = (int)strlen(c->lbl[i]);
-        int vl = (int)strlen(c->val[i]);
-        if (i >= 4 && ll > 4 && (ll + vl) > cap) {         /* compact encoder label e.g. NTCH: -> NTC: */
-            c->lbl[i][3] = ':';
-            c->lbl[i][4] = 0;
-            ll = (int)strlen(c->lbl[i]);
-        }
-        if (ll + vl > cap) {                               /* crop the value to the fixed slot */
-            if (cap - ll < 0) { ll = cap; c->lbl[i][ll] = 0; }
-            c->val[i][cap - ll] = 0;
-            vl = (int)strlen(c->val[i]);
-        }
-        const int extra = (cap - (ll + vl)) * 5 / 2;       /* centre label+value inside the slot */
-        c->x[i] = (uint16_t)x;
-        c->w[i] = (uint16_t)(cap * 5 + 3);
-        c->lx[i] = (uint16_t)(x + LM_BC_PADX + extra);
-        c->vx[i] = (uint16_t)(x + LM_BC_PADX + extra + ll * 5);
-        c->end[i] = (uint16_t)(x + c->w[i]);
-        x = (int)c->end[i] + LM_BC_GAP;
-    }
+    lm_bchips_row(c, 0, 3, LM_BC_R1_Y);                 /* row 1: BW, STEP, AGC */
+    lm_bchips_row(c, 3, 4, LM_BC_R2_Y);                 /* row 2: DSP, AFG, RFG, WPM */
 }
 
-/* one classic-blue chip (framed cell + condensed label/value) composed row by row and written
-   in ONE bulk window - the chip is replaced atomically, without clearing the whole chip row */
+/* one classic-blue chip (framed pill + 8x8 label/value) composed row by row and written in ONE
+   bulk window - the chip is replaced atomically, without clearing the whole chip row */
 static void lm_bchip_draw(const lm_cols_t* C, const lm_bchips_t* c, int i, bool is_lit)
 {
-    const uint16_t bx = c->x[i], bw = c->w[i];
+    const uint16_t bx = c->x[i], bw = c->w[i], by = c->y[i];
     const uint16_t brd = is_lit ? C->value : C->cardbrd;
     const uint16_t fil = is_lit ? C->value : C->card;
     const uint16_t lfg = is_lit ? C->bg : C->label;
@@ -5941,25 +5981,23 @@ static void lm_bchip_draw(const lm_cols_t* C, const lm_bchips_t* c, int i, bool 
     if (i == 2 && !is_lit && agc_wdsp_conf.mode == 5) vfg = C->red;
     if (i >= 4 && !is_lit && c->enc_style[i - 4] == 1) vfg = C->dimtxt;
     hh_begin();
-    UiLcdHy28_BulkPixel_OpenWrite(bx, bw, LM_BC_Y, LM_BC_H);
+    UiLcdHy28_BulkPixel_OpenWrite(bx, bw, by, LM_BC_H);
     for (int j = 0; j < LM_BC_H; j++) {
         uint16_t* row = lm_rowbuf;
         for (int k = 0; k < (int)bw; k++) row[k] = fil;
-        lm_row_pill(row, (int)bw, 0, 0, (int)bw, LM_BC_H, 3, j, brd, fil, C->bg);
-        const int jr = j - 2;
-        if (jr >= 0 && jr < 8) {
-            lm_row_text_cf(row, (int)bw, (int)c->lx[i] - (int)bx, jr, c->lbl[i], lfg, fil);
-            lm_row_text_cf(row, (int)bw, (int)c->vx[i] - (int)bx, jr, c->val[i], vfg, fil);
-        }
+        lm_row_pill(row, (int)bw, 0, 0, (int)bw, LM_BC_H, LM_BC_R, j, brd, fil, C->bg);
+        lm_row_text_font(row, (int)bw, (int)c->lx[i] - (int)bx, LM_BC_TY, j, c->lbl[i], lfg, fil, HH_F_TINY);
+        lm_row_text_font(row, (int)bw, (int)c->vx[i] - (int)bx, LM_BC_TY, j, c->val[i], vfg, fil, HH_F_TINY);
         UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)bw);
     }
     UiLcdHy28_BulkPixel_CloseWrite();
     hh_end();
 }
 
-/* classic style: info chips as framed cells on ONE row. Every chip has its own signature; only
-   the chip that changed is redrawn (one atomic bulk window per chip), so turning the encoders
-   (AFG/RFG/WPM change at encoder speed) or toggling a chip never flashes the whole row. */
+/* classic style: info chips as framed pills on TWO rows (row 1: BW STEP AGC, row 2: DSP AFG RFG
+   WPM). Every chip has its own signature; only the chip that changed is redrawn (one atomic
+   bulk window per chip), so turning the encoders (AFG/RFG/WPM change at encoder speed) or
+   toggling a chip never flashes the whole row. */
 static void lm_draw_chips_blue(const lm_cols_t* C)
 {
     lm_bchips_t c;
@@ -7421,6 +7459,98 @@ static void lm_band_touch(int px, int py, bool long_press)
     }
 }
 
+/* ------------------------------------------------ quick mode chooser (LM_SCREEN_MODE)
+   Tap the mode pill on the main screen ("UNDE AM AFISATA CASUTA CU MODUL DE LUCRU. CW SSB AM
+   HAI SA IL FACE CU TOUCH. SA PUTEM SCHIMBA SI DE ACOLO MODUL DE LUCRU."): the applicable
+   modes (same list as the MODE grid of the band page) as a grid of big tiles, the current mode
+   lit amber. Tap a tile = apply that mode and return to the main screen; tap the header =
+   cancel. Long press on the pill itself cycles to the next applicable mode directly. */
+#define LM_MODE_PAGE_COLS   3
+#define LM_MODE_PAGE_CELL_W 96
+#define LM_MODE_PAGE_GAP    6
+#define LM_MODE_PAGE_X0     ((LM_W - (LM_MODE_PAGE_COLS * LM_MODE_PAGE_CELL_W + (LM_MODE_PAGE_COLS - 1) * LM_MODE_PAGE_GAP)) / 2)
+#define LM_MODE_PAGE_Y0     46
+#define LM_MODE_PAGE_ROW_H  50
+#define LM_MODE_PAGE_YGAP   8
+
+static void lm_mode_page_draw(void)
+{
+    const lm_cols_t* C = lm_cols_main();
+    lm_mode_build();
+    hh_begin();
+    lm_fill(0, 0, LM_W, LM_H, C->bg);
+    lm_text(8, 3, "MODE", C->label, C->bg, HH_F_SMALL);
+    {
+        char mode[12], cur[24];
+        lm_band_mode_text(mode, sizeof(mode));
+        snprintf(cur, sizeof(cur), "%s %s", lm_band_name(), mode);
+        lm_text_r((uint16_t)(LM_W - 8), 3, cur, C->value, C->bg, HH_F_SMALL);
+    }
+    lm_fill(0, 19, LM_W, 1, C->sep);
+    lm_text_c(0, 222, LM_W, "Tap a mode, tap header to cancel", C->dimtxt, C->bg, HH_F_TINY);
+    hh_end();
+    for (uint8_t i = 0; i < lm_mode_n; i++) {
+        const uint8_t col = (uint8_t)(i % LM_MODE_PAGE_COLS);
+        const uint8_t row = (uint8_t)(i / LM_MODE_PAGE_COLS);
+        const uint16_t x = (uint16_t)(LM_MODE_PAGE_X0 + col * (LM_MODE_PAGE_CELL_W + LM_MODE_PAGE_GAP));
+        const uint16_t y = (uint16_t)(LM_MODE_PAGE_Y0 + row * (LM_MODE_PAGE_ROW_H + LM_MODE_PAGE_YGAP));
+        const uint8_t kind = lm_mode_list[i];
+        const bool cur = lm_mode_is_current(kind);
+        const uint16_t bg = cur ? C->value : C->card;
+        const uint16_t brd = cur ? C->text : C->cardbrd;
+        const uint16_t fg = cur ? C->bg : C->text;
+        hh_begin();
+        lm_round_panel(x, y, LM_MODE_PAGE_CELL_W, LM_MODE_PAGE_ROW_H, 6, brd, bg, C->bg);
+        lm_text_c(x, (uint16_t)(y + ((int)LM_MODE_PAGE_ROW_H - 12) / 2), LM_MODE_PAGE_CELL_W,
+                  lm_mode_labels[kind], fg, bg, HH_F_SMALL);
+        hh_end();
+    }
+}
+
+static void lm_mode_page_open(void)
+{
+    if (lm.screen != LM_SCREEN_MAIN) return;
+    lm_mode_build();
+    lm.screen = LM_SCREEN_MODE;
+    lm_mode_page_draw();
+}
+
+static void lm_mode_page_touch(int px, int py, bool long_press)
+{
+    if (py < 24) { lm_band_close(); return; }           /* tap the header = cancel */
+    if (long_press) return;
+    for (uint8_t i = 0; i < lm_mode_n; i++) {
+        const uint8_t col = (uint8_t)(i % LM_MODE_PAGE_COLS);
+        const uint8_t row = (uint8_t)(i / LM_MODE_PAGE_COLS);
+        const int x = LM_MODE_PAGE_X0 + (int)col * (LM_MODE_PAGE_CELL_W + LM_MODE_PAGE_GAP);
+        const int y = LM_MODE_PAGE_Y0 + (int)row * (LM_MODE_PAGE_ROW_H + LM_MODE_PAGE_YGAP);
+        if (px >= x && px < x + LM_MODE_PAGE_CELL_W && py >= y && py < y + LM_MODE_PAGE_ROW_H) {
+            const uint8_t kind = lm_mode_list[i];
+            if (!lm_mode_is_current(kind)) lm_apply_mode(kind);
+            lm_band_close();
+            return;
+        }
+    }
+}
+
+/* long press on the mode pill: switch straight to the next applicable mode (same list order as
+   the chooser) and redraw the main screen */
+static void lm_mode_cycle(void)
+{
+    lm_mode_build();
+    if (lm_mode_n == 0) return;
+    uint8_t next = 0;
+    for (uint8_t i = 0; i < lm_mode_n; i++) {
+        if (lm_mode_is_current(lm_mode_list[i])) {
+            next = (uint8_t)((i + 1u) % lm_mode_n);
+            break;
+        }
+    }
+    const uint8_t kind = lm_mode_list[next];
+    if (!lm_mode_is_current(kind)) lm_apply_mode(kind);
+    lm_band_close();
+}
+
 /* ------------------------------------------------ manual frequency entry keypad (LM_SCREEN_FREQ) */
 #define LMFQ_X0     12
 #define LMFQ_W      96
@@ -7670,12 +7800,15 @@ static void lm_next_filter(void)
 static void lm_chip_touch(int px, int py, bool long_press)
 {
     if (lm_cols_main() == &lm_cols_blue) {
-        /* classic style: framed chip cells (two rows) */
+        /* classic style: framed chip pills on two rows (row 1: BW STEP AGC 69..83, row 2: DSP AFG
+           RFG WPM 85..99). The 1 px gap row 84 belongs to row 2 so a slightly low finger on the
+           top row's border still hits the lower row it touches. */
         lm_bchips_t b;
         lm_bchips_layout(&b);
         int hit = -1;
-        (void)py;
-        for (int i = 0; i < 7; i++) {
+        const int i0 = (py < LM_BC_R2_Y - 1) ? 0 : 3;
+        const int i1 = (i0 == 0) ? 3 : 7;
+        for (int i = i0; i < i1; i++) {
             if (px >= (int)b.x[i] && px < (int)b.end[i]) {
                 hit = i;
                 break;
@@ -7835,6 +7968,7 @@ static void lm_draw_all(void)
     lm.meter_tx_seen = 0xFF;
     lm.underline_x = 0xFFFF;
     lm.freq_chars[0] = 0;
+    lm.band_seen[0] = 0;
     lm_chips_invalidate_sigs();
     memset(lm.btn_seen, 0xFF, sizeof(lm.btn_seen));
     lm_draw_top(true);
@@ -7910,6 +8044,10 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
 
     if (lm.screen == LM_SCREEN_BAND) {
         lm_band_touch(px, py, long_press);
+        return;
+    }
+    if (lm.screen == LM_SCREEN_MODE) {
+        lm_mode_page_touch(px, py, long_press);
         return;
     }
     if (lm.screen == LM_SCREEN_MENU) {
@@ -8027,16 +8165,23 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
     /* S/Po panel: display only */
     if (py < LM_FREQ_Y) return;
 
-    /* frequency block: chips rows or frequency area (classic: the tap band of the 12 px chip
-       row extends over the title band below it, so slightly offset fingers still hit the chip) */
+    /* frequency block: chips rows or frequency area (classic-blue: two pill rows 69..83 and
+       85..99; the tap zone ends right below row 2, the title band 102..113 is display only) */
     {
-        const int chip_bot = (lm_cols_main() == &lm_cols_blue) ? (int)lm_spec_y() : (int)LM_TITLE_Y;
+        const int chip_bot = (lm_cols_main() == &lm_cols_blue) ? (int)lm_chips_bottom() : (int)LM_TITLE_Y;
         if (py >= LM_CHIP1_Y && py < chip_bot) {
             lm_chip_touch(px, py, long_press);
             return;
         }
     }
     if (py >= LM_FREQ_Y && py < LM_CHIP1_Y) {
+        /* mode pill (right end of the frequency row): tap = mode chooser page, long press =
+           next applicable mode directly */
+        if (!is_splitmode() && px >= LM_PILL_HIT_X0) {
+            if (long_press) lm_mode_cycle();
+            else lm_mode_page_open();
+            return;
+        }
         if (long_press) {
             UiDriver_SetSplitMode(!is_splitmode());
             lm_draw_freq_area();
