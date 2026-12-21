@@ -20,8 +20,8 @@
    779..790 = FT8 MY INFO config variables (main storage, EEPROM_MYINFO_*),
    791..910 = CW keyer messages of the modern UI (6 slots x 40 chars = 120 words),
    911..912 = CW beacon slot/interval, 913 = backlight brightness, 914 = LCD gamma/contrast preset,
-   915 = waterfall palette preset, 916 = scope colour */
-#define NB_OF_VAR               (0x395)
+   915 = waterfall palette preset, 916 = scope colour, 917 = waterfall noise cleaning */
+#define NB_OF_VAR               (0x396)
 
 
 void ConfigStorage_Init(void);

@@ -769,7 +769,10 @@ void		UiConfiguration_UpdateMacroCap(void);
 #define EEPROM_MODERN_WFPAL                          915
 #define EEPROM_MODERN_SCOPE                          916
 
-#define EEPROM_FIRST_UNUSED                          917  // change this if new value ids are introduced, must be correct at any time
+/* waterfall noise cleaning (22.12): 0 WEAK, 1 MEDIUM, 2 HARD */
+#define EEPROM_WATERFALL_NOISE                       917
+
+#define EEPROM_FIRST_UNUSED                          918  // change this if new value ids are introduced, must be correct at any time
 
 #define MAX_VAR_ADDR (EEPROM_FIRST_UNUSED - 1)
 

@@ -1113,12 +1113,48 @@ void UiSpectrum_WaterfallClearData()
 }
 
 
+/* Waterfall noise cleaning ("Wfall Noise" menu, like the Scope Noise setting of the RadioPulse
+   Mini): a gate on the noise floor of the waterfall levels plus a little temporal smoothing of
+   each column, so a quiet band does not fill the waterfall with speckle. Works on the
+   contrast-scaled waterfall levels 0..NUMBER_WATERFALL_COLOURS-1:
+     WEAK   (low noise floor) = strongest gate and smoothing -> cleanest waterfall
+     MEDIUM                   = balanced
+     HARD                     = leaves most of the noise visible (light gate, no smoothing) */
+static uint8_t wf_noise_hist[320];      /* previous cleaned level per column (smoothing) */
+static uint8_t wf_noise_hist_mode = 0xFF;
+
+static void UiSpectrum_CleanWaterfall(float32_t samples[], uint16_t len)
+{
+    static const uint8_t gate_lv[3] = { 9, 5, 2 };  /* WEAK, MEDIUM, HARD in levels 0..63 */
+    static const uint8_t keep[3]    = { 3, 1, 0 };
+    uint8_t mode = ts.waterfall.noise;
+    if (mode > WATERFALL_NOISE_HARD) mode = WATERFALL_NOISE_DEFAULT;
+    if (mode != wf_noise_hist_mode) {
+        wf_noise_hist_mode = mode;
+        memset(wf_noise_hist, 0, sizeof(wf_noise_hist));
+    }
+    if (len > sizeof(wf_noise_hist)) len = sizeof(wf_noise_hist);
+    const int gate = (int)gate_lv[mode], k = (int)keep[mode];
+    const int top = NUMBER_WATERFALL_COLOURS - 1;
+    for (uint16_t i = 0; i < len; i++) {
+        int lv = (int)samples[i];
+        if (lv < 0) lv = 0;
+        if (lv > top) lv = top;
+        if (lv <= gate) lv = 0;
+        else lv = (lv - gate) * top / (top - gate);
+        lv = ((int)wf_noise_hist[i] * k + lv) / (k + 1);
+        wf_noise_hist[i] = (uint8_t)lv;
+        samples[i] = (float32_t)lv;
+    }
+}
+
 static void UiSpectrum_DrawWaterfall(void)
 {
     sd.wfall_line %= sd.wfall_size; // make sure that the circular buffer is clipped to the size of the display area
 
     // Contrast:  100 = 1.00 multiply factor:  125 = multiply by 1.25 - "sd.wfall_contrast" already converted to 100=1.00
     arm_scale_f32(sd.FFT_Samples, sd.wfall_contrast, sd.FFT_Samples, sd.spec_len);
+    UiSpectrum_CleanWaterfall(sd.FFT_Samples, slayout.wfall.w);
 
 
     UiSpectrum_UpdateSpectrumPixelParameters(); // before accessing pixel parameters, request update according to configuration

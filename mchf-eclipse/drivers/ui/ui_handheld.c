@@ -6271,12 +6271,15 @@ static void lm_rowbuf_text(uint16_t* row, int x0, int j, const char* s, uint16_t
    22.12, the operator about the relative waterfall scaling of v121-v123 ("ii enervant ca
    palpaie culoarea in functie de semnal. cred ca ii mai bine sa ramanem la o culoare de
    waterfall si doar la scope sa avem mai multe optiuni de culori") + the FT-710 photo:
-     waterfall  = ONE fixed ramp for the whole modern screen: the weak-signal DX ramp of 20.12
-                  (lm_pal_wf_weak, bright already at the low levels; the one the operator
-                  called "superb" on 20.12/21.12), applied ABSOLUTELY to the waterfall levels.
-                  No per-frame relative scaling and no LUT: the colours never move with the
-                  signal. ts.modern_wf_pal / the old BLUE..ICE tiles are legacy (kept in the
-                  config storage only so existing EEPROMs keep their layout).
+     waterfall  = ONE fixed ramp for the whole modern screen (lm_pal_wf_sdr): SDR-style signal
+                  colours - dark navy noise floor, the signal colour follows its strength
+                  (blue -> azure -> cyan -> green -> yellow -> orange -> red -> pink -> white),
+                  22.12: "semnalul pe watarfall mi-ar fi placut sa fie colorat. cum au
+                  sdr-urile alea faine". Applied ABSOLUTELY to the waterfall levels: no
+                  per-frame relative scaling, no LUT - the colours never move on their own.
+                  Noise cleaning is the Wfall Noise menu setting (engine, ui_spectrum.c).
+                  ts.modern_wf_pal / the old BLUE..ICE tiles are legacy (kept in the config
+                  storage only so existing EEPROMs keep their layout).
      scope      = selectable colour (ts.modern_scope_col): GREEN, BLUE, RED, YELLOW, MAGENTA,
                   WHITE, CYAN, ORANGE, LIME, PINK, RAINBOW. The trace is flat in the chosen
                   colour with a height gradient fill; LIME keeps the vivid weak-signal trace
@@ -6304,24 +6307,25 @@ static const char* const lm_scopecol_name[LM_SCOPECOL_COUNT] = {
 };
 #define LM_SCOPE_RAINBOW 10
 
-/* fixed waterfall ramp of the modern screen (the only palette since v125). Recalibrated 22.12
-   for the normal Wfall Contrast (~110-120) after two photos from the operator: at that
-   contrast the old 20.12 weak ramp (stops 0/6/21/42/63, tuned while his contrast was 10)
-   saturated the noise/signal field to cyan ("prea dur"); the levels measured in the photos
-   were: quiet noise floor ~3-6, strong AM broadcast ~14-26, peaks 30+. New stops:
-   0 black-navy, 8 dark blue, 18 blue, 30 azure, 42 soft cyan, 52 yellow, 63 white:
-   the noise floor stays dark navy, weak signals a few levels above it are clearly bluer,
-   cyan only for strong signals, yellow/white only for very strong ones. */
-static void lm_pal_wf_weak(uint16_t* out)
+/* fixed waterfall ramp of the modern screen (the only palette since v125): SDR-style signal
+   colours (22.12, the operator: "semnalul pe watarfall mi-ar fi placut sa fie colorat. cum au
+   sdr-urile alea faine"): dark navy noise floor, then by signal strength
+   blue -> azure -> cyan -> green -> yellow -> orange -> red -> pink -> violet -> white.
+   Calibrated on the levels measured in the operator's photos at the normal Wfall Contrast
+   (~110-120): quiet noise floor ~3-6 (stays dark navy), busy signal areas ~14-22
+   (azure/cyan/green), strong peaks 26+ (yellow/orange/red), very strong 38+ (pink/white).
+   (v127 had only the recalibrated weak ramp: navy -> blue -> cyan -> yellow -> white.) */
+static void lm_pal_wf_sdr(uint16_t* out)
 {
-    static const uint8_t st_l[7] = { 0, 8, 18, 30, 42, 52, 63 };
-    static const uint8_t st_c[7][3] = {
-        { 0, 0, 6 }, { 0, 34, 104 }, { 0, 92, 194 }, { 32, 172, 236 },
-        { 130, 226, 226 }, { 255, 214, 60 }, { 255, 255, 255 }
+    static const uint8_t st_l[14] = { 0, 6, 10, 14, 17, 20, 23, 26, 29, 32, 36, 40, 45, 63 };
+    static const uint8_t st_c[14][3] = {
+        { 0, 0, 8 }, { 0, 18, 72 }, { 0, 62, 158 }, { 0, 132, 220 }, { 0, 200, 235 },
+        { 70, 232, 150 }, { 200, 245, 80 }, { 255, 225, 50 }, { 255, 150, 30 }, { 255, 60, 55 },
+        { 255, 80, 195 }, { 225, 150, 255 }, { 255, 255, 255 }, { 255, 255, 255 }
     };
     for (int i = 0; i < NUMBER_WATERFALL_COLOURS; i++) {
         int k = 0;
-        while (k < 5 && i > (int)st_l[k + 1]) k++;
+        while (k < 12 && i > (int)st_l[k + 1]) k++;
         const int l0 = (int)st_l[k], l1 = (int)st_l[k + 1];
         const int f = ((i - l0) * 256) / (l1 - l0);
         out[i] = hh_lerp565(HH_RGB565(st_c[k][0], st_c[k][1], st_c[k][2]),
@@ -6413,11 +6417,12 @@ static const lm_pal_t* lm_palette_get(void)
     uint8_t sc = ts.modern_scope_col;
     if (sc >= LM_SCOPECOL_COUNT) sc = LM_SCOPE_RAINBOW;
 
-    /* waterfall ramp: ONE fixed colour for the whole modern screen (22.12: no more relative
+    /* waterfall ramp: ONE fixed palette for the whole modern screen (22.12: no more relative
        scaling / palette selection - "ramanem la o culoare de waterfall si doar la scope sa avem
-       mai multe optiuni de culori"). The 20.12 weak-signal DX ramp applied ABSOLUTELY to the
-       waterfall levels: the colours never change with the signal. */
-    lm_pal_wf_weak(p->wf);
+       mai multe optiuni de culori"), SDR-style: the signal colour follows its strength
+       (navy floor -> blue -> cyan -> green -> yellow -> orange -> red -> pink/white), applied
+       ABSOLUTELY to the waterfall levels so the colours never move on their own. */
+    lm_pal_wf_sdr(p->wf);
 
     /* scope colour: the trace, the fill gradient, the grid/passband tint and the marker */
     p->bg = C->specbg;
@@ -6634,8 +6639,9 @@ static bool lm_wf_prepare(lm_wfd_t* w, uint16_t R)
         }
         lm_wf_off[j] = prev_off;
     }
-    /* fixed waterfall palette (p->wf = the weak-signal DX ramp): every waterfall level maps to
-       the same colour on every frame - no relative scaling, the colours never follow the signal */
+    /* fixed waterfall palette (p->wf = the SDR-style signal-colour ramp): every waterfall level
+       maps to the same colour on every frame - no relative scaling, the colours never follow
+       the signal on their own */
     w->pal = p->wf;
     int nmk = (int)sd.marker_num;
     if (nmk > SPECTRUM_MAX_MARKER) nmk = SPECTRUM_MAX_MARKER;
@@ -10847,7 +10853,7 @@ static void lm_menu_touch(int px, int py, bool long_press)
 /* =====================================================================================
  **   COLOURS page (LM_SCREEN_COLORS): SCOPE colours only (22.12: "ramanem la o culoare de
  **   waterfall si doar la scope sa avem mai multe optiuni de culori" - the waterfall is ONE
- **   fixed palette now, the weak/DX ramp of 20.12, see lm_palette_get). Opened from the
+ **   fixed SDR-style palette now, see lm_pal_wf_sdr). Opened from the
  **   "COLOURS" tile on the tile-menu home.
  **   Top: previews drawn with the real drawing maths (the fixed waterfall ramp strip + a
  **   synthetic scope sample in the chosen colour). Below: the 11 scope colour chips
@@ -10971,7 +10977,7 @@ static void lm_colors_draw_help(void)
     snprintf(t1, sizeof(t1), "SCOPE %s", lm_scopecol_name[sc]);
     lm_pad_field(f1, sizeof(f1), t1, 45);       /* fixed 45-char field: overwritten in place, no leftovers */
     lm_text(2, 172, f1, LM_COL_TEXT, LM_COL_BG, HH_F_TINY);
-    lm_text(2, 182, "WATERFALL FIXED: WEAK (DX) - NOT SELECTABLE", LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
+    lm_text(2, 182, "WATERFALL FIXED: SDR SIGNAL COLOURS", LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
     lm_text(2, 192, "TAP A COLOUR CHIP - ENCODER + CLICK", LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
 }
 

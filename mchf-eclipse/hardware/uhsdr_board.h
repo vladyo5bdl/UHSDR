@@ -31,6 +31,7 @@ struct mchf_waterfall
     uint8_t	vert_step_size;		// vertical step size in waterfall mode
     // int32_t	offset;			// offset for waterfall display
     uint32_t	contrast;			// contrast setting for waterfall display
+    uint8_t	noise;				// waterfall noise cleaning 0 WEAK, 1 MEDIUM, 2 HARD (EEPROM id 917)
 	uint8_t	speed;	// speed of update of the waterfall
 	// uint8_t	nosig_adjust;			// Adjustment for no signal adjustment conditions for waterfall
 	uint16_t scheduler;

@@ -2674,6 +2674,28 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
         snprintf(options,32, "  %u", (unsigned int)ts.waterfall.contrast);
 //        break;
 	}
+//    case MENU_WFALL_NOISE:   // waterfall noise cleaning (like the RadioPulse Mini "Scope Noise")
+	else if(select==MENU_WFALL_NOISE)
+	{
+        var_change = UiDriverMenuItemChangeUInt8(var, mode, &ts.waterfall.noise,
+                                     WATERFALL_NOISE_MIN,
+                                     WATERFALL_NOISE_MAX,
+                                     WATERFALL_NOISE_DEFAULT,
+                                     1
+                                    );
+        switch (ts.waterfall.noise) {
+        case WATERFALL_NOISE_WEAK:
+            txt_ptr = "      WEAK";     // low noise floor: strongest gate + smoothing
+            break;
+        case WATERFALL_NOISE_HARD:
+            txt_ptr = "      HARD";     // leaves most of the noise visible
+            break;
+        default:
+            txt_ptr = "    MEDIUM";
+            break;
+        }
+//        break;
+	}
 //    case MENU_WFALL_SPEED:  // set step size of of waterfall display?
 	else if(select==MENU_WFALL_SPEED)
 	{

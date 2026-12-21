@@ -92,6 +92,16 @@ enum
 #define WATERFALL_CONTRAST_MAX              225
 #define WATERFALL_CONTRAST_DEFAULT          120
 //
+/* waterfall noise cleaning ("Wfall Noise", like the Scope Noise setting of the RadioPulse
+   Mini): a gate on the noise floor of the waterfall levels plus smoothing; WEAK = low noise
+   floor (strongest gate and smoothing, cleanest waterfall), HARD = leaves most noise visible */
+#define WATERFALL_NOISE_WEAK                0
+#define WATERFALL_NOISE_MEDIUM              1
+#define WATERFALL_NOISE_HARD                2
+#define WATERFALL_NOISE_MIN                 WATERFALL_NOISE_WEAK
+#define WATERFALL_NOISE_MAX                 WATERFALL_NOISE_HARD
+#define WATERFALL_NOISE_DEFAULT             WATERFALL_NOISE_MEDIUM
+//
 #define WATERFALL_SPEED_MIN                 0
 #define WATERFALL_SPEED_MAX                 30
 #define WATERFALL_SPEED_DEFAULT 10
