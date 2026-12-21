@@ -4234,6 +4234,8 @@ typedef struct {
     uint8_t  chip_lit;              /* chip shown as a solid amber pill (just tapped): 0 none, 1 BW, 2 AGC, 3 DSP */
     uint32_t chip_lit_tick;         /* ts.sysclock when it was lit (auto-off after ~2.5 s) */
     uint8_t  meter_tx_seen;         /* meter panel currently showing TX power instead of the S-meter */
+    uint8_t  meter_view;            /* S/P panel view: 0 S-meter, 1 ALC, 2 AUD (tap the panel to toggle) */
+    float    aud_peak;              /* AUD meter peak hold (ads.peak_audio, decays between panel refreshes) */
     uint32_t scope_sig;
     uint32_t wf_line_seen;
     uint8_t  view_seen;
@@ -5150,6 +5152,37 @@ static void lm_draw_top(bool force)
 #define LM_SM_BH            10
 #define LM_SM_NSEG          36
 
+/* meter views of the S/P panel: tap the panel to cycle S-meter -> ALC -> AUD (22.12, the
+   operator: "il putem face ca atunci cand dam click pe el in loc de s 1 s2 s3 sa fie ALC si
+   AUD?" / "adica toggle s-metru/ alc/aud"). The S view is the RX signal meter and the TX
+   power bar (unchanged); ALC and AUD are the classic TX meter scales (METER_ALC / METER_AUDIO
+   of the classic screen): ALC = dB of ALC gain reduction 0..32 (red above 13), AUD = TX audio
+   peak level in dB around the reference (red from unit 22). Units 0..33 span the bar exactly
+   like the classic meter (SMETER_MAX_LEVEL 33). */
+#define LM_MV_S     0
+#define LM_MV_ALC   1
+#define LM_MV_AUD   2
+#define LM_MV_COUNT 3
+#define LM_MV_UNITS 33
+
+/* x of scale unit u (0..33) along the bar */
+static uint16_t lm_meter_tick_x(int u)
+{
+    if (u < 0) u = 0;
+    int x = LM_SM_BX + (u * LM_SM_BW) / LM_MV_UNITS;
+    if (x > LM_SM_BX + LM_SM_BW - 1) x = LM_SM_BX + LM_SM_BW - 1;
+    return (uint16_t)x;
+}
+
+/* scale label centred under the bar at unit u (tiny font like the S labels) */
+static void lm_meter_lab_u(int u, const char* s, uint16_t col, uint16_t bg)
+{
+    const int w = (int)lm_text_w(s, HH_F_TINY);
+    int x0 = (int)lm_meter_tick_x(u) - w / 2;
+    if (x0 < LM_SM_BX) x0 = LM_SM_BX;
+    lm_text((uint16_t)x0, 30, s, col, bg, HH_F_TINY);
+}
+
 /* per-mille position along the bar for the S-count (same scale the handheld uses) */
 static uint16_t lm_sm_pos(uint32_t cnt)
 {
@@ -5184,45 +5217,88 @@ static void lm_panel_static(void)
     lm_round_rect(LM_PANEL_X, LM_PANEL_Y, LM_PANEL_W, LM_PANEL_H, 5, C->cardbrd);
     lm_round_rect((uint16_t)(LM_PANEL_X + 1), (uint16_t)(LM_PANEL_Y + 1), (uint16_t)(LM_PANEL_W - 2),
                   (uint16_t)(LM_PANEL_H - 2), 4, C->card);
-    /* labels under the bar (no "S/Po" text label: the scale fills the panel) */
-    for (int i = 0; i < LM_SM_NLAB; i++) {
-        uint16_t w = lm_text_w(lm_sm_lab[i], HH_F_TINY);
-        int cx = LM_SM_BX + (int)((uint32_t)lm_sm_labp[i] * LM_SM_BW / 1000u);
-        int x0 = cx - (int)w / 2;
-        if (x0 < LM_SM_BX - 2) x0 = LM_SM_BX - 2;
-        if (x0 + (int)w > LM_SM_BX + LM_SM_BW) x0 = LM_SM_BX + LM_SM_BW - (int)w;
-        lm_text((uint16_t)x0, 30, lm_sm_lab[i], C->label, C->card, HH_F_TINY);
-    }
-    /* tick marks between bar and labels; the +20..+60 zone in red (like the reference photo) */
-    for (int i = 0; i < 8; i++) {
-        int cx = LM_SM_BX + (int)((uint32_t)lm_sm_labp[i] * LM_SM_BW / 1000u);
-        uint16_t tc = (i >= 5) ? C->smred : C->tick;
-        lm_fill((uint16_t)cx, 27, 1, 2, tc);
-    }
-    {
-        int xa = LM_SM_BX + (int)((uint32_t)lm_sm_labp[5] * LM_SM_BW / 1000u);
-        int xb = LM_SM_BX + (int)((uint32_t)lm_sm_labp[7] * LM_SM_BW / 1000u);
-        if (xb > xa + 1) lm_fill((uint16_t)(xa + 1), 28, (uint16_t)(xb - xa), 1, C->smred);
+    if (lm.meter_view == LM_MV_S) {
+        /* S-meter scale: labels under the bar (no "S/Po" text label: the scale fills the panel) */
+        for (int i = 0; i < LM_SM_NLAB; i++) {
+            uint16_t w = lm_text_w(lm_sm_lab[i], HH_F_TINY);
+            int cx = LM_SM_BX + (int)((uint32_t)lm_sm_labp[i] * LM_SM_BW / 1000u);
+            int x0 = cx - (int)w / 2;
+            if (x0 < LM_SM_BX - 2) x0 = LM_SM_BX - 2;
+            if (x0 + (int)w > LM_SM_BX + LM_SM_BW) x0 = LM_SM_BX + LM_SM_BW - (int)w;
+            lm_text((uint16_t)x0, 30, lm_sm_lab[i], C->label, C->card, HH_F_TINY);
+        }
+        /* tick marks between bar and labels; the +20..+60 zone in red (like the reference photo) */
+        for (int i = 0; i < 8; i++) {
+            int cx = LM_SM_BX + (int)((uint32_t)lm_sm_labp[i] * LM_SM_BW / 1000u);
+            uint16_t tc = (i >= 5) ? C->smred : C->tick;
+            lm_fill((uint16_t)cx, 27, 1, 2, tc);
+        }
+        {
+            int xa = LM_SM_BX + (int)((uint32_t)lm_sm_labp[5] * LM_SM_BW / 1000u);
+            int xb = LM_SM_BX + (int)((uint32_t)lm_sm_labp[7] * LM_SM_BW / 1000u);
+            if (xb > xa + 1) lm_fill((uint16_t)(xa + 1), 28, (uint16_t)(xb - xa), 1, C->smred);
+        }
+    } else {
+        /* ALC / AUD scales (classic layouts): coloured tag at the left, numbers under the bar
+           at units 8/16/24/32 (ALC: 8, 16, 24, 32; AUD: -12, -4, 4, 12), a tick every 2 units
+           and the red zone above the classic red threshold (ALC 14+, AUD 22+) */
+        const bool alc = (lm.meter_view == LM_MV_ALC);
+        lm_text(LM_SM_BX, 30, alc ? "ALC" : "AUD", alc ? C->yellow : C->cyan, C->card, HH_F_TINY);
+        static const uint8_t lu[4] = { 8, 16, 24, 32 };
+        for (int k = 0; k < 4; k++) {
+            char s[6];
+            if (alc) snprintf(s, sizeof(s), "%u", (unsigned)lu[k]);
+            else snprintf(s, sizeof(s), "%d", (int)lu[k] - 20);
+            lm_meter_lab_u((int)lu[k], s, C->label, C->card);
+        }
+        for (int u = 0; u <= 32; u += 2) {
+            const bool red = alc ? (u >= 14) : (u >= 22);
+            lm_fill(lm_meter_tick_x(u), 27, 1, 2, red ? C->smred : C->tick);
+        }
+        {
+            const uint16_t xa = lm_meter_tick_x(alc ? 14 : 22);
+            const uint16_t xb = (uint16_t)(LM_SM_BX + LM_SM_BW);
+            if (xb > xa + 1) lm_fill((uint16_t)(xa + 1), 28, (uint16_t)(xb - xa - 1), 1, C->smred);
+        }
     }
     hh_end();
 }
 
-/* dynamic part: segmented S-meter (or TX power) + SWR/PWR numbers. Everything is built in
-   pixel buffers and written as single bulk windows -> no flicker. Both styles show the SWR and
-   PWR values as numbers right of their labels; the S/Po readout under the label is drawn in
-   the dark style only (classic-blue keeps the panel airy like the photo). */
+/* classic TX meter values in meter units 0..33 (same arithmetic as UiDriver_HandleTXMeters):
+   ALC = -10*log10(alc_val^2) dB of gain reduction; AUD = 10*log10((peak_audio/10000)^2) + 11
+   (labels are unit-20 dB) */
+static float lm_alc_units(void)
+{
+    const float v = ads.alc_val;
+    if (!(v > 0.0f)) return 0.0f;
+    float u = -20.0f * log10f(v);
+    if (u < 0.0f) u = 0.0f;
+    if (u > (float)LM_MV_UNITS) u = (float)LM_MV_UNITS;
+    return u;
+}
+
+static uint16_t lm_units_pos(float u)
+{
+    if (!(u > 0.0f)) return 0;
+    if (u > (float)LM_MV_UNITS) u = (float)LM_MV_UNITS;
+    return (uint16_t)(u * (1000.0f / (float)LM_MV_UNITS) + 0.5f);
+}
+
+/* dynamic part: segmented S-meter (or TX power / ALC / AUD meter) + SWR/PWR numbers. Everything
+   is built in pixel buffers and written as single bulk windows -> no flicker. Both styles show
+   the SWR and PWR values as numbers right of their labels; the S/Po readout under the label is
+   drawn in the dark style only (classic-blue keeps the panel airy like the photo). */
 static void lm_draw_panel(bool force)
 {
     const lm_cols_t* C = lm_cols_main();
     const bool tx = (ts.txrx_mode == TRX_MODE_TX);
     if ((uint8_t)(tx ? 1 : 0) != lm.meter_tx_seen) {
         lm.meter_tx_seen = tx ? 1 : 0;
+        if (!tx) lm.aud_peak = 0.0f;
         force = true;
     }
-    int cnt = (int)sm.s_count;
-    if (cnt < 1) cnt = 1;
-    if (cnt > 33) cnt = 33;
-    uint16_t pos = lm_sm_pos((uint32_t)cnt);
+    const uint8_t view = lm.meter_view;
+    uint16_t pos = 0;
     float pwr = swrm.fwd_pwr;
     if (!(pwr >= 0.0f)) pwr = 0.0f;
     char swr_txt[8], pwr_txt[10];
@@ -5241,13 +5317,34 @@ static void lm_draw_panel(bool force)
         unsigned p10 = (unsigned)(pwr * 10.0f + 0.5f);
         snprintf(pwr_txt, sizeof(pwr_txt), "%u.%uW", p10 / 10u, p10 % 10u);
         pwr_col = C->value;
-        int pf = (int)(pwr * 20.0f);
-        if (pf < 0) pf = 0;
-        if (pf > 100) pf = 100;
-        pos = (uint16_t)(pf * 10);
+        if (view == LM_MV_ALC) {
+            pos = lm_units_pos(lm_alc_units());
+        } else if (view == LM_MV_AUD) {
+            /* TX audio peak level with peak-hold decay (panel refreshes ~12 times a second) */
+            const float pa = (ads.peak_audio > 0.0f) ? ads.peak_audio : 0.0f;
+            const float hold = lm.aud_peak * 0.86f;
+            lm.aud_peak = (pa > hold) ? pa : hold;
+            float u = 0.0f;
+            if (lm.aud_peak > 0.0f) {
+                u = 20.0f * log10f(lm.aud_peak / 10000.0f) + 11.0f;
+                if (u < 0.0f) u = 0.0f;
+            }
+            pos = lm_units_pos(u);
+        } else {
+            int pf = (int)(pwr * 20.0f);
+            if (pf < 0) pf = 0;
+            if (pf > 100) pf = 100;
+            pos = (uint16_t)(pf * 10);
+        }
     } else {
         snprintf(swr_txt, sizeof(swr_txt), "--");
         snprintf(pwr_txt, sizeof(pwr_txt), "--");
+        if (view == LM_MV_S) {
+            int cnt = (int)sm.s_count;
+            if (cnt < 1) cnt = 1;
+            if (cnt > 33) cnt = 33;
+            pos = lm_sm_pos((uint32_t)cnt);
+        }
     }
 
     /* main bar: 36 segments, 4 px + 1 px gap = 180 px (background of remaining column = panel);
@@ -5323,6 +5420,19 @@ static void lm_draw_panel(bool force)
         lm_text((uint16_t)(bx + 78), 21, fp, pwr_col, C->card, HH_F_SMALL);
         hh_end();
     }
+}
+
+/* tap on the S/P meter panel: next meter view (S-meter -> ALC -> AUD -> S-meter). The whole
+   panel is repainted: static frame + the new scale, then the bar and the SWR/PWR block. */
+static void lm_meter_next_view(void)
+{
+    lm.meter_view = (uint8_t)((lm.meter_view + 1u) % LM_MV_COUNT);
+    lm_panel_static();
+    lm.meter_bar_valid = 0;
+    lm.meter_fill_seen = 0;
+    lm.meter_lab_seen = 0;
+    lm.meter_txt_sig[0] = 0;
+    lm_draw_panel(true);
 }
 
 /* ------------------------------------------------------- frequency block */
@@ -8050,8 +8160,11 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
         }
         return;
     }
-    /* S/Po panel: display only */
-    if (py < LM_FREQ_Y) return;
+    /* S/Po meter panel: tap cycles the meter view (S-meter -> ALC -> AUD) */
+    if (py < LM_FREQ_Y) {
+        if (!long_press) lm_meter_next_view();
+        return;
+    }
 
     /* frequency block: chips rows or frequency area (classic-blue: two pill rows 69..83 and
        85..99; the tap zone ends right below row 2, the title band 102..113 is display only) */
