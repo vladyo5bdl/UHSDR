@@ -10886,6 +10886,10 @@ static void lm_colors_set_wf(int i)
 {
     if (i < 0 || i >= LM_WFPAL_COUNT) return;
     ts.modern_wf_pal = (uint8_t)i;
+    /* WEAK is the old combined DX preset of 20.12 ("o presetare weak de punea in evidenta
+       semnalele slabe", 22.12): one tap brings back both halves - the weak waterfall ramp
+       and the LIME weak-signal scope (green -> lime -> yellow -> white, 2 px trace). */
+    if (i == 8) ts.modern_scope_col = 8;
     lmc_cur_on = 0;
     lm_colors_draw();
 }
