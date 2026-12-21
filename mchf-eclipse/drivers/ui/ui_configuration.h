@@ -765,7 +765,11 @@ void		UiConfiguration_UpdateMacroCap(void);
 #define EEPROM_MODERN_BRIGHT                         913
 #define EEPROM_MODERN_GAMMA                          914
 
-#define EEPROM_FIRST_UNUSED                          915  // change this if new value ids are introduced, must be correct at any time
+/* modern COLOURS page predefined lists (21.12): waterfall palette 0..8 and scope colour 0..10 */
+#define EEPROM_MODERN_WFPAL                          915
+#define EEPROM_MODERN_SCOPE                          916
+
+#define EEPROM_FIRST_UNUSED                          917  // change this if new value ids are introduced, must be correct at any time
 
 #define MAX_VAR_ADDR (EEPROM_FIRST_UNUSED - 1)
 

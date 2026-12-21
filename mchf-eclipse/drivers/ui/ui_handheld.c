@@ -6120,21 +6120,27 @@ static void lm_rowbuf_text(uint16_t* row, int x0, int j, const char* s, uint16_t
 }
 
 /* ---------------------------------------- modern scope / waterfall colour palettes
-   Presets (ts.modern_col_preset): 0 = default IC-7300 blue look (waterfall keeps the radio's
-   classic palette setting), 1 = Xiegu X6100 (black -> blue -> red -> yellow -> white),
-   2 green, 3 amber, 4 violet, 5 = custom (ts.modern_col_custom[8], edited on the COLOURS page),
-   6 = weak-signal (DX) palette: bright already at low waterfall levels so weak signals just
-   above the noise floor stand out; the scope is drawn in bright green/lime -> yellow -> white
-   on a near-black background so it contrasts with the blue waterfall and weak peaks are as
-   visible as on the waterfall. */
-#define LM_PAL_PRESET_COUNT 7
+   Two independent predefined lists (21.12, the operator: "in aplicatie radiopulse exista
+   waterfall cu predefinite blue, grey, invert, rainbow, fire, green, purple si ice ... hai sa
+   facem si noi asa ceva pt mchf"):
+     ts.modern_wf_pal     waterfall palette: BLUE, GREY, INVERT, RAINBOW, FIRE, GREEN, PURPLE, ICE, WEAK
+     ts.modern_scope_col  scope trace colour: GREEN, BLUE, RED, YELLOW, MAGENTA, WHITE, CYAN,
+                          ORANGE, LIME, PINK, RAINBOW
+   The waterfall ramps are the six-stop ramps of the RadioPulse app (blue / grey / invert /
+   rainbow / fire / green / purple / ice) blended over the 64 waterfall levels; WEAK is the
+   DX ramp of 20.12 (bright already at the low levels). The scope colour gives the trace
+   gradient (dim -> colour -> bright peaks); LIME keeps the vivid weak-signal trace of 20.12
+   (green -> lime -> yellow -> white) and RAINBOW follows the rainbow ramp by height, like the
+   app's rainbow scope. */
+#define LM_WFPAL_COUNT   9
+#define LM_SCOPECOL_COUNT 11
 
 typedef struct {
     uint16_t bg, grid, passbg, passedge, mark, bodybase;
     uint16_t lo, mid, highm, hi;                /* scope trace ramp (see lm_draw_scope) */
     uint8_t  body_k;                            /* scope body fill blend 0..255 (0 = 120) */
     uint8_t  trace2;                            /* 1 = second trace pixel is brightened too */
-    uint8_t  use_radio_wf;                      /* 1 = waterfall follows sd.waterfall_colours */
+    uint8_t  rainbow;                           /* 1 = scope trace follows the rainbow ramp by height */
     uint16_t wf[NUMBER_WATERFALL_COLOURS + 1];  /* 0..63 data colours, 64 = marker line colour */
 } lm_pal_t;
 
@@ -6142,9 +6148,13 @@ static lm_pal_t lm_pal;
 static uint32_t lm_pal_sig;
 static bool     lm_pal_valid;
 
-static const char* const lm_pal_name[LM_PAL_PRESET_COUNT] = {
-    "DEFAULT", "X6100", "GREEN", "AMBER", "VIOLET", "CUSTOM", "WEAK"
+static const char* const lm_wfpal_name[LM_WFPAL_COUNT] = {
+    "BLUE", "GREY", "INVERT", "RAINBOW", "FIRE", "GREEN", "PURPLE", "ICE", "WEAK"
 };
+static const char* const lm_scopecol_name[LM_SCOPECOL_COUNT] = {
+    "GREEN", "BLUE", "RED", "YELLOW", "MAGENTA", "WHITE", "CYAN", "ORANGE", "LIME", "PINK", "RAINBOW"
+};
+#define LM_SCOPE_RAINBOW 10
 
 /* weak-signal waterfall ramp: the low end rises quickly from black to a bright blue/cyan
    (stops at levels 0, 6, 21, 42, 63) so weak signals just above the noise floor stand out;
@@ -6166,35 +6176,83 @@ static void lm_pal_wf_weak(uint16_t* out)
     }
 }
 
-static void lm_pal_wf5(uint16_t* out, uint16_t c0, uint16_t c1, uint16_t c2, uint16_t c3, uint16_t c4)
+/* the app's rainbow (RH_RAINBOW): indigo floor -> blue -> cyan -> green -> yellow -> red -> white */
+static const uint8_t lm_rb_stops[13][3] = {
+    {10, 4, 45}, {36, 18, 120}, {0, 72, 230}, {0, 170, 255}, {0, 240, 230}, {40, 245, 130},
+    {190, 255, 70}, {255, 225, 50}, {255, 150, 20}, {255, 55, 55}, {255, 80, 200},
+    {220, 150, 255}, {255, 255, 255}
+};
+
+/* the app's waterfall ramps (six stops each, floor -> peak) */
+static const uint8_t lm_wf_blue[6][3] = {
+    {0, 8, 70}, {0, 30, 150}, {0, 90, 230}, {40, 160, 255}, {150, 220, 255}, {235, 248, 255}
+};
+static const uint8_t lm_wf_grey[6][3] = {
+    {6, 6, 6}, {40, 40, 40}, {95, 95, 95}, {155, 155, 155}, {215, 215, 215}, {255, 255, 255}
+};
+static const uint8_t lm_wf_invert[6][3] = {
+    {248, 248, 248}, {205, 205, 205}, {150, 150, 150}, {95, 95, 95}, {40, 40, 40}, {0, 0, 0}
+};
+static const uint8_t lm_wf_fire[6][3] = {
+    {8, 0, 0}, {95, 0, 0}, {205, 30, 0}, {255, 125, 0}, {255, 220, 60}, {255, 255, 255}
+};
+static const uint8_t lm_wf_green[6][3] = {
+    {0, 8, 0}, {0, 55, 15}, {0, 145, 40}, {75, 225, 85}, {200, 255, 180}, {255, 255, 255}
+};
+static const uint8_t lm_wf_purple[6][3] = {
+    {8, 0, 20}, {45, 0, 95}, {115, 25, 185}, {190, 85, 240}, {240, 190, 255}, {255, 255, 255}
+};
+static const uint8_t lm_wf_ice[6][3] = {
+    {0, 6, 20}, {0, 40, 90}, {0, 110, 160}, {80, 200, 230}, {200, 245, 255}, {255, 255, 255}
+};
+
+/* the app's scope colours (RH_SCOPE_COLORS); index 8 = LIME (weak-signal look), 10 = RAINBOW */
+static const uint8_t lm_scope_rgb[10][3] = {
+    {70, 220, 110}, {120, 190, 255}, {255, 110, 110}, {255, 220, 90}, {235, 120, 255},
+    {234, 244, 255}, {90, 230, 255}, {255, 170, 60}, {190, 255, 80}, {255, 140, 200}
+};
+
+/* t = 0..256 along the rainbow stops */
+static uint16_t lm_rainbow_at(int t)
+{
+    if (t < 0) t = 0;
+    if (t > 256) t = 256;
+    const int p = t * 12;
+    int i = p >> 8;
+    if (i > 11) i = 11;
+    const int f = p - (i << 8);
+    return hh_lerp565(HH_RGB565(lm_rb_stops[i][0], lm_rb_stops[i][1], lm_rb_stops[i][2]),
+                      HH_RGB565(lm_rb_stops[i + 1][0], lm_rb_stops[i + 1][1], lm_rb_stops[i + 1][2]), f);
+}
+
+/* blend n RGB stops over the 64 waterfall levels (t = 0..255 across the stops) */
+static void lm_pal_wf_stops(uint16_t* out, const uint8_t stops[][3], int n)
 {
     for (int i = 0; i < NUMBER_WATERFALL_COLOURS; i++) {
-        const int t = i * 256 / (NUMBER_WATERFALL_COLOURS - 1);
-        uint16_t col;
-        if (t < 64) col = hh_lerp565(c0, c1, t * 4);
-        else if (t < 141) col = hh_lerp565(c1, c2, (t - 64) * 256 / 77);
-        else if (t < 205) col = hh_lerp565(c2, c3, (t - 141) * 256 / 64);
-        else col = hh_lerp565(c3, c4, (t - 205) * 256 / 51);
-        out[i] = col;
+        const int t = (i * 256) / (NUMBER_WATERFALL_COLOURS - 1);
+        const int p = t * (n - 1);
+        int k = p >> 8;
+        if (k > n - 2) k = n - 2;
+        const int f = p - (k << 8);
+        out[i] = hh_lerp565(HH_RGB565(stops[k][0], stops[k][1], stops[k][2]),
+                            HH_RGB565(stops[k + 1][0], stops[k + 1][1], stops[k + 1][2]), f);
     }
 }
 
-static void lm_pal_wf4(uint16_t* out, uint16_t c0, uint16_t c1, uint16_t c2, uint16_t c3)
+/* the scope trace colour at height t = 0..100 (0 = floor, 100 = top): shared by the scope
+   drawing and the COLOURS page preview */
+static uint16_t lm_scope_trace_col(const lm_pal_t* p, int t)
 {
-    for (int i = 0; i < NUMBER_WATERFALL_COLOURS; i++) {
-        const int t = i * 256 / (NUMBER_WATERFALL_COLOURS - 1);
-        uint16_t col;
-        if (t < 85) col = hh_lerp565(c0, c1, t * 256 / 85);
-        else if (t < 171) col = hh_lerp565(c1, c2, (t - 85) * 256 / 86);
-        else col = hh_lerp565(c2, c3, (t - 171) * 256 / 85);
-        out[i] = col;
-    }
+    if (p->rainbow) return lm_rainbow_at((t * 256) / 100);
+    if (t > 88) return p->hi;
+    if (t > 55) return hh_lerp565(p->mid, p->highm, ((t - 55) * 256) / 33);
+    return hh_lerp565(p->lo, p->mid, (t * 256) / 55);
 }
 
 static uint32_t lm_pal_calc_sig(void)
 {
-    uint32_t s = (uint32_t)ts.modern_col_preset * 2654435761u;
-    for (int i = 0; i < 8; i++) s = s * 31u + (uint32_t)ts.modern_col_custom[i] + 0x9E3779B9u;
+    uint32_t s = (uint32_t)ts.modern_wf_pal * 2654435761u
+               + (uint32_t)ts.modern_scope_col * 2246822519u;
     s = s * 31u + (uint32_t)(lm_style_blue() ? 1u : 0u);   /* style switch invalidates */
     return s;
 }
@@ -6208,78 +6266,59 @@ static const lm_pal_t* lm_palette_get(void)
     lm_pal_sig = sig;
     lm_pal_t* p = &lm_pal;
     memset(p, 0, sizeof(*p));
-    uint8_t preset = ts.modern_col_preset;
-    if (preset >= LM_PAL_PRESET_COUNT) preset = 0;
-    switch (preset) {
-    case 0:     /* default: current modern blue look; waterfall = classic radio palette */
-        p->bg = C->specbg; p->grid = C->grid; p->passbg = C->passbg; p->passedge = C->passedge;
-        p->mark = C->mark; p->bodybase = C->bodybase;
-        p->lo = C->trc0a; p->mid = C->trc0b; p->highm = C->trc1b; p->hi = C->trcbr;
-        p->use_radio_wf = 1;
-        break;
-    case 1:     /* Xiegu X6100 (R1CBU): black -> blue -> red -> yellow -> white */
-        p->bg = HH_RGB565(0, 0, 6); p->grid = HH_RGB565(16, 36, 84); p->passbg = HH_RGB565(0, 22, 64);
-        p->passedge = HH_RGB565(0, 96, 200); p->mark = HH_RGB565(255, 64, 48); p->bodybase = HH_RGB565(0, 2, 10);
-        p->lo = HH_RGB565(0, 56, 180); p->mid = HH_RGB565(210, 40, 30);
-        p->highm = HH_RGB565(255, 214, 56); p->hi = HH_RGB565(255, 255, 255);
-        lm_pal_wf5(p->wf, HH_RGB565(0, 0, 0), HH_RGB565(0, 64, 200), HH_RGB565(210, 24, 16),
-                   HH_RGB565(255, 220, 40), HH_RGB565(255, 255, 255));
-        break;
-    case 2:     /* green phosphor */
-        p->bg = HH_RGB565(0, 8, 4); p->grid = HH_RGB565(24, 66, 36); p->passbg = HH_RGB565(4, 28, 14);
-        p->passedge = HH_RGB565(48, 140, 72); p->mark = HH_RGB565(255, 120, 60); p->bodybase = HH_RGB565(0, 12, 6);
-        p->lo = HH_RGB565(8, 72, 36); p->mid = HH_RGB565(24, 140, 64);
-        p->highm = HH_RGB565(110, 220, 120); p->hi = HH_RGB565(230, 255, 220);
-        lm_pal_wf5(p->wf, HH_RGB565(0, 4, 2), HH_RGB565(0, 64, 28), HH_RGB565(0, 128, 48),
-                   HH_RGB565(120, 220, 90), HH_RGB565(240, 255, 200));
-        break;
-    case 3:     /* amber */
-        p->bg = HH_RGB565(10, 8, 5); p->grid = HH_RGB565(66, 54, 38); p->passbg = HH_RGB565(32, 25, 15);
-        p->passedge = HH_RGB565(142, 114, 66); p->mark = HH_RGB565(255, 80, 40); p->bodybase = HH_RGB565(16, 12, 6);
-        p->lo = HH_RGB565(128, 66, 10); p->mid = HH_RGB565(204, 124, 24);
-        p->highm = HH_RGB565(255, 186, 64); p->hi = HH_RGB565(255, 244, 208);
-        lm_pal_wf5(p->wf, HH_RGB565(6, 5, 3), HH_RGB565(92, 44, 10), HH_RGB565(192, 104, 18),
-                   HH_RGB565(255, 184, 44), HH_RGB565(255, 246, 214));
-        break;
-    case 4:     /* violet */
-        p->bg = HH_RGB565(7, 5, 12); p->grid = HH_RGB565(54, 44, 74); p->passbg = HH_RGB565(25, 19, 38);
-        p->passedge = HH_RGB565(112, 92, 152); p->mark = HH_RGB565(255, 120, 60); p->bodybase = HH_RGB565(10, 7, 18);
-        p->lo = HH_RGB565(64, 24, 120); p->mid = HH_RGB565(124, 58, 204);
-        p->highm = HH_RGB565(194, 124, 255); p->hi = HH_RGB565(246, 228, 255);
-        lm_pal_wf5(p->wf, HH_RGB565(4, 3, 8), HH_RGB565(60, 18, 112), HH_RGB565(142, 42, 192),
-                   HH_RGB565(232, 112, 192), HH_RGB565(255, 236, 246));
-        break;
-    case 6:     /* weak-signal (DX) palette: see lm_pal_wf_weak() - the low levels are already
-                   bright so weak signals are visible; the scope (20.12: "waterfallul este
-                   superb dar culorile la spectru nu imi plac. as vrea ceva mai vizibil pe
-                   spectru") is green -> lime -> yellow -> white on a near-black background:
-                   a different hue from the blue waterfall, a brighter body fill (body_k) and
-                   a two pixel bright trace so weak peaks stand out too */
-        p->bg = HH_RGB565(0, 3, 6); p->grid = HH_RGB565(14, 40, 32); p->passbg = HH_RGB565(0, 26, 44);
-        p->passedge = HH_RGB565(40, 150, 170); p->mark = HH_RGB565(255, 80, 48); p->bodybase = HH_RGB565(0, 12, 8);
+    uint8_t wfp = ts.modern_wf_pal;
+    if (wfp >= LM_WFPAL_COUNT) wfp = 3;
+    uint8_t sc = ts.modern_scope_col;
+    if (sc >= LM_SCOPECOL_COUNT) sc = LM_SCOPE_RAINBOW;
+
+    /* waterfall ramp (the app's predefined palettes; WEAK = the 20.12 DX ramp) */
+    switch (wfp) {
+    case 0: lm_pal_wf_stops(p->wf, lm_wf_blue, 6); break;
+    case 1: lm_pal_wf_stops(p->wf, lm_wf_grey, 6); break;
+    case 2: lm_pal_wf_stops(p->wf, lm_wf_invert, 6); break;
+    case 4: lm_pal_wf_stops(p->wf, lm_wf_fire, 6); break;
+    case 5: lm_pal_wf_stops(p->wf, lm_wf_green, 6); break;
+    case 6: lm_pal_wf_stops(p->wf, lm_wf_purple, 6); break;
+    case 7: lm_pal_wf_stops(p->wf, lm_wf_ice, 6); break;
+    case 8: lm_pal_wf_weak(p->wf); break;
+    case 3:
+    default: lm_pal_wf_stops(p->wf, lm_rb_stops, 13); break;
+    }
+
+    /* scope colour: the trace gradient, the grid/passband tint and the marker line */
+    p->bg = C->specbg;
+    uint16_t key;
+    if (sc == LM_SCOPE_RAINBOW) {
+        p->rainbow = 1;
+        key = lm_rainbow_at(150);
+        p->lo = lm_rainbow_at(0);
+        p->mid = lm_rainbow_at(140);
+        p->highm = lm_rainbow_at(225);
+        p->hi = HH_RGB565(255, 255, 255);
+        p->bodybase = hh_lerp565(p->bg, lm_rainbow_at(24), 120);
+    } else if (sc == 8) {
+        /* LIME keeps the weak-signal scope of 20.12 ("waterfallul este superb dar culorile la
+           spectru nu imi plac. as vrea ceva mai vizibil pe spectru"): green -> lime -> yellow
+           -> white, a brighter body fill and a two pixel bright trace */
+        key = HH_RGB565(190, 255, 80);
         p->lo = HH_RGB565(0, 196, 96); p->mid = HH_RGB565(128, 246, 72);
         p->highm = HH_RGB565(255, 226, 40); p->hi = HH_RGB565(255, 255, 255);
         p->body_k = 150; p->trace2 = 1;
-        lm_pal_wf_weak(p->wf);
-        break;
-    default:    /* custom palette */
-    {
-        const uint16_t lo = ts.modern_col_custom[0], hi = ts.modern_col_custom[1];
-        p->bg = HH_RGB565(4, 4, 6);
-        p->grid = ts.modern_col_custom[2];
-        p->mark = ts.modern_col_custom[3];
-        p->lo = lo; p->hi = hi;
-        p->mid = hh_lerp565(lo, hi, 115);
-        p->highm = hh_lerp565(lo, hi, 205);
-        p->bodybase = hh_lerp565(p->bg, lo, 90);
-        p->passbg = hh_lerp565(p->bg, p->grid, 135);
-        p->passedge = hh_lerp565(p->grid, hi, 76);
-        lm_pal_wf4(p->wf, ts.modern_col_custom[4], ts.modern_col_custom[5],
-                   ts.modern_col_custom[6], ts.modern_col_custom[7]);
-        break;
+        p->bodybase = HH_RGB565(0, 12, 8);
+    } else {
+        const uint8_t* c = lm_scope_rgb[sc];
+        key = HH_RGB565(c[0], c[1], c[2]);
+        p->lo = hh_lerp565(0x0000, key, 82);        /* ~32 % of the colour */
+        p->mid = hh_lerp565(0x0000, key, 160);      /* ~63 % */
+        p->highm = hh_lerp565(0x0000, key, 224);    /* ~88 % */
+        p->hi = hh_lerp565(key, HH_RGB565(255, 255, 255), 150);
+        p->bodybase = hh_lerp565(p->bg, p->lo, 70);
     }
-    }
-    if (!p->use_radio_wf) p->wf[NUMBER_WATERFALL_COLOURS] = p->mark;
+    p->grid = hh_lerp565(p->bg, key, 76);
+    p->passbg = hh_lerp565(p->bg, p->grid, 120);
+    p->passedge = hh_lerp565(p->grid, key, 130);
+    p->mark = HH_RGB565(255, 104, 72);
+    p->wf[NUMBER_WATERFALL_COLOURS] = p->mark;
     return p;
 }
 
@@ -6352,10 +6391,7 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
         lm_scope_hold[x] = (uint8_t)hpx;
         lm_col_h[x] = (uint8_t)hpx;
         int t = (hpx * 100) / (int)H;
-        uint16_t col;
-        if (t > 88) col = pal->hi;
-        else if (t > 55) col = hh_lerp565(pal->mid, pal->highm, ((t - 55) * 256) / 33);
-        else col = hh_lerp565(pal->lo, pal->mid, (t * 256) / 55);
+        const uint16_t col = lm_scope_trace_col(pal, t);
         lm_col_c[x] = col;
         lm_col_b[x] = hh_lerp565(pal->bodybase, col, pal->body_k ? pal->body_k : 120);   /* softer body: less bright area redrawn */
     }
@@ -6468,7 +6504,7 @@ static bool lm_wf_prepare(lm_wfd_t* w, uint16_t R)
         }
         lm_wf_off[j] = prev_off;
     }
-    w->pal = p->use_radio_wf ? sd.waterfall_colours : p->wf;
+    w->pal = p->wf;
     int nmk = (int)sd.marker_num;
     if (nmk > SPECTRUM_MAX_MARKER) nmk = SPECTRUM_MAX_MARKER;
     w->nmk = nmk;
@@ -6570,7 +6606,7 @@ static void lm_draw_waterfall3d(uint16_t wy, uint16_t R)
         hh_end();
         return;
     }
-    if (!p->use_radio_wf) hh3d_pal = p->wf;   /* modern preset palette for the 3D mountain too */
+    hh3d_pal = p->wf;   /* modern preset palette for the 3D mountain too */
     hh3d_shift = (int)hh_shift_i(lm_center_shift());
     for (uint16_t x0 = 0; x0 < LM_W; x0 += HH3D_STRIP) {
         const uint16_t sw = (uint16_t)((LM_W - x0 < HH3D_STRIP) ? (LM_W - x0) : HH3D_STRIP);
@@ -10567,94 +10603,45 @@ static void lm_menu_touch(int px, int py, bool long_press)
 }
 
 /* =====================================================================================
- **   COLOURS page (LM_SCREEN_COLORS): scope / waterfall colour presets + custom palette.
- **   Opened from the "COLOURS" tile on the tile-menu home. Presets: Default (IC-7300 blue,
- **   waterfall = classic radio palette), X6100 (black -> blue -> red -> yellow -> white),
- **   Green, Amber, Violet, Custom, Weak (bright low levels so weak signals stand out).
- **   Custom: pick an element (trace dim/bright, grid, centre line, 4 waterfall stops) and tap
- **   a colour; choosing a colour while a preset is active first seeds the custom palette from
- **   that preset. Values live in ts.modern_col_preset / ts.modern_col_custom (config ids 316,
- **   318..325) and save with the rest of the settings.
+ **   COLOURS page (LM_SCREEN_COLORS): predefined waterfall palettes + scope colours
+ **   (21.12, like the RadioPulse app: "waterfall cu predefinite blue, grey, invert, rainbow,
+ **   fire, green, purple, ice" and the scope colours including rainbow). Opened from the
+ **   "COLOURS" tile on the tile-menu home.
+ **   Top: the waterfall palette tiles (BLUE, GREY, INVERT, RAINBOW, FIRE, GREEN, PURPLE, ICE,
+ **   WEAK), 5 x 2. Below the previews: the scope colour swatches (GREEN, BLUE, RED, YELLOW,
+ **   MAGENTA, WHITE, CYAN, ORANGE, LIME, PINK, RAINBOW), one row of 11. Values live in
+ **   ts.modern_wf_pal / ts.modern_scope_col (config ids 915, 916) and save with the rest of
+ **   the settings. DEFAULTS = RAINBOW waterfall + RAINBOW scope (the app's defaults).
  ** ===================================================================================== */
 #define LM_CO_PT_Y0     33
 #define LM_CO_PT_H      22
 #define LM_CO_PT_YGAP   4
-#define LM_CO_PT_X0     3       /* preset tiles: 4 columns x 2 rows (7 presets) */
-#define LM_CO_PT_COLS   4
-#define LM_CO_PT_W      76
-#define LM_CO_PT_XSTEP  79
-#define LM_CO_TAB_Y     124
-#define LM_CO_TAB_H     15
-#define LM_CO_TAB_X0    5
-#define LM_CO_TAB_W     37
-#define LM_CO_TAB_GAP   2
-#define LM_CO_SW_Y0     143
-#define LM_CO_SW_W      19
-#define LM_CO_SW_H      20
-#define LM_CO_SW_XGAP   1
-#define LM_CO_SW_YGAP   3
-#define LM_CO_SW_COLS   15
-#define LM_CO_SW_X0     10
+#define LM_CO_PT_X0     2       /* waterfall palette tiles: 5 columns x 2 rows (9 palettes) */
+#define LM_CO_PT_COLS   5
+#define LM_CO_PT_W      60
+#define LM_CO_PT_XSTEP  63
+#define LM_CO_SC_Y0     125     /* scope colour swatches: one row of 11 */
+#define LM_CO_SC_H      22
+#define LM_CO_SC_X0     5
+#define LM_CO_SC_W      26
+#define LM_CO_SC_XGAP   2
 
-static const uint16_t lm_col_list[30] = {
-    HH_RGB565(0, 0, 0),       HH_RGB565(4, 8, 28),      HH_RGB565(0, 24, 84),     HH_RGB565(0, 48, 144),
-    HH_RGB565(0, 80, 220),    HH_RGB565(32, 144, 240),  HH_RGB565(0, 200, 232),   HH_RGB565(120, 240, 240),
-    HH_RGB565(0, 124, 108),   HH_RGB565(0, 64, 24),     HH_RGB565(0, 160, 48),    HH_RGB565(112, 224, 96),
-    HH_RGB565(200, 255, 196), HH_RGB565(112, 56, 16),   HH_RGB565(176, 80, 24),   HH_RGB565(144, 84, 16),
-    HH_RGB565(255, 176, 62),  HH_RGB565(255, 224, 64),  HH_RGB565(255, 128, 32),  HH_RGB565(112, 12, 12),
-    HH_RGB565(232, 40, 32),   HH_RGB565(255, 84, 96),   HH_RGB565(56, 24, 96),    HH_RGB565(128, 56, 208),
-    HH_RGB565(224, 56, 200),  HH_RGB565(64, 66, 72),    HH_RGB565(128, 130, 138), HH_RGB565(196, 198, 206),
-    HH_RGB565(255, 255, 255), HH_RGB565(200, 235, 250)
-};
-#define LM_COL_LIST_N ((int)(sizeof(lm_col_list) / sizeof(lm_col_list[0])))
-
-static const char* const lm_col_tab_name[8] = {
-    "TR LO", "TR HI", "GRID", "CNTR", "WF 0", "WF 1", "WF 2", "WF 3"
-};
-static const uint16_t lm_col_default[8] = {
-    0x11AC, 0xCF5F, 0x2145, 0xFBC7, 0x0021, 0x114C, 0x2C19, 0xCF5F
-};
-
-static uint8_t lmc_sel;
 static uint8_t lmc_cur_on;                  /* encoder cursor visible on the page */
-static uint8_t lmc_cur;                     /* encoder cursor position (0..46) */
-/* encoder cursor ring in visual order: 0..6 presets, 7..14 element tabs, 15..44 colour
-   swatches, 45 BACK, 46 RESET CUSTOM */
-#define LMC_CUR_TAB0    7
-#define LMC_CUR_SW0     15
-#define LMC_CUR_BACK    45
-#define LMC_CUR_RESET   46
-#define LMC_CUR_COUNT   47
+static uint8_t lmc_cur;                     /* encoder cursor position in the ring below */
+/* encoder cursor ring in visual order: 0..8 waterfall tiles, 9..19 scope swatches, 20 BACK,
+   21 DEFAULTS */
+#define LMC_CUR_SC0     LM_WFPAL_COUNT
+#define LMC_CUR_BACK    (LMC_CUR_SC0 + LM_SCOPECOL_COUNT)
+#define LMC_CUR_DEF     (LMC_CUR_BACK + 1)
+#define LMC_CUR_COUNT   (LMC_CUR_DEF + 1)
 static int16_t lmc_pend_steps;              /* VFO encoder detents (audio ISR) -> applied in tick */
-
-/* copy the currently active preset into the custom fields (so custom starts from what is
-   on screen, including the classic radio waterfall palette when DEFAULT is active) */
-static void lm_colors_seed_custom(void)
-{
-    const lm_pal_t* p = lm_palette_get();
-    ts.modern_col_custom[0] = p->lo;
-    ts.modern_col_custom[1] = p->hi;
-    ts.modern_col_custom[2] = p->grid;
-    ts.modern_col_custom[3] = p->mark;
-    if (p->use_radio_wf) {
-        ts.modern_col_custom[4] = sd.waterfall_colours[0];
-        ts.modern_col_custom[5] = sd.waterfall_colours[21];
-        ts.modern_col_custom[6] = sd.waterfall_colours[42];
-        ts.modern_col_custom[7] = sd.waterfall_colours[63];
-    } else {
-        ts.modern_col_custom[4] = p->wf[0];
-        ts.modern_col_custom[5] = p->wf[21];
-        ts.modern_col_custom[6] = p->wf[42];
-        ts.modern_col_custom[7] = p->wf[63];
-    }
-}
 
 /* preview: waterfall gradient strip (308 x 12 at y=84) + synthetic scope sample (308 x 22 at
    y=98) drawn with exactly the colours lm_draw_scope / lm_draw_waterfall use */
 static void lm_colors_preview(const lm_pal_t* p)
 {
     const int W = 308;
-    const uint16_t* wf = p->use_radio_wf ? sd.waterfall_colours : p->wf;
+    const uint16_t* wf = p->wf;
     hh_begin();
     UiLcdHy28_BulkPixel_OpenWrite(6, (uint16_t)W, 84, 12);
     for (int j = 0; j < 12; j++) {
@@ -10686,10 +10673,7 @@ static void lm_colors_preview(const lm_pal_t* p)
             else c = p->bg;
             if (j >= H - hpx) {
                 const int t = (hpx * 100) / H;
-                uint16_t col;
-                if (t > 88) col = p->hi;
-                else if (t > 55) col = hh_lerp565(p->mid, p->highm, ((t - 55) * 256) / 33);
-                else col = hh_lerp565(p->lo, p->mid, (t * 256) / 55);
+                const uint16_t col = lm_scope_trace_col(p, t);
                 if (j == H - hpx) c = col;
                 else if (p->trace2 && j == H - hpx + 1) c = hh_lerp565(p->bodybase, col, 205);
                 else c = hh_lerp565(p->bodybase, col, p->body_k ? p->body_k : 120);
@@ -10705,93 +10689,82 @@ static void lm_colors_preview(const lm_pal_t* p)
 
 /* ---- per-item drawing helpers (also used by the encoder cursor, which repaints just the
         two items it leaves and enters instead of the whole page) ---- */
-static void lm_colors_draw_preset(int i)
+static void lm_colors_draw_tile(int i)
 {
-    uint8_t preset = ts.modern_col_preset;
-    if (preset >= LM_PAL_PRESET_COUNT) preset = 0;
+    uint8_t wfp = ts.modern_wf_pal;
+    if (wfp >= LM_WFPAL_COUNT) wfp = 3;
     const int col = i % LM_CO_PT_COLS, row = i / LM_CO_PT_COLS;
     const uint16_t x = (uint16_t)(LM_CO_PT_X0 + col * LM_CO_PT_XSTEP);
     const uint16_t y = (uint16_t)(LM_CO_PT_Y0 + row * (LM_CO_PT_H + LM_CO_PT_YGAP));
-    const bool sel = ((int)preset == i);
+    const bool sel = ((int)wfp == i);
     const bool cur = (lmc_cur_on && lmc_cur == (uint8_t)i);
     const uint16_t bg = cur ? LM_COL_VALUE : LM_COL_CARD;
     const uint16_t fg = cur ? LM_COL_BG : (sel ? LM_COL_VALUE : LM_COL_TEXT);
     lm_round_panel(x, y, LM_CO_PT_W, LM_CO_PT_H, 5, (sel || cur) ? LM_COL_VALUE : LM_COL_CARDBRD, bg, LM_COL_BG);
-    lm_text_c(x, (uint16_t)(y + (LM_CO_PT_H - 12) / 2), LM_CO_PT_W, lm_pal_name[i], fg, bg, HH_F_SMALL);
-}
-
-static void lm_colors_draw_tab(int i)
-{
-    const uint16_t x = (uint16_t)(LM_CO_TAB_X0 + i * (LM_CO_TAB_W + LM_CO_TAB_GAP));
-    const bool sel = (lmc_sel == i);
-    const bool cur = (lmc_cur_on && lmc_cur == (uint8_t)(LMC_CUR_TAB0 + i));
-    const uint16_t bg = cur ? LM_COL_VALUE : LM_COL_CARD;
-    const uint16_t fg = cur ? LM_COL_BG : (sel ? LM_COL_VALUE : LM_COL_LABEL);
-    lm_round_panel(x, LM_CO_TAB_Y, LM_CO_TAB_W, LM_CO_TAB_H, 4, (sel || cur) ? LM_COL_VALUE : LM_COL_CARDBRD, bg, LM_COL_BG);
-    lm_text_c(x, (uint16_t)(LM_CO_TAB_Y + (LM_CO_TAB_H - 8) / 2), LM_CO_TAB_W, lm_col_tab_name[i], fg, bg, HH_F_TINY);
+    lm_text_c(x, (uint16_t)(y + (LM_CO_PT_H - 12) / 2), LM_CO_PT_W, lm_wfpal_name[i], fg, bg, HH_F_SMALL);
 }
 
 static void lm_colors_draw_swatch(int i)
 {
-    const int col = i % LM_CO_SW_COLS, row = i / LM_CO_SW_COLS;
-    const uint16_t x = (uint16_t)(LM_CO_SW_X0 + col * (LM_CO_SW_W + LM_CO_SW_XGAP));
-    const uint16_t y = (uint16_t)(LM_CO_SW_Y0 + row * (LM_CO_SW_H + LM_CO_SW_YGAP));
-    const uint16_t cc = lm_col_list[i];
-    const bool used = (cc == ts.modern_col_custom[lmc_sel]);
-    const bool cur = (lmc_cur_on && lmc_cur == (uint8_t)(LMC_CUR_SW0 + i));
-    lm_round_panel(x, y, LM_CO_SW_W, LM_CO_SW_H, 3,
-                   cur ? LM_COL_TEXT : (used ? LM_COL_VALUE : LM_COL_SEP), cc, LM_COL_BG);
+    const uint16_t x = (uint16_t)(LM_CO_SC_X0 + i * (LM_CO_SC_W + LM_CO_SC_XGAP));
+    const bool sel = ((int)ts.modern_scope_col == i);
+    const bool cur = (lmc_cur_on && lmc_cur == (uint8_t)(LMC_CUR_SC0 + i));
+    uint16_t cc;
+    if (i == LM_SCOPE_RAINBOW) {
+        cc = lm_rainbow_at(150);
+    } else {
+        const uint8_t* c = lm_scope_rgb[i];
+        cc = HH_RGB565(c[0], c[1], c[2]);
+    }
+    lm_round_panel(x, LM_CO_SC_Y0, LM_CO_SC_W, LM_CO_SC_H, 3,
+                   cur ? LM_COL_TEXT : (sel ? LM_COL_VALUE : LM_COL_SEP), cc, LM_COL_BG);
+    if (i == LM_SCOPE_RAINBOW) {
+        /* the rainbow swatch: the ramp itself across the inner 22 x 18 px */
+        static const uint8_t at[5] = { 48, 102, 150, 196, 240 };
+        hh_begin();
+        UiLcdHy28_BulkPixel_OpenWrite((uint16_t)(x + 2), 22, (uint16_t)(LM_CO_SC_Y0 + 2), 18);
+        for (int j = 0; j < 18; j++) {
+            for (int k = 0; k < 22; k++) lm_rowbuf[k] = lm_rainbow_at(at[(k * 5) / 22]);
+            UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, 22);
+        }
+        UiLcdHy28_BulkPixel_CloseWrite();
+        hh_end();
+    }
 }
 
-/* two help lines under the swatches: what the selected element colours (with its current
-   value) and how the elements combine (trace gradient, passband tint, waterfall stops) */
+/* the two lines under the swatches: the chosen waterfall palette and scope colour, plus the
+   tap / encoder hint */
 static void lm_colors_draw_help(void)
 {
-    static const char* const role[8] = {
-        "scope trace, low/weak signal",
-        "scope trace, high/strong peaks",
-        "scope grid lines + passband tint",
-        "centre / tuning line marker",
-        "waterfall: quiet, weakest signal",
-        "waterfall: low-mid (1/3 level)",
-        "waterfall: high-mid (2/3 level)",
-        "waterfall: strongest signal (max)"
-    };
-    static const char* const hint[8] = {
-        "Trace gradient: TR LO (low) -> TR HI (high)",
-        "Trace gradient: TR LO (low) -> TR HI (high)",
-        "Passband tint = GRID mixed with background",
-        "Vertical marker line on scope + waterfall",
-        "4 stops WF0->WF1->WF2->WF3 blend 64 levels",
-        "4 stops WF0->WF1->WF2->WF3 blend 64 levels",
-        "4 stops WF0->WF1->WF2->WF3 blend 64 levels",
-        "4 stops WF0->WF1->WF2->WF3 blend 64 levels"
-    };
-    const uint8_t s = (lmc_sel < 8u) ? lmc_sel : 0u;
+    uint8_t wfp = ts.modern_wf_pal;
+    if (wfp >= LM_WFPAL_COUNT) wfp = 3;
+    uint8_t sc = ts.modern_scope_col;
+    if (sc >= LM_SCOPECOL_COUNT) sc = LM_SCOPE_RAINBOW;
     char t1[52], t2[52], f1[48], f2[48];
-    snprintf(t1, sizeof(t1), "%s #%04X  %s", lm_col_tab_name[s], (unsigned)ts.modern_col_custom[s], role[s]);
-    snprintf(t2, sizeof(t2), "%s", hint[s]);
+    snprintf(t1, sizeof(t1), "WATERFALL %s", lm_wfpal_name[wfp]);
+    snprintf(t2, sizeof(t2), "SCOPE %s", lm_scopecol_name[sc]);
     lm_pad_field(f1, sizeof(f1), t1, 45);       /* fixed 45-char fields: overwritten in place, no leftovers */
     lm_pad_field(f2, sizeof(f2), t2, 45);
-    lm_text(2, 187, f1, LM_COL_TEXT, LM_COL_BG, HH_F_TINY);
-    lm_text(2, 195, f2, LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
+    lm_text(2, 154, f1, LM_COL_TEXT, LM_COL_BG, HH_F_TINY);
+    lm_text(2, 164, f2, LM_COL_TEXT, LM_COL_BG, HH_F_TINY);
+    lm_text(2, 180, "TAP A TILE OR SWATCH - ENCODER + CLICK", LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
 }
 
 static void lm_colors_draw_buttons(void)
 {
     const bool cb = (lmc_cur_on && lmc_cur == LMC_CUR_BACK);
-    const bool cr = (lmc_cur_on && lmc_cur == LMC_CUR_RESET);
+    const bool cd = (lmc_cur_on && lmc_cur == LMC_CUR_DEF);
     lm_round_panel(20, 204, 120, 30, 5, cb ? LM_COL_VALUE : LM_COL_BTNBRD, cb ? LM_COL_TRACK : LM_COL_BTN, LM_COL_BG);
     lm_text_c(20, (uint16_t)(204 + (30 - 12) / 2), 120, "BACK", LM_COL_BTNTXT, cb ? LM_COL_TRACK : LM_COL_BTN, HH_F_SMALL);
-    lm_round_panel(180, 204, 120, 30, 5, cr ? LM_COL_VALUE : LM_COL_BTNBRD, cr ? LM_COL_TRACK : LM_COL_BTN, LM_COL_BG);
-    lm_text_c(180, (uint16_t)(204 + (30 - 12) / 2), 120, "RESET CUSTOM", LM_COL_BTNTXT, cr ? LM_COL_TRACK : LM_COL_BTN, HH_F_SMALL);
+    lm_round_panel(180, 204, 120, 30, 5, cd ? LM_COL_VALUE : LM_COL_BTNBRD, cd ? LM_COL_TRACK : LM_COL_BTN, LM_COL_BG);
+    lm_text_c(180, (uint16_t)(204 + (30 - 12) / 2), 120, "DEFAULTS", LM_COL_BTNTXT, cd ? LM_COL_TRACK : LM_COL_BTN, HH_F_SMALL);
 }
 
 static void lm_colors_draw(void)
 {
     const lm_pal_t* p = lm_palette_get();
-    uint8_t preset = ts.modern_col_preset;
-    if (preset >= LM_PAL_PRESET_COUNT) preset = 0;
+    uint8_t wfp = ts.modern_wf_pal;
+    if (wfp >= LM_WFPAL_COUNT) wfp = 3;
     hh_begin();
     lm_fill(0, 13, LM_W, LM_H - 13, LM_COL_BG);
     lm_fill(0, 13, LM_W, 18, LM_COL_TITLE);
@@ -10799,13 +10772,12 @@ static void lm_colors_draw(void)
     lm_fill(0, 30, LM_W, 1, LM_COL_RULBRD);
     hh_end();
     lm_text(6, 16, "COLOURS", LM_COL_TEXT, LM_COL_TITLE, HH_F_SMALL);
-    lm_text_r(314, 16, lm_pal_name[preset], LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
+    lm_text_r(314, 16, lm_wfpal_name[wfp], LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
 
-    for (int i = 0; i < LM_PAL_PRESET_COUNT; i++) lm_colors_draw_preset(i);   /* preset tiles 4 x 2 */
+    for (int i = 0; i < LM_WFPAL_COUNT; i++) lm_colors_draw_tile(i);          /* waterfall tiles 5 x 2 */
     lm_colors_preview(p);
-    for (int i = 0; i < 8; i++) lm_colors_draw_tab(i);                         /* element tabs */
-    for (int i = 0; i < LM_COL_LIST_N; i++) lm_colors_draw_swatch(i);          /* colour swatches 15 x 2 */
-    lm_colors_draw_help();                                                     /* element explanation */
+    for (int i = 0; i < LM_SCOPECOL_COUNT; i++) lm_colors_draw_swatch(i);     /* scope colours, 11 */
+    lm_colors_draw_help();
     lm_colors_draw_buttons();
 }
 
@@ -10814,15 +10786,33 @@ static void lm_colors_open(void)
     if (lm.screen != LM_SCREEN_MENU) return;
     lm.screen = LM_SCREEN_COLORS;
     lmc_cur_on = 0;
-    lmc_cur = (uint8_t)(LMC_CUR_TAB0 + ((lmc_sel < 8u) ? lmc_sel : 0u));
+    uint8_t wfp = ts.modern_wf_pal;
+    if (wfp >= LM_WFPAL_COUNT) wfp = 3;
+    lmc_cur = wfp;
     lmc_pend_steps = 0;
+    lm_colors_draw();
+}
+
+static void lm_colors_set_wf(int i)
+{
+    if (i < 0 || i >= LM_WFPAL_COUNT) return;
+    ts.modern_wf_pal = (uint8_t)i;
+    lmc_cur_on = 0;
+    lm_colors_draw();
+}
+
+static void lm_colors_set_sc(int i)
+{
+    if (i < 0 || i >= LM_SCOPECOL_COUNT) return;
+    ts.modern_scope_col = (uint8_t)i;
+    lmc_cur_on = 0;
     lm_colors_draw();
 }
 
 static void lm_colors_touch(int px, int py, bool long_press)
 {
     if (long_press) return;
-    /* preset tiles (4 columns x 2 rows) */
+    /* waterfall palette tiles (5 columns x 2 rows) */
     if (py >= LM_CO_PT_Y0 && py < LM_CO_PT_Y0 + 2 * (LM_CO_PT_H + LM_CO_PT_YGAP) - LM_CO_PT_YGAP) {
         const int row = (py - LM_CO_PT_Y0) / (LM_CO_PT_H + LM_CO_PT_YGAP);
         const int col = (px - LM_CO_PT_X0) / LM_CO_PT_XSTEP;
@@ -10830,60 +10820,31 @@ static void lm_colors_touch(int px, int py, bool long_press)
             const int x0 = LM_CO_PT_X0 + col * LM_CO_PT_XSTEP;
             const int y0 = LM_CO_PT_Y0 + row * (LM_CO_PT_H + LM_CO_PT_YGAP);
             if (px < x0 + LM_CO_PT_W && py >= y0 && py < y0 + LM_CO_PT_H) {
-                const int i = row * LM_CO_PT_COLS + col;
-                if (i < LM_PAL_PRESET_COUNT) {
-                    ts.modern_col_preset = (uint8_t)i;
-                    lmc_cur_on = 0;
-                    lm_colors_draw();
-                }
+                lm_colors_set_wf(row * LM_CO_PT_COLS + col);
             }
         }
         return;
     }
-    /* element tabs */
-    if (py >= LM_CO_TAB_Y && py < LM_CO_TAB_Y + LM_CO_TAB_H) {
-        for (int i = 0; i < 8; i++) {
-            const int x0 = LM_CO_TAB_X0 + i * (LM_CO_TAB_W + LM_CO_TAB_GAP);
-            if (px >= x0 && px < x0 + LM_CO_TAB_W) {
-                lmc_sel = (uint8_t)i;
-                lmc_cur_on = 0;
-                lm_colors_draw();
-                return;
-            }
-        }
-        return;
-    }
-    /* colour swatches */
-    if (py >= LM_CO_SW_Y0 && py < LM_CO_SW_Y0 + 2 * (LM_CO_SW_H + LM_CO_SW_YGAP) - LM_CO_SW_YGAP) {
-        const int row = (py - LM_CO_SW_Y0) / (LM_CO_SW_H + LM_CO_SW_YGAP);
-        const int col = (px - LM_CO_SW_X0) / (LM_CO_SW_W + LM_CO_SW_XGAP);
-        if (px >= LM_CO_SW_X0 && col >= 0 && col < LM_CO_SW_COLS) {
-            const int x0 = LM_CO_SW_X0 + col * (LM_CO_SW_W + LM_CO_SW_XGAP);
-            const int y0 = LM_CO_SW_Y0 + row * (LM_CO_SW_H + LM_CO_SW_YGAP);
-            if (px < x0 + LM_CO_SW_W && py >= y0 && py < y0 + LM_CO_SW_H) {
-                const int idx = row * LM_CO_SW_COLS + col;
-                if (idx < LM_COL_LIST_N) {
-                    if (ts.modern_col_preset != 5) lm_colors_seed_custom();
-                    ts.modern_col_custom[lmc_sel] = lm_col_list[idx];
-                    ts.modern_col_preset = 5;
-                    lmc_cur_on = 0;
-                    lm_colors_draw();
-                }
-            }
+    /* scope colour swatches (one row of 11) */
+    if (py >= LM_CO_SC_Y0 && py < LM_CO_SC_Y0 + LM_CO_SC_H) {
+        const int col = (px - LM_CO_SC_X0) / (LM_CO_SC_W + LM_CO_SC_XGAP);
+        if (px >= LM_CO_SC_X0 && col >= 0 && col < LM_SCOPECOL_COUNT) {
+            const int x0 = LM_CO_SC_X0 + col * (LM_CO_SC_W + LM_CO_SC_XGAP);
+            if (px < x0 + LM_CO_SC_W) lm_colors_set_sc(col);
         }
         return;
     }
     /* bottom buttons */
     if (py >= 204 && py < 234) {
         if (px >= 20 && px < 140) {
-            /* full menu redraw (lm_return_to_menu): this page had wider BACK/RESET buttons,
+            /* full menu redraw (lm_return_to_menu): this page had wider BACK / DEFAULTS buttons,
                the partial page redraw would leave their edges visible around the button row */
             lm_return_to_menu();
             return;
         }
         if (px >= 180 && px < 300) {
-            for (int i = 0; i < 8; i++) ts.modern_col_custom[i] = lm_col_default[i];
-            ts.modern_col_preset = 5;
+            ts.modern_wf_pal = 3;                  /* RAINBOW waterfall */
+            ts.modern_scope_col = LM_SCOPE_RAINBOW;
             lmc_cur_on = 0;
             lm_colors_draw();
             return;
@@ -10893,44 +10854,26 @@ static void lm_colors_touch(int px, int py, bool long_press)
 
 /* ---- encoder / click control of the COLOURS page (same model as the tile menu:
         turn = move the amber cursor, short click = activate, long click = BACK) ---- */
-static int lm_colors_swatch_near(uint16_t colour)
-{
-    int best = 0;
-    int bestd = 0x7FFFFFFF;
-    for (int i = 0; i < LM_COL_LIST_N; i++) {
-        const uint16_t c = lm_col_list[i];
-        if (c == colour) return i;
-        const int dr = (int)((c >> 11) & 0x1Fu) - (int)((colour >> 11) & 0x1Fu);
-        const int dg = (int)((c >> 5) & 0x3Fu) - (int)((colour >> 5) & 0x3Fu);
-        const int db = (int)(c & 0x1Fu) - (int)(colour & 0x1Fu);
-        const int d = dr * dr * 4 + dg * dg + db * db * 4;
-        if (d < bestd) {
-            bestd = d;
-            best = i;
-        }
-    }
-    return best;
-}
-
 static void lm_colors_cursor_paint(uint8_t pos)
 {
-    if (pos < LMC_CUR_TAB0) lm_colors_draw_preset((int)pos);
-    else if (pos < LMC_CUR_SW0) lm_colors_draw_tab((int)(pos - LMC_CUR_TAB0));
-    else if (pos < LMC_CUR_BACK) lm_colors_draw_swatch((int)(pos - LMC_CUR_SW0));
+    if (pos < LMC_CUR_SC0) lm_colors_draw_tile((int)pos);
+    else if (pos < LMC_CUR_BACK) lm_colors_draw_swatch((int)(pos - LMC_CUR_SC0));
     else lm_colors_draw_buttons();
 }
 
 static void lm_colors_cursor_show(void)
 {
     lmc_cur_on = 1;
-    lmc_cur = (uint8_t)(LMC_CUR_TAB0 + ((lmc_sel < 8u) ? lmc_sel : 0u));
+    uint8_t wfp = ts.modern_wf_pal;
+    if (wfp >= LM_WFPAL_COUNT) wfp = 3;
+    lmc_cur = wfp;
     lm_colors_cursor_paint(lmc_cur);
 }
 
 static void lm_colors_cursor_step(int dir)
 {
     if (!lmc_cur_on) {
-        lm_colors_cursor_show();        /* first detent: cursor appears on the current element tab */
+        lm_colors_cursor_show();        /* first detent: cursor appears on the active waterfall tile */
         return;
     }
     const uint8_t old = lmc_cur;
@@ -10954,41 +10897,21 @@ static bool lm_colors_encoder_press(bool long_press)
         lm_colors_cursor_show();
         return true;
     }
-    if (lmc_cur < LMC_CUR_TAB0) {
-        /* preset tile: select the preset */
-        ts.modern_col_preset = lmc_cur;
-        lm_colors_draw();
-        return true;
-    }
-    if (lmc_cur < LMC_CUR_SW0) {
-        /* element tab: select the element and jump the cursor to the swatch holding its current
-           colour; clicking that swatch applies the new colour and returns the cursor to the tab,
-           so the next element is picked with the very next detents */
-        lmc_sel = (uint8_t)(lmc_cur - LMC_CUR_TAB0);
-        lmc_cur = (uint8_t)(LMC_CUR_SW0 + lm_colors_swatch_near(ts.modern_col_custom[lmc_sel]));
-        lm_colors_draw();
+    if (lmc_cur < LMC_CUR_SC0) {
+        lm_colors_set_wf(lmc_cur);                  /* waterfall palette tile */
         return true;
     }
     if (lmc_cur < LMC_CUR_BACK) {
-        /* colour swatch: apply to the selected element (choosing a colour activates CUSTOM,
-           seeded from the active preset first, same as the touch path) */
-        const int idx = (int)(lmc_cur - LMC_CUR_SW0);
-        if (idx >= 0 && idx < LM_COL_LIST_N) {
-            if (ts.modern_col_preset != 5) lm_colors_seed_custom();
-            ts.modern_col_custom[lmc_sel] = lm_col_list[idx];
-            ts.modern_col_preset = 5;
-        }
-        lmc_cur = (uint8_t)(LMC_CUR_TAB0 + ((lmc_sel < 8u) ? lmc_sel : 0u));
-        lm_colors_draw();
+        lm_colors_set_sc((int)(lmc_cur - LMC_CUR_SC0));   /* scope colour swatch */
         return true;
     }
     if (lmc_cur == LMC_CUR_BACK) {
         lm_return_to_menu();
         return true;
     }
-    /* RESET CUSTOM */
-    for (int i = 0; i < 8; i++) ts.modern_col_custom[i] = lm_col_default[i];
-    ts.modern_col_preset = 5;
+    /* DEFAULTS */
+    ts.modern_wf_pal = 3;                           /* RAINBOW waterfall */
+    ts.modern_scope_col = LM_SCOPE_RAINBOW;
     lm_colors_draw();
     return true;
 }

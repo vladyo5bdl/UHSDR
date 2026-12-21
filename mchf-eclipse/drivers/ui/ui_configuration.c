@@ -410,6 +410,9 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     /* modern main screen BRT / CON pills: backlight level (12-step ladder) + gamma/contrast preset */
     { ConfigEntry_UInt8, EEPROM_MODERN_BRIGHT, &ts.lcd_backlight_brightness, 0, 0, LCD_BRIGHTNESS_LEVEL_MAX },
     { ConfigEntry_UInt8, EEPROM_MODERN_GAMMA, &ts.lcd_gamma_preset, 0, 0, 2 },
+    /* COLOURS page predefined lists (21.12): waterfall palette + scope colour (defaults: RAINBOW / RAINBOW) */
+    { ConfigEntry_UInt8, EEPROM_MODERN_WFPAL, &ts.modern_wf_pal, 3, 0, 8 },
+    { ConfigEntry_UInt8, EEPROM_MODERN_SCOPE, &ts.modern_scope_col, 10, 0, 10 },
     // the entry below MUST be the last entry, and only at the last position Stop is allowed
     {
         ConfigEntry_Stop
