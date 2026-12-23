@@ -4167,7 +4167,7 @@ void UiHandheld_OnMenuExit(void)
 #define LM_DEC_H            12
 #define LM_BTN_Y            201
 #define LM_BTN_H            36
-#define LM_BTN_NUM          5
+#define LM_BTN_NUM          6
 #define LM_SCOPE_H          52
 #define LM_RULER_H          14
 #define LM_WF_LINES_MAX     120      /* >= single-view waterfall height (116 px since v131) */
@@ -4305,19 +4305,21 @@ static uint8_t  lm_btn_wd_arr[LM_BTN_NUM];
    panel replaces the waterfall box). Other modes (SSB/AM/FM): TUNE | SPLIT | VFO A/B. Widths follow
    the labels (8x12 font, 8 px advance, 6 px padding); the spare width is shared evenly. */
 enum { LM_BA_CWTUNE = 0, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG, LM_BA_TUNE,
-       LM_BA_FT8, LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG };
+       LM_BA_FT8, LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG,
+       LM_BA_FT8EXIT };
 static const char* const lm_btn_lab_cw[]  = { "CW TUNE", "CW DECODE", "SPLIT", "VFO A/B", "CW MSG" };
 static const uint8_t       lm_btn_act_cw[] = { LM_BA_CWTUNE, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG };
 /* v137: non-CW modes: one "FT8" pill starts/stops the FT8/FT4 decoder on the main screen
    (v135 had removed TUNE | SPLIT | VFO A/B); while the main-screen FT8 view is on the row
    becomes the FT8 button set like the FT8 page (protocol toggle, HOLD/CLEAR, MAP, MY INFO,
-   open the full decoder page = LOG). */
+   open the full decoder page = LOG) + v139: EXIT = leave the FT8 view (same as the FT8 pill
+   toggle: decoder stopped, normal spectrum/waterfall back and the row returns to "FT8"). */
 #define LM_BTN_N_OTH 1
 static const char* const lm_btn_lab_oth[]  = { "FT8" };
 static const uint8_t       lm_btn_act_oth[] = { LM_BA_FT8 };
-#define LM_BTN_N_FT8 5
-static const char* const lm_btn_lab_ft8[]  = { "FT8/FT4", "HOLD/CLR", "MAP", "MY INFO", "LOG" };
-static const uint8_t       lm_btn_act_ft8[] = { LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG };
+#define LM_BTN_N_FT8 6
+static const char* const lm_btn_lab_ft8[]  = { "FT8/FT4", "HOLD/CLR", "MAP", "MY INFO", "LOG", "EXIT" };
+static const uint8_t       lm_btn_act_ft8[] = { LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG, LM_BA_FT8EXIT };
 static uint8_t lm_btn_cur_n;
 static uint8_t lm_btn_cur_act[LM_BTN_NUM];
 static char    lm_btn_cur_lab[LM_BTN_NUM][14];
@@ -4547,6 +4549,9 @@ static void lm_ft8main_draw(void);
 static void lm_ft8main_toggle(void);
 static void lm_ft8main_open_page(bool map);
 static void lm_ft8main_open_myinfo(void);
+static void lm_ft8main_fsel_open(void);
+static int  lm_fsel_touch(int px, int py);
+static void lm_fsel_redraw_owner(void);
 static void lm_ftx_rx_service(void);
 static void lm_myinfo_open(void);
 static float32_t lm_center_shift(void);
@@ -5883,12 +5888,12 @@ static void lm_draw_cwdec_panel(uint16_t y0, uint16_t h0)
     lm_fill(0, y0, LM_W, h0, C->bg);
     hh_end();
     lm_round_panel(x, y0, w, ph, 7, C->cardbrd, C->card, C->bg);
-    /* title (centred, like the photo) */
-    lm_text_c(x, (uint16_t)(y0 + 2), w, "CW DECODE", C->value, C->card, HH_F_SMALL);
-    /* info row: light RX chip on the left, "SPEED: NN WPM" right-aligned in front of the level
-       bar at the right edge (photo layout: v132 - speed on the right, not centred) */
-    lm_round_panel((uint16_t)(x + 8), (uint16_t)(y0 + 16), 26, 11, 2, C->text, C->text, C->card);
-    lm_text_c((uint16_t)(x + 8), (uint16_t)(y0 + 17), 26, "RX", C->bg, C->text, HH_F_TINY);
+    /* v139: ONE header line - "CW DECODE" (left, amber), the light RX chip, the level bar and
+       "SPEED: NN WPM" (right-aligned in front of the bar). The old centred title row and the
+       separate info row are merged; the freed height goes to the decoded text box. */
+    lm_text((uint16_t)(x + 8), (uint16_t)(y0 + 1), "CW DECODE", C->value, C->card, HH_F_SMALL);
+    lm_round_panel((uint16_t)(x + 82), (uint16_t)(y0 + 2), 26, 11, 2, C->text, C->text, C->card);
+    lm_text_c((uint16_t)(x + 82), (uint16_t)(y0 + 3), 26, "RX", C->bg, C->text, HH_F_TINY);
     {
         char num[10];
         snprintf(num, sizeof(num), "%uWPM", (unsigned)cw_decoder_config.speed);
@@ -5897,24 +5902,25 @@ static void lm_draw_cwdec_panel(uint16_t y0, uint16_t h0)
         const uint16_t nw = (uint16_t)lm_text_w(num, HH_F_SMALL);
         const uint16_t lw = 7 * 8;                    /* "SPEED: " */
         const uint16_t sx = (uint16_t)(bx - 6 - lw - nw);
-        lm_text(sx, (uint16_t)(y0 + 15), "SPEED: ", C->cyan, C->card, HH_F_SMALL);
-        lm_text((uint16_t)(sx + lw), (uint16_t)(y0 + 15), num, C->value, C->card, HH_F_SMALL);
+        lm_text(sx, (uint16_t)(y0 + 1), "SPEED: ", C->cyan, C->card, HH_F_SMALL);
+        lm_text((uint16_t)(sx + lw), (uint16_t)(y0 + 1), num, C->value, C->card, HH_F_SMALL);
         int lit;
         if (tx) lit = 10;
         else lit = ((int)lm_sm_pos(sm.s_count) * 10 + 500) / 1000;
         if (lit < 0) lit = 0;
         if (lit > 10) lit = 10;
         for (int i = 0; i < 10; i++) {
-            lm_fill((uint16_t)(bx + i * 9), (uint16_t)(y0 + 17), 7, 8, (i < lit) ? C->green : C->sep);
+            lm_fill((uint16_t)(bx + i * 9), (uint16_t)(y0 + 3), 7, 8, (i < lit) ? C->green : C->sep);
         }
     }
-    /* decoded text: dark inset box (like the photo) with two padded 36-char lines (8x12) */
+    /* decoded text: dark inset box (like the photo) with two padded 36-char lines (8x12); the
+       box is taller since the header is a single line (rows y0+15..y0+52, lines centred) */
     {
         char l0[40], l1[40];
         lm_cwdec_lines(l0, l1);
-        lm_round_panel((uint16_t)(x + 4), (uint16_t)(y0 + 27), (uint16_t)(w - 8), 26, 4, C->sep, C->specbg, C->card);
-        lm_text((uint16_t)(x + 6), (uint16_t)(y0 + 28), l0, C->text, C->specbg, HH_F_SMALL);
-        lm_text((uint16_t)(x + 6), (uint16_t)(y0 + 40), l1, C->text, C->specbg, HH_F_SMALL);
+        lm_round_panel((uint16_t)(x + 4), (uint16_t)(y0 + 15), (uint16_t)(w - 8), 38, 4, C->sep, C->specbg, C->card);
+        lm_text((uint16_t)(x + 6), (uint16_t)(y0 + 22), l0, C->text, C->specbg, HH_F_SMALL);
+        lm_text((uint16_t)(x + 6), (uint16_t)(y0 + 34), l1, C->text, C->specbg, HH_F_SMALL);
     }
 }
 
@@ -6786,7 +6792,10 @@ static void lm_draw_dsp_tag(bool force)
 {
     const lm_cols_t* C = lm_cols_main();
     char field[16];
-    snprintf(field, sizeof(field), "%-9s", lm_dsp_tag_name());
+    /* v139: 8-char field (57 px, x 44..100) - the old "%-9s" field was 64 px wide (44..107) and
+       its opaque background ate the left half of the "S" of the centred "SPECTRUM SCOPE" title
+       (starts at x=104). "NR+NOTCH" is the longest name and fits 8 chars exactly. */
+    snprintf(field, sizeof(field), "%-8s", lm_dsp_tag_name());
     if (!force && strcmp(field, lm_dsp_tag_sig) == 0) return;
     snprintf(lm_dsp_tag_sig, sizeof(lm_dsp_tag_sig), "%s", field);
     /* v136: moved right (x=44) - the tuning step is shown at the left end of the title band */
@@ -7796,11 +7805,14 @@ static void lm_overlay_reset(void)
 
 /* ---- hooks called from ui_driver.c (physical keys / encoders) ---- */
 
+static bool lm_fsel_busy(void);     /* v139: frequency-list overlay up (struct fsel is declared below) */
+
 /* physical BW key (short or long): open/toggle the BW window on the modern main screen */
 bool UiModern_KeyBW(void)
 {
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return false;
     if (lovl.kind == LM_OVL_SWR) return true;
+    if (lm_fsel_busy()) return true;                  /* v139: frequency list overlay open: swallow the key */
     lm_win_open(LM_WIN_BW);
     return true;
 }
@@ -7810,6 +7822,7 @@ bool UiModern_KeyDSP(void)
 {
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return false;
     if (lovl.kind == LM_OVL_SWR) return true;
+    if (lm_fsel_busy()) return true;                  /* v139: frequency list overlay open: swallow the key */
     if (ts.dmod_mode == DEMOD_FM) return true;
     lm_win_open(LM_WIN_DSP);
     return true;
@@ -7826,6 +7839,7 @@ void UiModern_EncoderTurned(uint8_t enc)
 {
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
     if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR) return;
+    if (lm_fsel_busy()) return;                       /* v139: no VOL/RFG popup over the frequency list */
     lm_encpop_show(enc);
 }
 
@@ -8460,6 +8474,10 @@ static void lm_button_action(int i, bool long_press)
     case LM_BA_FT8LOG:      /* full FT8 page, list/log view */
         lm_ft8main_open_page(false);
         break;
+    case LM_BA_FT8EXIT:     /* v139: leave the main-screen FT8 view (stop the decoder, normal
+                               spectrum/waterfall back, the row returns to the single "FT8" pill) */
+        lm_ft8main_toggle();
+        break;
     case LM_BA_CWTUNE:  /* CW TUNE / SNAP: zero-beat snap, same as the classic F2 key */
         UiDriver_TriggerSnap();
         break;
@@ -8619,6 +8637,12 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
     const int px = (int)hr_x, py = (int)hr_y;
     if (px < 0 || py < 0 || px >= LM_W || py >= LM_H) return;
 
+    /* v139: FT8/FT4 frequency chooser overlay opened from the FT8 main view (tap on the
+       frequency row): the list owns the touch; closing/applying it repaints the main screen */
+    if (lm.screen == LM_SCREEN_MAIN && lm_fsel_busy()) {
+        if (lm_fsel_touch(px, py)) lm_fsel_redraw_owner();
+        return;
+    }
     /* main-screen overlays (v131): SWR sweep / BW / DSP window own the touch while they are up */
     if (lm.screen == LM_SCREEN_MAIN && lm_overlay_touch(px, py, long_press)) return;
 
@@ -8750,6 +8774,12 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
     /* frequency block: the frequency row 42..67 ends right above the title band (69) - the old
        chip rows 69..99 are gone since v131 */
     if (py >= LM_FREQ_Y && py < (int)lm_title_y()) {
+        /* v139: FT8 main view on: a tap on the frequency number opens the FT8 / FT4 frequency
+           list (the mode pill at the right end keeps its own tap zone) */
+        if (lmfm.on && !long_press && px < LM_PILL_HIT_X0) {
+            lm_ft8main_fsel_open();
+            return;
+        }
         /* mode pill (right end of the frequency row): tap = mode chooser page, long press =
            next applicable mode directly */
         if (!is_splitmode() && px >= LM_PILL_HIT_X0) {
@@ -8858,6 +8888,11 @@ static struct {
     lm_fsel_get_t get;
     void   (*apply)(uint8_t arg, uint8_t arg2);
 } fsel;
+
+static bool lm_fsel_busy(void)
+{
+    return fsel.active != 0;
+}
 
 static uint16_t lm_fsel_btn_x(int i)
 {
@@ -10471,6 +10506,14 @@ static void lm_ft8_open_fsel(void)
     lm_fsel_draw();
 }
 
+/* v139: the same FT8 / FT4 frequency list opened from the main-screen FT8 view (tap on the
+   frequency row); the owner redraw of the overlay returns to the main screen (lmfm.on) */
+static void lm_ft8main_fsel_open(void)
+{
+    lm_fsel_open(LM_SCREEN_MAIN, "FT8 / FT4 FREQUENCIES", LM_FT8_BAND_N * 2, lm_ft8_fs_get, lm_ft8_fs_apply);
+    lm_fsel_draw();
+}
+
 static void lm_ft8_select(const ft8_msg_t* m)
 {
     lmf.sel = *m;
@@ -10587,17 +10630,19 @@ static void lm_ft8_tick(void)
  **   FT8 / FT4 ON THE MAIN SCREEN (v137): enabled by the "FT8" pill of the non-CW bottom
  **   row; the spectrum area (81..210) shows the FT8 view like the reference photo:
  **     y 81..100   audio spectrum 0..2.5 kHz (Ft8_RxSpectrum) with grid lines
- **     y 101..108  scale labels (0.5k 1.0k 1.5k 2.0k 2.5k)
- **     y 109..124  waterfall (16 rows, Ft8_RxRenderWfRow)
+ **     y 101..124  waterfall (24 rows, Ft8_RxRenderWfRow) in the SAME blue palette as the
+ **                 main waterfall (v139, like the photo); the scale labels (0.5k .. 2.5k)
+ **                 are overlaid transparently on its bottom 8 rows
  **     y 125..132  table header: UTC dB DT Freq Message
  **     y 134..207  7 decode rows: country flag, UTC (slot start from the slot clock),
  **                 dB, DT, Freq, message text (CQ green, newest bright, older faded)
  **   Bottom pills: FT8/FT4 | HOLD/CLR | MAP | MY INFO | LOG (the FT8 page buttons).
+ **   v139: tapping the frequency number opens the FT8 / FT4 frequency list (fsel overlay).
  ** ===================================================================================== */
 #define LM_FM_SPEC_H    20
 #define LM_FM_SPEC_Y    (lm_spec_y())                  /* 81 */
-#define LM_FM_WF_Y      (LM_FM_SPEC_Y + LM_FM_SPEC_H + 8)   /* 109: after the 8 px scale labels */
-#define LM_FM_WF_H      16
+#define LM_FM_WF_Y      (LM_FM_SPEC_Y + LM_FM_SPEC_H)  /* 101: waterfall right under the spectrum */
+#define LM_FM_WF_H      24                             /* includes the 8 label rows at the bottom */
 #define LM_FM_HDR_Y     (LM_FM_WF_Y + LM_FM_WF_H)      /* 125 */
 #define LM_FM_ROW_Y0    (LM_FM_HDR_Y + 9)              /* 134 */
 #define LM_FM_ROW_STEP  11
@@ -10633,10 +10678,36 @@ static uint32_t lm_ft8main_table_hash(int n)
     return hs;
 }
 
-/* audio spectrum (20 px) + scale labels (8 px) + waterfall (16 rows) of the FT8 main view */
+/* transparent text over a row buffer: only the glyph pixels are written, the rest of the row
+   (the waterfall) shows through between the characters - used for the audio scale labels
+   overlaid on the bottom of the FT8 main waterfall, like in the reference photo */
+static void lm_rowbuf_text_over(uint16_t* row, int x0, int j, const char* s, uint16_t fg, const sFONT* cf)
+{
+    if (row == NULL || s == NULL || cf == NULL || cf->table == NULL || cf->BitCount != 1) return;
+    if (cf->Width > 8 || j < 0 || j >= (int)cf->Height) return;
+    const uint8_t* ch = (const uint8_t*)cf->table;
+    const int adv = (cf->Width == 8 && cf->Height == 8) ? 7 : (int)cf->Width;
+    for (int i = 0; s[i] != 0; i++) {
+        unsigned char sym = (unsigned char)s[i];
+        if (sym < 0x20U || sym >= (unsigned)cf->maxCode) sym = ' ';
+        const uint8_t bits = ch[(uint32_t)(sym - 32U) * (uint32_t)cf->Height + (uint32_t)j];
+        const int gx = x0 + i * adv;
+        for (int c = 0; c < (int)cf->Width; c++) {
+            const int x = gx + c;
+            if (x >= 0 && x < LM_W && ((bits >> (7 - c)) & 1U)) row[x] = fg;
+        }
+    }
+}
+
+/* audio spectrum (20 px) + waterfall (24 rows, the scale labels overlaid on its bottom 8 rows)
+   of the FT8 main view.
+   v139: the waterfall uses the SAME blue weak-signal palette as the main-screen waterfall
+   (lm_palette_get()->wf: black -> blue -> cyan -> yellow -> white, like the photo), not the
+   indigo/violet palette of the FT8 page; the audio spectrum plot is drawn like the main
+   scope (grid + trace colour by height from the current scope palette + body fill). */
 static void lm_ft8main_spec_wf(void)
 {
-    lm_ft8_pal_init();
+    const lm_pal_t* pal = lm_palette_get();
     const int w = LM_FT8_SPEC_W;          /* 310, x = 5..314 (same buffers as the page) */
     const int x0 = 5;
     const int ph = LM_FM_SPEC_H;
@@ -10649,49 +10720,56 @@ static void lm_ft8main_spec_wf(void)
     }
     static const uint16_t hz[5] = { 500, 1000, 1500, 2000, 2500 };
     static const char* const hl[5] = { "0.5k", "1.0k", "1.5k", "2.0k", "2.5k" };
-    const uint16_t body = lm_blend565(LM_COL_CYAN, LM_COL_SPECBG, 2);
     const sFONT* tiny = UiLcdHy28_Font(HH_F_TINY);
+    /* ---- spectrum plot: main-scope look (dark background, grid, trace by height, body fill) */
     hh_begin();
-    UiLcdHy28_BulkPixel_OpenWrite((uint16_t)x0, (uint16_t)w, (uint16_t)LM_FM_SPEC_Y, (uint16_t)(ph + 8));
-    for (int j = 0; j < ph + 8; j++) {
+    UiLcdHy28_BulkPixel_OpenWrite((uint16_t)x0, (uint16_t)w, (uint16_t)LM_FM_SPEC_Y, (uint16_t)ph);
+    for (int j = 0; j < ph; j++) {
         uint16_t* row = lm_rowbuf;
-        for (int k = 0; k < w; k++) row[k] = LM_COL_SPECBG;
-        if (j < ph) {
-            for (int i = 0; i < 5; i++) {
-                const int gx = (int)(((uint32_t)(hz[i] - 200u) * (uint32_t)w) / 2600u);
-                if (gx >= 0 && gx < w) row[gx] = LM_COL_GRID;
-            }
-            for (int k = 0; k < w; k++) {
-                const int top = (ph - 1) - (int)lm_ft8_spec_h[k];
-                if (j >= top) {
-                    const uint8_t a = lm_ft8_spec_a[k];
-                    if (a == 0) row[k] = LM_COL_SPECBG;
-                    else if (j == top) row[k] = ((int)lm_ft8_spec_h[k] * 5 >= ph * 3) ? LM_COL_VALUE : LM_COL_CYAN;
-                    else if (j == ph - 1) row[k] = LM_COL_CYAN;
-                    else row[k] = body;
-                }
-            }
-        } else if (tiny != NULL) {
-            const int jr = j - ph;
-            for (int i = 0; i < 5; i++) {
-                const int gx = (int)(((uint32_t)(hz[i] - 200u) * (uint32_t)w) / 2600u);
-                const int tw = (int)strlen(hl[i]) * 7 + 1;
-                int lx = gx - tw / 2;
-                if (lx < 6) lx = 6;
-                if (lx + tw > w - 2) lx = w - 2 - tw;
-                lm_rowbuf_text(row, lx, jr, hl[i], LM_COL_LABEL, LM_COL_SPECBG, tiny);
+        const uint16_t fill = pal->weak ? 0 : lm_scope_body_col(pal, j, ph);
+        bool hgrid = false;
+        for (int k = 1; k < 6; k++) {                  /* horizontal grid lines, like the main scope */
+            const int gy = (ph * k) / 6;
+            if (gy > 0 && gy < ph && gy == j) hgrid = true;
+        }
+        for (int k = 0; k < w; k++) row[k] = hgrid ? pal->grid : pal->bg;
+        for (int i = 0; i < 5; i++) {
+            const int gx = (int)(((uint32_t)(hz[i] - 200u) * (uint32_t)w) / 2600u);
+            if (gx >= 0 && gx < w) row[gx] = pal->grid;
+        }
+        for (int k = 0; k < w; k++) {
+            const int h = (int)lm_ft8_spec_h[k];
+            const int top = (ph - 1) - h;
+            if (h > 0 && j >= top) {
+                const uint16_t col = lm_scope_trace_col(pal, (h * 100) / ph);
+                if (j == top) row[k] = col;
+                else if (pal->weak) row[k] = hh_lerp565(pal->bodybase, col, pal->body_k ? pal->body_k : 120);
+                else row[k] = fill;
             }
         }
         UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)w);
     }
     UiLcdHy28_BulkPixel_CloseWrite();
     hh_end();
+    /* ---- waterfall: same blue palette as the main waterfall; labels over its bottom rows */
     {
         const int wz = w, rows = LM_FM_WF_H;
+        const int lab0 = rows - 8;                 /* the 8 label rows at the bottom */
         hh_begin();
         UiLcdHy28_BulkPixel_OpenWrite((uint16_t)x0, (uint16_t)wz, (uint16_t)LM_FM_WF_Y, (uint16_t)rows);
         for (int j = 0; j < rows; j++) {
-            Ft8_RxRenderWfRow(lm_rowbuf, wz, j, rows, lm_ft8_pal);
+            Ft8_RxRenderWfRow(lm_rowbuf, wz, j, rows, pal->wf);
+            if (j >= lab0 && tiny != NULL) {
+                const int jr = j - lab0;
+                for (int i = 0; i < 5; i++) {
+                    const int gx = (int)(((uint32_t)(hz[i] - 200u) * (uint32_t)wz) / 2600u);
+                    const int tw = (int)strlen(hl[i]) * 7 + 1;
+                    int lx = gx - tw / 2;
+                    if (lx < 6) lx = 6;
+                    if (lx + tw > wz - 2) lx = wz - 2 - tw;
+                    lm_rowbuf_text_over(lm_rowbuf, lx, jr, hl[i], LM_COL_TEXT, tiny);
+                }
+            }
             UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, (uint32_t)wz);
         }
         UiLcdHy28_BulkPixel_CloseWrite();
@@ -10774,6 +10852,7 @@ static void lm_ft8main_draw(void)
 {
     if (!lmfm.on) return;
     if (lm_overlay_active()) return;
+    if (fsel.active) return;                   /* v139: FT8/FT4 frequency list overlay on top */
     if (!Ft8_RxActive()) {                     /* another page stopped the receiver: restart it */
         Ft8_RxStart();
         lm_ft8_force_usb_12k();
@@ -17275,6 +17354,13 @@ static void lm_fsel_redraw_owner(void)
     case LM_SCREEN_FT8:
         lm_ft8_draw_all();
         break;
+    case LM_SCREEN_MAIN:                    /* v139: FT8/FT4 frequency list opened from the FT8 main view */
+        if (lmfm.on) {
+            lmfm.wf_sig = 0xFFFFFFFFu;
+            lmfm.tab_sig[0] = 0;
+            lm_draw_all();
+        }
+        break;
     case LM_SCREEN_SSTV:
         lm_sstv_static();
         lms.freq_sig[0] = 0;
@@ -17693,6 +17779,12 @@ void UiModern_Tick(void)
         return;
     }
     lm_overlay_tick();                 /* v131 overlays: popup expiry, pending VFO steps, SWR sweep */
+    if (fsel.active) {
+        /* v139: FT8/FT4 frequency list overlay on top of the FT8 main view: keep the decoder
+           running (audio drained, slots decoded) but do not paint the main screen under it */
+        if (lmfm.on) lm_ftx_rx_service();
+        return;
+    }
     uint32_t now = ts.sysclock;
     /* poll on every pass: lm_refresh_spectrum() only compares cheap signatures and draws when the
        engine produced a new scope frame / waterfall line. The old 40 ms gate (>= 4 sysclock ticks)
