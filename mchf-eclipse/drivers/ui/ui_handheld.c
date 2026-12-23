@@ -7069,8 +7069,8 @@ static void lm_draw_buttons(bool force)
        in CW mode, exactly like the reference photo;
      - DSP window (physical DSP key): NR / A-NOTCH / NOTCH / PEAK - tap a row = switch that DSP
        function on/off, the encoders adjust the value of the selected row;
-     - SWR SWEEP page (tile menu): 9 points across +/-80 kHz around the dial (20 kHz step),
-       transmitting the tune carrier for 350 ms per point.
+     - SWR SWEEP page (tile menu, v140: line graph): 17 points across +/-80 kHz around the dial
+       (10 kHz step), transmitting the tune carrier for 350 ms per point (~6 s in band).
    While an overlay covers the spectrum area the scope/waterfall refresh is frozen and the
    middle area is repainted when it closes. */
 
@@ -7080,7 +7080,8 @@ static void lm_draw_buttons(bool force)
 #define LM_OVL_SWR    3
 #define LM_WIN_BW     1
 #define LM_WIN_DSP    2
-#define LM_SWR_PTS    9
+#define LM_SWR_PTS    17     /* v140: 17 points x 10 kHz = +/-80 kHz (was 9 x 20 kHz): finer graph */
+#define LM_SWR_STEP   10000u /* Hz between sweep points */
 
 #define LM_WIN_X      40
 #define LM_WIN_W      240
@@ -7574,7 +7575,7 @@ static void lm_swr_start(void)
     memset(lovl.sw_val, 0, sizeof(lovl.sw_val));
     const uint32_t base = ((df.tune_new + 5000u) / 10000u) * 10000u;
     for (int i = 0; i < LM_SWR_PTS; i++) {
-        int32_t f = (int32_t)base + (i - 4) * 20000;
+        int32_t f = (int32_t)base + (i - LM_SWR_PTS / 2) * (int32_t)LM_SWR_STEP;
         if (f < 100000) f = 100000;
         lovl.sw_freq[i] = (uint32_t)f;
     }
@@ -7630,6 +7631,8 @@ static void lm_swr_tick(void)
     }
     lovl.sw_val[i] = v;
     lovl.sw_valid[i] = ok ? 1 : 0;
+    /* v140: best point tracked live so the graph highlights it while the sweep runs */
+    if (ok && (lovl.sw_best == 0xFF || v < lovl.sw_val[lovl.sw_best])) lovl.sw_best = (uint8_t)i;
     int j = -1;
     for (int k = i + 1; k < LM_SWR_PTS; k++) {
         if (lm_swr_in_band(lovl.sw_freq[k])) { j = k; break; }
@@ -7651,6 +7654,23 @@ static void lm_swr_tick(void)
     df.tune_new = lovl.sw_freq[j];
     lovl.sw_t0 = now;
     lm_swr_draw();
+}
+
+/* v140: SWR sweep GRAPH helpers. lm_swr_y maps an SWR value (x100) to a pixel row: 1.0 sits on
+   the base line, 5.0 on the top grid line (values above 5.0 are clamped to the top).
+   lm_swr_col gives the curve/point colour: green <= 1.5, yellow <= 2.5, red above. */
+static int lm_swr_y(uint16_t v, uint16_t base, uint16_t top)
+{
+    if (v <= 100u) return (int)base;
+    int y = (int)base - (int)(((uint32_t)(v - 100u) * (uint32_t)(base - top) + 200u) / 400u);
+    if (y < (int)top) y = (int)top;
+    if (y > (int)base) y = (int)base;
+    return y;
+}
+
+static uint16_t lm_swr_col(const lm_cols_t* C, uint16_t v)
+{
+    return (v <= 150u) ? C->green : ((v <= 250u) ? C->yellow : C->red);
 }
 
 static void lm_swr_draw(void)
@@ -7678,7 +7698,7 @@ static void lm_swr_draw(void)
     }
     if (lovl.sw_running) {
         const uint32_t f = lovl.sw_freq[lovl.sw_idx];
-        snprintf(st, sizeof(st), "MEASURING %lu.%03lu MHz (%u/9)", (unsigned long)(f / 1000000u), (unsigned long)((f / 1000u) % 1000u), (unsigned)(lovl.sw_idx + 1));
+        snprintf(st, sizeof(st), "MEASURING %lu.%03lu MHz (%u/%u)", (unsigned long)(f / 1000000u), (unsigned long)((f / 1000u) % 1000u), (unsigned)(lovl.sw_idx + 1), (unsigned)LM_SWR_PTS);
     } else if (lovl.sw_best != 0xFF) {
         const uint32_t f = lovl.sw_freq[lovl.sw_best];
         const uint16_t v = lovl.sw_val[lovl.sw_best];
@@ -7687,43 +7707,123 @@ static void lm_swr_draw(void)
         snprintf(st, sizeof(st), "NO READING (LOW POWER)");
     }
     lm_text_c(x, (uint16_t)(y + 19), w, st, C->text, C->card, HH_F_TINY);
-    /* chart: 9 slots x 33 px, values row above the bars, frequency labels under slots 0/4/8 */
-    const uint16_t slot_w = 33;
-    const uint16_t cx0 = (uint16_t)(x + (w - LM_SWR_PTS * slot_w) / 2);
-    const uint16_t vy = (uint16_t)(y + 34);
-    const uint16_t base = (uint16_t)(y + h - 16);
-    const uint16_t top = (uint16_t)(vy + 12);
-    const uint16_t chh = (uint16_t)(base - top);
-    lm_fill((uint16_t)(x + 6), base, (uint16_t)(w - 12), 1, C->rulbrd);
+    /* v140: SWR sweep GRAPH (line chart, antenna-analyser style) instead of the bar chart:
+       x = frequency (17 samples, 10 kHz apart = 160 kHz span), y = SWR from 1.0 (base line) to
+       5.0 (top grid line) with grid lines at 1.0/1.5/2.0/2.5/3.0/4.0/5.0 labelled at the left.
+       Valid samples are joined by a 2 px line coloured by SWR (green/yellow/red), drawn as 3x3
+       markers (best point 5x5 amber + its SWR value above it); samples outside the ham band
+       are skipped (gap in the curve, never transmitted on); frequency labels under the axis
+       every 4th sample (40 kHz: -80/-40/0/+40/+80 kHz). The whole chart is composed row by row
+       in ONE bulk window (no big stack arrays). */
+    const uint16_t px0 = (uint16_t)(x + 26);              /* y axis (room left for the SWR labels) */
+    const uint16_t px1 = (uint16_t)(x + w - 24);          /* last sample column (room for its label) */
+    const uint16_t ptop = (uint16_t)(y + 42);             /* SWR 5.0 grid line (10 px for labels above) */
+    const uint16_t base = (uint16_t)(y + h - 16);         /* SWR 1.0 axis line */
+    const uint16_t gy0 = (uint16_t)(y + 29);              /* bulk window top row */
+    const uint16_t gy1 = (uint16_t)(base + 10);           /* bulk window bottom row (inclusive) */
+    static const uint8_t tick_v[7] = { 10, 15, 20, 25, 30, 40, 50 };     /* SWR x10 */
+    static const char* const tick_s[7] = { "1.0", "1.5", "2.0", "2.5", "3.0", "4.0", "5.0" };
+    int xi[LM_SWR_PTS], yi[LM_SWR_PTS];
     for (int i = 0; i < LM_SWR_PTS; i++) {
-        const uint16_t sx = (uint16_t)(cx0 + i * slot_w);
-        const uint16_t cxm = (uint16_t)(sx + slot_w / 2);
-        char t[8];
-        uint16_t vc = C->dimtxt;
-        if (lovl.sw_valid[i] || i < (int)lovl.sw_idx || !lovl.sw_running) {
-            if (lovl.sw_valid[i] && lovl.sw_val[i] > 0) {
-                const uint16_t v = lovl.sw_val[i];
-                snprintf(t, sizeof(t), "%u.%u", (unsigned)(v / 100u), (unsigned)((v % 100u) / 10u));
-                vc = (lovl.sw_best == (uint8_t)i) ? C->value : C->text;
-                const uint16_t col = (v <= 150u) ? C->green : ((v <= 250u) ? C->yellow : C->red);
-                int bh = (int)((float)(v - 100u) * (float)chh / 250.0f + 0.5f);
-                if (bh < 2) bh = 2;
-                if (bh > (int)chh) bh = (int)chh;
-                lm_fill((uint16_t)(cxm - 7), (uint16_t)(base - bh), 14, (uint16_t)bh, col);
-            } else {
-                snprintf(t, sizeof(t), "---");
-            }
-        } else {
-            t[0] = 0;
-        }
-        if (t[0]) lm_text_c((uint16_t)(sx), vy, slot_w, t, vc, C->card, HH_F_TINY);
-        if (i == 0 || i == 4 || i == 8) {
-            char fl[12];
-            const uint32_t f = lovl.sw_freq[i];
-            snprintf(fl, sizeof(fl), "%lu.%03lu", (unsigned long)(f / 1000000u), (unsigned long)((f / 1000u) % 1000u));
-            lm_text_c((uint16_t)(cxm - 22), (uint16_t)(base + 2), 44, fl, C->label, C->card, HH_F_TINY);
-        }
+        xi[i] = (int)px0 + (i * (int)(px1 - px0) + 4) / 8;
+        yi[i] = (lovl.sw_valid[i] && lovl.sw_val[i] > 0) ? lm_swr_y(lovl.sw_val[i], base, ptop) : -1;
     }
+    const sFONT* tiny = UiLcdHy28_Font(HH_F_TINY);
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite(x, w, gy0, (uint16_t)(gy1 - gy0 + 1));
+    for (uint16_t ay = gy0; ay <= gy1; ay++) {
+        uint16_t* row = lm_rowbuf;
+        const int yj = (int)ay;
+        for (uint16_t k = 0; k < w; k++) row[k] = C->card;
+        if (ay <= base) {
+            /* horizontal grid lines of the SWR scale (1.0 = the base line itself) */
+            for (int t = 0; t < 7; t++) {
+                if (yj == lm_swr_y((uint16_t)(tick_v[t] * 10), base, ptop)) {
+                    const uint16_t gc = (t == 0) ? C->label : C->rulbrd;
+                    for (int cx = (int)px0 - x; cx <= (int)px1 - x; cx++) row[cx] = gc;
+                }
+            }
+            /* y axis (left) and x axis (bottom) */
+            if (ay >= ptop) row[(int)px0 - x] = C->label;
+            if (ay == base) {
+                for (int cx = (int)px0 - x; cx <= (int)px1 - x; cx++) row[cx] = C->label;
+            }
+            /* curve: 2 px interpolated line between neighbouring valid samples */
+            for (int i = 0; i + 1 < LM_SWR_PTS; i++) {
+                if (yi[i] < 0 || yi[i + 1] < 0) continue;
+                const int xa = xi[i], xb = xi[i + 1];
+                const int ya = yi[i], yb = yi[i + 1];
+                for (int cx = xa + 1; cx < xb; cx++) {
+                    const int yv = ya + ((yb - ya) * (cx - xa) + (xb - xa) / 2) / (xb - xa);
+                    if (yj == yv || yj == yv + 1) {
+                        const int vv = (int)lovl.sw_val[i] +
+                                       (((int)lovl.sw_val[i + 1] - (int)lovl.sw_val[i]) * (cx - xa) + (xb - xa) / 2) / (xb - xa);
+                        row[cx - x] = lm_swr_col(C, (vv < 100) ? 100u : (uint16_t)vv);
+                    }
+                }
+            }
+            /* sample markers: 3x3, the best point 5x5 amber */
+            for (int i = 0; i < LM_SWR_PTS; i++) {
+                if (yi[i] < 0) continue;
+                const bool best = (lovl.sw_best == (uint8_t)i);
+                const int half = best ? 2 : 1;
+                if (yj < yi[i] - half || yj > yi[i] + half) continue;
+                const uint16_t mc = best ? C->value : lm_swr_col(C, lovl.sw_val[i]);
+                for (int cx = xi[i] - half; cx <= xi[i] + half; cx++) {
+                    if (cx >= (int)px0 && cx <= (int)px1) row[cx - x] = mc;
+                }
+            }
+        }
+        if (tiny != NULL) {
+            /* SWR scale labels (right aligned to the y axis) */
+            for (int t = 0; t < 7; t++) {
+                const int ly = lm_swr_y((uint16_t)(tick_v[t] * 10), base, ptop) - 4;
+                const int j = yj - ly;
+                if (j >= 0 && j < 8) {
+                    const int lx = (int)px0 - 3 - (int)lm_text_w(tick_s[t], HH_F_TINY);
+                    lm_rowbuf_text(row, lx - x, j, tick_s[t], C->label, C->card, tiny);
+                }
+            }
+            /* SWR value above the best point only (amber): with 17 samples (16 px apart) a
+               number on every point would overlap the neighbours; the y scale + the BEST line
+               give the values, the best point's number sits right on the marker */
+            if (lovl.sw_best != 0xFF && (int)lovl.sw_best < LM_SWR_PTS && yi[lovl.sw_best] >= 0) {
+                const int i = (int)lovl.sw_best;
+                const uint16_t v = lovl.sw_val[i];
+                char t[8];
+                snprintf(t, sizeof(t), "%u.%u", (unsigned)(v / 100u), (unsigned)((v % 100u) / 10u));
+                int ly = yi[i] - 11;
+                if (ly < (int)gy0) ly = (int)gy0;
+                const int j = yj - ly;
+                if (j >= 0 && j < 8) {
+                    const int tw = (int)lm_text_w(t, HH_F_TINY);
+                    int lx = xi[i] - tw / 2;
+                    if (lx < (int)x + 2) lx = (int)x + 2;
+                    if (lx + tw > (int)(x + w) - 2) lx = (int)(x + w) - 2 - tw;
+                    lm_rowbuf_text(row, lx - x, j, t, C->value, C->card, tiny);
+                }
+            }
+            /* frequency labels under the axis every 4th sample (40 kHz): -80/-40/0/+40/+80 kHz;
+               samples outside the ham band were never transmitted on and simply leave a gap */
+            for (int i = 0; i < LM_SWR_PTS; i += 4) {
+                char fl[12];
+                const uint32_t f = lovl.sw_freq[i];
+                snprintf(fl, sizeof(fl), "%lu.%03lu", (unsigned long)(f / 1000000u), (unsigned long)((f / 1000u) % 1000u));
+                const int ly = (int)base + 2;
+                const int j = yj - ly;
+                if (j >= 0 && j < 8) {
+                    const int tw = (int)lm_text_w(fl, HH_F_TINY);
+                    int lx = xi[i] - tw / 2;
+                    if (lx < (int)x + 2) lx = (int)x + 2;
+                    if (lx + tw > (int)(x + w) - 2) lx = (int)(x + w) - 2 - tw;
+                    lm_rowbuf_text(row, lx - x, j, fl, C->label, C->card, tiny);
+                }
+            }
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)w);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
 }
 
 /* ---------------------------------------------------- overlay plumbing */
@@ -11444,8 +11544,8 @@ static void lm_menu_draw_one_tile(uint16_t k, uint16_t idx)
                 lm_menu_tile(x, y, dis ? "TX OFF" : "TX ON", dis ? "DISABLED" : "ENABLED",
                              NULL, 0, dis ? 2 : csel);
             } else {
-                /* page 2: SWR SWEEP - 9 point antenna SWR survey across +/-80 kHz (v131) */
-                lm_menu_tile(x, y, "SWR SWEEP", "9 POINTS", NULL, 0, csel);
+                /* page 2: SWR SWEEP - 17 point antenna SWR survey across +/-80 kHz (v131, v140: 10 kHz step) */
+                lm_menu_tile(x, y, "SWR SWEEP", "17 POINTS", NULL, 0, csel);
             }
             return;
         }
