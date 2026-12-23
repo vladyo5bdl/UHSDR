@@ -40,6 +40,7 @@
 #include "audio_agc.h"
 #include "audio_nr.h"
 #include "cw_gen.h"
+#include "cw_decoder.h"
 #include "uhsdr_digi_buffer.h"
 #include "oscillator/soft_tcxo.h"
 #include "ui_spectrum.h"
@@ -235,7 +236,7 @@ typedef struct {
                                            4 instead of 8 frees 896 bytes of BSS for stack headroom
                                            (v118: stack vs newlib heap collision when the USB
                                            interrupt nests on the audio ISR) */
-#define HH3D_CLASSIC_MAXH   112         /* classic waterfall-only area is up to 104 px high (SPECTRUM_BIG) */
+#define HH3D_CLASSIC_MAXH   120         /* classic waterfall-only area is up to 104 px high (SPECTRUM_BIG); modern single view 116 px since v131 */
 
 static uint16_t hh_scope_hgt[HH_SPEC_W];
 static uint16_t hh_scope_tcol[HH_SPEC_W];
@@ -4169,7 +4170,7 @@ void UiHandheld_OnMenuExit(void)
 #define LM_BTN_NUM          5
 #define LM_SCOPE_H          52
 #define LM_RULER_H          14
-#define LM_WF_LINES_MAX     112      /* >= single-view waterfall height (101 px) */
+#define LM_WF_LINES_MAX     120      /* >= single-view waterfall height (116 px since v131) */
 
 /* screens of the modern renderer */
 #define LM_SCREEN_MAIN      0
@@ -4225,7 +4226,7 @@ typedef struct {
     uint16_t underline_x;           /* amber dynamic-tune underline x last drawn (0xFFFF = none) */
     char     freq_chars[12];        /* frequency digits last drawn (only changed digits redrawn) */
     char     band_seen[8];          /* band name last drawn next to the VFO label (0 = none yet) */
-    char     dec_shown[48];
+    char     dec_shown[160];        /* v131: also the CW DECODE panel signature */
     uint8_t  dec_show_seen;
     uint8_t  freq_n_seen;
     uint8_t  freq_sp_seen;
@@ -4283,15 +4284,27 @@ static uint8_t  lm_freq_k[12];
 static uint8_t  lm_freq_n;
 static uint16_t lm_mhz_x, lm_pill_x, lm_pill_w;
 static uint16_t lm_btn_x[LM_BTN_NUM];
-static const uint8_t lm_btn_w[LM_BTN_NUM] = { 42, 62, 46, 62, 90 };
+static uint8_t  lm_btn_wd_arr[LM_BTN_NUM];
 #define LM_BTN_Y_CL         212      /* classic style: smaller buttons, IC-7300-like (4 px bottom margin) */
 #define LM_BTN_H_CL         24
-static const uint8_t lm_btn_w_cl[LM_BTN_NUM] = { 42, 62, 46, 62, 90 };
-static const char* const lm_btn_txt_main[LM_BTN_NUM] = { "MENU", NULL, "SPLIT", "VFO A/B", "CW MESSAGES" };
+
+/* mode-dependent bottom pills (v131): the MENU pill is gone (the physical MENU key opens the tile
+   menu). CW mode: CW TUNE | WPM | SPLIT | VFO A/B | CW MESSAGES (exactly as requested; the old
+   MENU pill dropped, WPM added). Other modes (SSB/AM/FM): TUNE | SPLIT | VFO A/B. Widths follow
+   the labels (8x12 font, 8 px advance, 6 px padding); the spare width is shared evenly. */
+enum { LM_BA_CWTUNE = 0, LM_BA_WPM, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG, LM_BA_TUNE };
+static const char* const lm_btn_lab_cw[]  = { "CW TUNE", "WPM", "SPLIT", "VFO A/B", "CW MESSAGES" };
+static const uint8_t       lm_btn_act_cw[] = { LM_BA_CWTUNE, LM_BA_WPM, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG };
+static const char* const lm_btn_lab_oth[]  = { "TUNE", "SPLIT", "VFO A/B" };
+static const uint8_t       lm_btn_act_oth[] = { LM_BA_TUNE, LM_BA_SPLIT, LM_BA_VFO };
+static uint8_t lm_btn_cur_n;
+static uint8_t lm_btn_cur_act[LM_BTN_NUM];
+static char    lm_btn_cur_lab[LM_BTN_NUM][14];
+static char    lm_btn_row_sig[96];
 
 static uint16_t lm_btn_y(void) { return (ts.modern_ui_style != 0) ? LM_BTN_Y_CL : LM_BTN_Y; }
 static uint16_t lm_btn_h(void) { return (ts.modern_ui_style != 0) ? LM_BTN_H_CL : LM_BTN_H; }
-static uint8_t  lm_btn_wd(int i) { return (ts.modern_ui_style != 0) ? lm_btn_w_cl[i] : lm_btn_w[i]; }
+static uint8_t  lm_btn_wd(int i) { return lm_btn_wd_arr[(i >= 0 && i < LM_BTN_NUM) ? i : 0]; }
 
 /* ---- main-screen style palettes ----
    ts.modern_ui_style: 1 = dark slate-navy look (default: tinted surfaces, cyan labels, amber
@@ -4343,15 +4356,19 @@ static bool lm_style_blue(void)
     return ts.modern_ui_style != 0;
 }
 
-/* main-screen vertical geometry of the active style. The default slate-navy style: two rows of
-   15 px chips (69..83 and 85..99), title band 102..113, spectrum 114..210 (dual scope 43 px +
-   ruler 14 px + waterfall 40 px; the spectrum bottom follows the actual button row 212..235),
-   so the bigger chips of 22.12 cost 18 px of the old 115 px spectrum area. */
-static uint16_t lm_title_y(void)      { return lm_style_blue() ? 102 : LM_TITLE_Y; }
-static uint16_t lm_spec_y(void)       { return lm_style_blue() ? 114 : LM_SPEC_Y; }
+/* main-screen vertical geometry of the active style (v131: the two chip rows BW/STEP/AGC and
+   DSP/AFG/RFG/WPM are GONE - their functions moved to the physical keys and encoders with
+   on-screen popups - so the title band and the spectrum area start right under the frequency
+   row at y=69 and the freed 33 px went to the scope and the waterfall):
+   title band 69..80, spectrum 81..210 in the slate-navy style (dual: scope 62 px 81..142,
+   ruler 14 px 143..156, waterfall 54 px 157..210; single view 116 px + ruler at the bottom,
+   bottom follows the actual button row 212..235). */
+#define LM_SPEC_TOP          69      /* title band top = right below the frequency underline (66..67) */
+static uint16_t lm_title_y(void)      { return LM_SPEC_TOP; }
+static uint16_t lm_spec_y(void)       { return (uint16_t)(LM_SPEC_TOP + LM_TITLE_H); }     /* 81 */
 static uint16_t lm_spec_bottom(void)  { return (uint16_t)(lm_btn_y() - 1); }   /* exclusive */
-static uint16_t lm_scope_dual_h(void) { return lm_style_blue() ? 43 : LM_SCOPE_H; }
-static uint16_t lm_chips_bottom(void) { return lm_style_blue() ? (uint16_t)(LM_BC_R2_Y + LM_BC_H) : LM_TITLE_Y; }  /* exclusive */
+static uint16_t lm_scope_dual_h(void) { return lm_style_blue() ? 62 : 58; }
+static uint16_t lm_chips_bottom(void) { return LM_SPEC_TOP; }  /* exclusive (no chip rows any more) */
 
 /* palette for the drawing functions: the slate-navy style palette when the modern style is ON
    (main screen, popups, tile menu AND the top bar on the decoder pages, which all draw with the
@@ -4494,10 +4511,15 @@ static void lm_text_cf(uint16_t x, uint16_t y, const char* s, uint16_t fg, uint1
 
 /* forward declarations inside the modern renderer */
 static void lm_draw_freq_area(void);
-static void lm_draw_chips(void);
 static void lm_draw_middle_force(void);
 static void lm_refresh_periodic(void);
 static void lm_draw_all(void);
+static bool lm_overlay_active(void);
+static void lm_overlay_tick(void);
+static bool lm_overlay_touch(int px, int py, bool long_press);
+static void lm_overlay_reset(void);
+static void lm_encpop_show(uint8_t enc);
+static void lm_swr_start(void);
 static float32_t lm_center_shift(void);
 static void lm_menu_open(void);
 static void lm_menu_touch(int px, int py, bool long_press);
@@ -5673,469 +5695,6 @@ static void lm_draw_freq_area(void)
     }
 }
 
-/* ---------------------------------------------------------------- chips */
-
-/* filter path as the handheld FLT pill shows it ("<filter>/<path>", e.g. "500Hz/750Hz"), but
-   compact for the chip row: the "Hz" suffixes are dropped -> "500/750", "100/750", "2.7k/2.8k" */
-static void lm_filter_text(char* out, size_t n)
-{
-    char tmp[16];
-    hh_filter_name(tmp, sizeof(tmp));
-    size_t o = 0;
-    for (size_t i = 0; tmp[i] != 0 && o + 1 < n; ) {
-        if (tmp[i] == 'H' && tmp[i + 1] == 'z') {
-            i += 2;
-            continue;
-        }
-        out[o++] = tmp[i++];
-    }
-    out[o] = 0;
-    {
-        /* compact AM path name: "5.0k/AM/SAM" -> "5.0k/AM" so it always fits the fixed BW slot */
-        char* am = strstr(out, "/AM/SAM");
-        if (am != NULL) memmove(am + 3, am + 7, strlen(am + 7) + 1u);
-    }
-}
-
-/* short AGC suffix for the main screen chip ("AGC-F", "AGC-S", "AGC-M", ...) */
-static const char* lm_agc_name(void)
-{
-    switch (agc_wdsp_conf.mode) {
-    case 0: return "VL";
-    case 1: return "L";
-    case 2: return "S";
-    case 3: return "M";
-    case 4: return "F";
-    case 5: return "OFF";
-    default: return "?";
-    }
-}
-
-/* "LAB:value" of one encoder function (values from UiDriver_GetEncoderDisplay, trimmed) plus the
-   classic encoder display style (0 NORM, 1 CAROUSEL, 2 TUNE_NORM, 3 TUNE_CAROUSEL) */
-static void lm_enc_text(uint8_t enc, char* out, size_t n, uint8_t* style_out)
-{
-    char label[8], value[8];
-    uint8_t style = 0;
-    UiDriver_GetEncoderDisplay(enc, label, sizeof(label), value, sizeof(value), &style);
-    const char* vp = value;
-    while (*vp == ' ') vp++;
-    snprintf(out, n, "%s:%s", label, vp);
-    if (style_out != 0) *style_out = style;
-}
-
-static void lm_draw_chips_blue(const lm_cols_t* C);
-
-/* chips layout: shared between the drawing and the touch hit boxes */
-typedef struct {
-    char     bw[16];
-    char     step[10];
-    char     dsp[12];
-    const char* agc;
-    char     enc[3][14];
-    uint8_t  enc_style[3];
-    uint16_t bw_x, bw_val_x, bw_end;
-    uint16_t st_lbl_x, st_val_x, st_end;
-    uint8_t  st_show_label;
-    uint16_t agc_lbl_x, agc_val_x, agc_end;
-    uint16_t dsp_lbl_x, dsp_val_x, dsp_end;
-    uint16_t enc_x[3], enc_end[3];
-} lm_chips_t;
-
-static void lm_chips_layout(lm_chips_t* c)
-{
-    lm_filter_text(c->bw, sizeof(c->bw));
-    hh_step_text(c->step, sizeof(c->step));
-    hh_dsp_mode_name(c->dsp, sizeof(c->dsp));
-    c->agc = lm_agc_name();
-    for (int i = 0; i < 3; i++) lm_enc_text((uint8_t)i, c->enc[i], sizeof(c->enc[i]), &c->enc_style[i]);
-
-    /* row 1: "BW:<val>"  gap  "STEP:<val>" */
-    uint16_t x = 6;
-    c->bw_x = x;
-    c->bw_val_x = (uint16_t)(x + 21);
-    c->bw_end = (uint16_t)(c->bw_val_x + lm_text_w(c->bw, HH_F_TINY));
-    x = (uint16_t)(c->bw_end + 10);
-    c->st_lbl_x = x;
-    c->st_show_label = 1;
-    uint16_t st_val_w = lm_text_w(c->step, HH_F_TINY);
-    c->st_val_x = (uint16_t)(x + 35);
-    if (c->st_val_x + st_val_w > 314) {
-        c->st_show_label = 0;
-        c->st_val_x = x;
-    }
-    c->st_end = (uint16_t)(c->st_val_x + st_val_w);
-
-    /* row 2 left: "AGC:<val>"  gap  "DSP:<val>" */
-    c->agc_lbl_x = 6;
-    uint16_t agc_val_w = lm_text_w(c->agc, HH_F_TINY);
-    uint16_t dsp_val_w = lm_text_w(c->dsp, HH_F_TINY);
-    c->agc_val_x = (uint16_t)(c->agc_lbl_x + 28);
-    c->agc_end = (uint16_t)(c->agc_val_x + agc_val_w);
-    c->dsp_lbl_x = (uint16_t)(c->agc_end + 6);
-    c->dsp_val_x = (uint16_t)(c->dsp_lbl_x + 28);
-    c->dsp_end = (uint16_t)(c->dsp_val_x + dsp_val_w);
-    if (c->dsp_lbl_x >= 314) { c->dsp_lbl_x = 0; c->dsp_val_x = 0; c->dsp_end = 0; }
-
-    /* row 2 right: encoder values "AFG:17  RFG:15  WPM:15" right aligned at 314 */
-    uint16_t avail = (uint16_t)(314 - (c->dsp_end + 4));
-    int gap = 5;
-    int total = 0;
-    for (int i = 0; i < 3; i++) total += (int)lm_text_w(c->enc[i], HH_F_TINY);
-    total += 2 * gap;
-    if ((int)avail < total) { gap = 2; total = total - 6 - 2; }
-    if ((int)avail < total) {
-        /* compact: 3-letter labels max ("AFG:17") */
-        for (int i = 0; i < 3; i++) {
-            if (strlen(c->enc[i]) > 6) c->enc[i][6] = 0;
-        }
-        total = 0;
-        for (int i = 0; i < 3; i++) total += (int)lm_text_w(c->enc[i], HH_F_TINY);
-        total += 2 * gap;
-    }
-    int ex = 314 - total;
-    if (ex < (int)c->dsp_end + 4) ex = (int)c->dsp_end + 4;
-    for (int i = 0; i < 3; i++) {
-        c->enc_x[i] = (uint16_t)ex;
-        ex += (int)lm_text_w(c->enc[i], HH_F_TINY) + gap;
-        c->enc_end[i] = (uint16_t)(ex - gap);
-        if (c->enc_end[i] > 314) c->enc_end[i] = 314;
-    }
-}
-
-static void lm_chips_invalidate_sigs(void)
-{
-    lm.bw_sig[0] = 0; lm.st_sig[0] = 0; lm.agc_sig[0] = 0; lm.dsp_sig[0] = 0;
-    lm.encsig[0][0] = 0; lm.encsig[1][0] = 0; lm.encsig[2][0] = 0;
-    lm.enc_grp_sig[0] = 0;
-    lm.bchip_valid = 0;
-    lm.enc_has_last = 0;
-    lm.chip_rects_valid = 0;
-}
-
-/* clear the union of the previous and the new rectangle of a chip (one bulk window) */
-static void lm_chips_clear_rect(uint16_t nx0, uint16_t nx1, uint16_t y, uint16_t h,
-                                uint16_t* px0, uint16_t* px1)
-{
-    const lm_cols_t* C = lm_cols_main();
-    uint16_t x0 = nx0, x1 = nx1;
-    if (lm.chip_rects_valid) {
-        if (*px0 < x0) x0 = *px0;
-        if (*px1 > x1) x1 = *px1;
-    }
-    if (x0 > 0) x0--;
-    if (x1 < LM_W - 1) x1++;
-    if (x1 >= LM_W) x1 = (uint16_t)(LM_W - 1);
-    hh_begin();
-    lm_fill(x0, y, (uint16_t)(x1 - x0 + 1), h, C->bg);
-    hh_end();
-    *px0 = nx0;
-    *px1 = nx1;
-}
-
-/* chips row: every chip (BW, STEP, AGC, DSP and the three encoder function cells AFG/RFG/WPM)
-   has its own signature and previous rectangle - only what changed is cleared (with ONE bulk
-   fill of just that chip) and redrawn, so selecting a chip / turning an encoder does not flash
-   the whole row. Encoder cells are highlighted like the old left card: solid amber pill while
-   the encoder is in the tune/assign state (long press, then turning that encoder selects any
-   function), dimmed value while in carousel state. */
-static void lm_draw_chips(void)
-{
-    const lm_cols_t* C = lm_cols_main();
-    if (C == &lm_cols_blue) { lm_draw_chips_blue(C); return; }
-    lm_chips_t c;
-    lm_chips_layout(&c);
-    const bool cflt = hh.cflt;
-    const bool bw_lit = cflt || (lm.chip_lit == LM_CHIP_BW);
-    const bool agc_lit = (lm.chip_lit == LM_CHIP_AGC);
-    const bool dsp_lit = (lm.chip_lit == LM_CHIP_DSP);
-    char sig[32];
-
-    /* --- row 1: BW (lit = solid amber pill) --- */
-    snprintf(sig, sizeof(sig), "%s|%d", c.bw, bw_lit ? 1 : 0);
-    if (strcmp(sig, lm.bw_sig) != 0) {
-        snprintf(lm.bw_sig, sizeof(lm.bw_sig), "%s", sig);
-        lm_chips_clear_rect((uint16_t)(c.bw_x - 2), (uint16_t)(c.bw_end + 2), 68, 10, &lm.bw_rx0, &lm.bw_rx1);
-        if (bw_lit) {
-            lm_round_panel((uint16_t)(c.bw_x - 2), 68, (uint16_t)(c.bw_end - c.bw_x + 4), 10, 3,
-                           C->value, C->value, C->bg);
-        }
-        const uint16_t lbg = bw_lit ? C->value : C->bg;
-        const uint16_t lfg = bw_lit ? C->bg : C->label;
-        const uint16_t vfg = bw_lit ? C->bg : C->text;
-        lm_text(c.bw_x, LM_CHIP1_Y, "BW:", lfg, lbg, HH_F_TINY);
-        lm_text(c.bw_val_x, LM_CHIP1_Y, c.bw, vfg, lbg, HH_F_TINY);
-    }
-
-    /* --- row 1: STEP --- */
-    snprintf(sig, sizeof(sig), "%s|%u", c.step, (unsigned)c.st_show_label);
-    if (strcmp(sig, lm.st_sig) != 0) {
-        snprintf(lm.st_sig, sizeof(lm.st_sig), "%s", sig);
-        uint16_t nx0 = c.st_show_label ? c.st_lbl_x : c.st_val_x;
-        lm_chips_clear_rect(nx0, c.st_end, 68, 10, &lm.st_rx0, &lm.st_rx1);
-        if (c.st_show_label) lm_text(c.st_lbl_x, LM_CHIP1_Y, "STEP:", C->label, C->bg, HH_F_TINY);
-        lm_text(c.st_val_x, LM_CHIP1_Y, c.step, C->text, C->bg, HH_F_TINY);
-    }
-
-    /* --- row 2: AGC --- */
-    snprintf(sig, sizeof(sig), "%s|%d", c.agc, agc_lit ? 1 : 0);
-    if (strcmp(sig, lm.agc_sig) != 0) {
-        snprintf(lm.agc_sig, sizeof(lm.agc_sig), "%s", sig);
-        lm_chips_clear_rect((uint16_t)(c.agc_lbl_x - 2), (uint16_t)(c.agc_end + 2), 78, 10, &lm.agc_rx0, &lm.agc_rx1);
-        if (agc_lit) {
-            lm_round_panel((uint16_t)(c.agc_lbl_x - 2), 78, (uint16_t)(c.agc_end - c.agc_lbl_x + 4), 10, 3,
-                           C->value, C->value, C->bg);
-        }
-        const uint16_t lbg = agc_lit ? C->value : C->bg;
-        const uint16_t lfg = agc_lit ? C->bg : C->label;
-        const uint16_t vfg = agc_lit ? C->bg : ((agc_wdsp_conf.mode == 5) ? C->red : C->text);
-        lm_text(c.agc_lbl_x, LM_CHIP2_Y, "AGC-", lfg, lbg, HH_F_TINY);
-        lm_text(c.agc_val_x, LM_CHIP2_Y, c.agc, vfg, lbg, HH_F_TINY);
-    }
-
-    /* --- row 2: DSP --- */
-    if (c.dsp_end > 0) {
-        snprintf(sig, sizeof(sig), "%s|%d", c.dsp, dsp_lit ? 1 : 0);
-        if (strcmp(sig, lm.dsp_sig) != 0) {
-            snprintf(lm.dsp_sig, sizeof(lm.dsp_sig), "%s", sig);
-            lm_chips_clear_rect((uint16_t)(c.dsp_lbl_x - 2), (uint16_t)(c.dsp_end + 2), 78, 10, &lm.dsp_rx0, &lm.dsp_rx1);
-            if (dsp_lit) {
-                lm_round_panel((uint16_t)(c.dsp_lbl_x - 2), 78, (uint16_t)(c.dsp_end - c.dsp_lbl_x + 4), 10, 3,
-                               C->value, C->value, C->bg);
-            }
-            const uint16_t lbg = dsp_lit ? C->value : C->bg;
-            const uint16_t lfg = dsp_lit ? C->bg : C->label;
-            const uint16_t vfg = dsp_lit ? C->bg : C->text;
-            lm_text(c.dsp_lbl_x, LM_CHIP2_Y, "DSP:", lfg, lbg, HH_F_TINY);
-            lm_text(c.dsp_val_x, LM_CHIP2_Y, c.dsp, vfg, lbg, HH_F_TINY);
-        }
-    }
-
-    /* --- row 2 right: encoder functions AFG / RFG / WPM (customizable, like the old left card) --- */
-    {
-        char gs[64];
-        if (c.enc_x[0] < 314) {
-            int p = snprintf(gs, sizeof(gs), "%s,%d|%s,%d|%s,%d|%u",
-                             c.enc[0], (int)c.enc_style[0], c.enc[1], (int)c.enc_style[1],
-                             c.enc[2], (int)c.enc_style[2], (unsigned)c.enc_x[0]);
-            (void)p;
-        } else {
-            gs[0] = 0;
-        }
-        if (strcmp(gs, lm.enc_grp_sig) != 0) {
-            snprintf(lm.enc_grp_sig, sizeof(lm.enc_grp_sig), "%s", gs);
-            uint8_t lens[3];
-            for (int i = 0; i < 3; i++) lens[i] = (uint8_t)strlen(c.enc[i]);
-            /* same positions, styles and text lengths -> glyphs can be overwritten in place
-               (opaque bg) without clearing the band first = zero flicker while turning an
-               encoder; otherwise clear only the union of the old and new encoder area */
-            const bool same_layout = lm.enc_has_last && lm.chip_rects_valid &&
-                lm.enc_last_x[0] == c.enc_x[0] && lm.enc_last_x[1] == c.enc_x[1] && lm.enc_last_x[2] == c.enc_x[2] &&
-                lm.enc_last_style[0] == c.enc_style[0] && lm.enc_last_style[1] == c.enc_style[1] && lm.enc_last_style[2] == c.enc_style[2] &&
-                lm.enc_last_len[0] == lens[0] && lm.enc_last_len[1] == lens[1] && lm.enc_last_len[2] == lens[2];
-            if (!same_layout) {
-                uint16_t nx0 = (c.enc_x[0] < 314) ? c.enc_x[0] : 314;
-                uint16_t x0 = nx0;
-                if (lm.chip_rects_valid && lm.enc_rx0 < x0) x0 = lm.enc_rx0;
-                if (x0 > 0) x0--;
-                if (x0 < 314) {
-                    hh_begin();
-                    lm_fill(x0, 78, (uint16_t)(314 - x0 + 1), 10, C->bg);
-                    hh_end();
-                }
-                lm.enc_rx0 = nx0;
-            }
-            for (int i = 0; i < 3; i++) { lm.enc_last_x[i] = c.enc_x[i]; lm.enc_last_style[i] = c.enc_style[i]; lm.enc_last_len[i] = lens[i]; }
-            lm.enc_has_last = 1;
-            for (int i = 0; i < 3; i++) {
-                if (c.enc_x[i] >= 314) continue;
-                const char* s = c.enc[i];
-                const char* colon = strchr(s, ':');
-                const uint8_t st = c.enc_style[i];
-                if (st >= 2) {
-                    /* tune/assign state: solid amber pill, dark text */
-                    uint16_t tw = lm_text_w(s, HH_F_TINY);
-                    lm_round_panel((uint16_t)(c.enc_x[i] - 2), 78, (uint16_t)(tw + 4), 10, 3,
-                                   C->value, C->value, C->bg);
-                    lm_text(c.enc_x[i], LM_CHIP2_Y, s, C->bg, C->value, HH_F_TINY);
-                } else if (colon != 0) {
-                    char lab[8];
-                    size_t ll = (size_t)(colon - s);
-                    if (ll > sizeof(lab) - 1) ll = sizeof(lab) - 1;
-                    memcpy(lab, s, ll);
-                    lab[ll] = 0;
-                    lm_text(c.enc_x[i], LM_CHIP2_Y, lab, C->label, C->bg, HH_F_TINY);
-                    lm_text((uint16_t)(c.enc_x[i] + ll * lm_adv(HH_F_TINY)), LM_CHIP2_Y, colon,
-                            (st == 1) ? C->dimtxt : C->text, C->bg, HH_F_TINY);
-                } else {
-                    lm_text(c.enc_x[i], LM_CHIP2_Y, s, C->label, C->bg, HH_F_TINY);
-                }
-            }
-        }
-    }
-    lm.chip_rects_valid = 1;
-}
-
-/* ---- classic style: info chips as framed cells on ONE row ----
-   BW / STEP / AGC-F / DSP / AFG / RFG / WPM as small framed cells (12 px high, 1 px border,
-   dark grey fill) with the slightly taller condensed 4x8 font; a selected chip (tap flash on
-   BW / STEP / AGC / DSP, custom filter mode on BW, encoder tune/assign state) is filled amber
-   with dark text; carousel values are dimmed. Whole row redrawn when any state changes. */
-static const char* lm_agc_full_name(void)
-{
-    switch (agc_wdsp_conf.mode) {
-    case 0: return "VLONG";
-    case 1: return "LONG";
-    case 2: return "SLOW";
-    case 3: return "MED";
-    case 4: return "FAST";
-    case 5: return "OFF";
-    default: return "?";
-    }
-}
-
-typedef struct {
-    char     lbl[7][10];
-    char     val[7][16];
-    uint8_t  enc_style[3];
-    uint16_t x[7], y[7], w[7], lx[7], vx[7], end[7];
-} lm_bchips_t;
-
-/* fixed chip slots in characters (label+value): the slot widths never depend on the current
-   text, so the pills never move when the step / filter / encoder value changes. A value
-   longer than its slot is cropped (encoder labels are compacted first). */
-static const uint8_t lm_bchip_cap[7] = { 12, 10, 7, 12, 7, 7, 7 };
-
-/* one chip row (chips i0 .. i0+n-1) on row y: pill widths are proportional to the slot sizes
-   and fill the full LM_BC_X0..LM_BC_X1 width, the last chip takes the rounding remainder.
-   Text is the standard 8x8 font (advance 7 px) centred in the pill. */
-static void lm_bchips_row(lm_bchips_t* c, int i0, int n, uint16_t y)
-{
-    int sum = 0;
-    for (int k = 0; k < n; k++) sum += (int)lm_bchip_cap[i0 + k];
-    const int avail = (LM_BC_X1 - LM_BC_X0) - (n - 1) * LM_BC_GAP;
-    const int adv = (int)lm_adv(HH_F_TINY);            /* 7 px */
-    int x = LM_BC_X0;
-    for (int k = 0; k < n; k++) {
-        const int i = i0 + k;
-        const int cap = (int)lm_bchip_cap[i];
-        const int w = (k == n - 1) ? (LM_BC_X1 - x) : (avail * cap / sum);
-        int ll = (int)strlen(c->lbl[i]);
-        int vl = (int)strlen(c->val[i]);
-        if (i >= 4 && ll > 4 && (ll + vl) > cap) {         /* compact encoder label e.g. NTCH: -> NTC: */
-            c->lbl[i][3] = ':';
-            c->lbl[i][4] = 0;
-            ll = (int)strlen(c->lbl[i]);
-        }
-        if (ll + vl > cap) {                               /* crop the value to the fixed slot */
-            if (cap - ll < 0) { ll = cap; c->lbl[i][ll] = 0; }
-            c->val[i][cap - ll] = 0;
-            vl = (int)strlen(c->val[i]);
-        }
-        const int tw = (ll + vl) * adv - 1;                /* 8 px glyphs, 7 px advance */
-        int extra = (w - tw) / 2;                          /* centre label+value inside the pill */
-        if (extra < 3) extra = 3;
-        c->x[i] = (uint16_t)x;
-        c->y[i] = y;
-        c->w[i] = (uint16_t)w;
-        c->lx[i] = (uint16_t)(x + extra);
-        c->vx[i] = (uint16_t)(x + extra + ll * adv);
-        c->end[i] = (uint16_t)(x + w);
-        x = (int)c->end[i] + LM_BC_GAP;
-    }
-}
-
-static void lm_bchips_layout(lm_bchips_t* c)
-{
-    memset(c, 0, sizeof(*c));
-    char bw[16], step[10], dsp[12], agc[8];
-    lm_filter_text(bw, sizeof(bw));
-    hh_step_text(step, sizeof(step));
-    hh_dsp_mode_name(dsp, sizeof(dsp));
-    snprintf(agc, sizeof(agc), "%s", lm_agc_name());     /* AGC-F / AGC-S / AGC-M / AGC-L / AGC-VL / AGC-OFF */
-    snprintf(c->lbl[0], sizeof(c->lbl[0]), "BW:");
-    snprintf(c->val[0], sizeof(c->val[0]), "%s", bw);
-    snprintf(c->lbl[1], sizeof(c->lbl[1]), "STEP:");
-    snprintf(c->val[1], sizeof(c->val[1]), "%s", step);
-    snprintf(c->lbl[2], sizeof(c->lbl[2]), "AGC-");
-    snprintf(c->val[2], sizeof(c->val[2]), "%s", agc);
-    snprintf(c->lbl[3], sizeof(c->lbl[3]), "DSP:");
-    snprintf(c->val[3], sizeof(c->val[3]), "%s", dsp);
-    for (int i = 0; i < 3; i++) {
-        char enc[14];
-        lm_enc_text((uint8_t)i, enc, sizeof(enc), &c->enc_style[i]);
-        const char* col = strchr(enc, ':');
-        if (col != NULL) {
-            size_t ll = (size_t)(col - enc) + 1u;
-            if (ll > sizeof(c->lbl[4]) - 1) ll = sizeof(c->lbl[4]) - 1;
-            memcpy(c->lbl[4 + i], enc, ll);
-            c->lbl[4 + i][ll] = 0;
-            snprintf(c->val[4 + i], sizeof(c->val[4 + i]), "%s", col + 1);
-        } else {
-            snprintf(c->lbl[4 + i], sizeof(c->lbl[4 + i]), "%s", enc);
-        }
-    }
-    lm_bchips_row(c, 0, 3, LM_BC_R1_Y);                 /* row 1: BW, STEP, AGC */
-    lm_bchips_row(c, 3, 4, LM_BC_R2_Y);                 /* row 2: DSP, AFG, RFG, WPM */
-}
-
-/* one classic-blue chip (framed pill + 8x8 label/value) composed row by row and written in ONE
-   bulk window - the chip is replaced atomically, without clearing the whole chip row */
-static void lm_bchip_draw(const lm_cols_t* C, const lm_bchips_t* c, int i, bool is_lit)
-{
-    const uint16_t bx = c->x[i], bw = c->w[i], by = c->y[i];
-    const uint16_t brd = is_lit ? C->value : C->cardbrd;
-    const uint16_t fil = is_lit ? C->value : C->card;
-    const uint16_t lfg = is_lit ? C->bg : C->label;
-    uint16_t vfg = is_lit ? C->bg : C->text;
-    if (i == 2 && !is_lit && agc_wdsp_conf.mode == 5) vfg = C->red;
-    if (i >= 4 && !is_lit && c->enc_style[i - 4] == 1) vfg = C->dimtxt;
-    hh_begin();
-    UiLcdHy28_BulkPixel_OpenWrite(bx, bw, by, LM_BC_H);
-    for (int j = 0; j < LM_BC_H; j++) {
-        uint16_t* row = lm_rowbuf;
-        for (int k = 0; k < (int)bw; k++) row[k] = fil;
-        lm_row_pill(row, (int)bw, 0, 0, (int)bw, LM_BC_H, LM_BC_R, j, brd, fil, C->bg);
-        lm_row_text_font(row, (int)bw, (int)c->lx[i] - (int)bx, LM_BC_TY, j, c->lbl[i], lfg, fil, HH_F_TINY);
-        lm_row_text_font(row, (int)bw, (int)c->vx[i] - (int)bx, LM_BC_TY, j, c->val[i], vfg, fil, HH_F_TINY);
-        UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)bw);
-    }
-    UiLcdHy28_BulkPixel_CloseWrite();
-    hh_end();
-}
-
-/* classic style: info chips as framed pills on TWO rows (row 1: BW STEP AGC, row 2: DSP AFG RFG
-   WPM). Every chip has its own signature; only the chip that changed is redrawn (one atomic
-   bulk window per chip), so turning the encoders (AFG/RFG/WPM change at encoder speed) or
-   toggling a chip never flashes the whole row. */
-static void lm_draw_chips_blue(const lm_cols_t* C)
-{
-    lm_bchips_t c;
-    lm_bchips_layout(&c);
-    const bool cflt = hh.cflt;
-    const bool lit[4] = {
-        cflt || lm.chip_lit == LM_CHIP_BW,
-        lm.chip_lit == LM_CHIP_STEP,
-        lm.chip_lit == LM_CHIP_AGC,
-        lm.chip_lit == LM_CHIP_DSP
-    };
-    for (int i = 0; i < 7; i++) {
-        const bool is_lit = (i < 4) ? lit[i]
-            : ((c.enc_style[i - 4] >= 2) || (lm.chip_lit == (uint8_t)(LM_CHIP_ENC0 + (i - 4))));
-        char sig[36];
-        snprintf(sig, sizeof(sig), "%s|%s|%d|%d|%d", c.lbl[i], c.val[i], is_lit ? 1 : 0,
-                 (i == 2 && agc_wdsp_conf.mode == 5) ? 1 : 0,
-                 (i >= 4) ? (int)c.enc_style[i - 4] : 0);
-        uint32_t h = 2166136261u;
-        for (const char* p = sig; *p != 0; p++) h = (h ^ (uint8_t)*p) * 16777619u;
-        if (h == 0) h = 1;
-        if ((lm.bchip_valid & (1u << i)) && lm.bchip_sig[i] == h) continue;
-        lm.bchip_valid = (uint8_t)(lm.bchip_valid | (1u << i));
-        lm.bchip_sig[i] = h;
-        lm_bchip_draw(C, &c, i, is_lit);
-    }
-}
-
 /* ------------------------------------------------------ spectrum & waterfall */
 
 typedef struct {
@@ -6182,6 +5741,151 @@ static bool lm_decoder_active(void)
     return (ts.dmod_mode == DEMOD_CW && ts.cw_decoder_enable) || (ts.dmod_mode == DEMOD_DIGI);
 }
 
+/* ---- CW DECODE panel (v131, reference photo 2): in CW with the decoder enabled the waterfall
+   area (or the bottom of the scope when no waterfall is shown) is replaced by a "CW DECODE"
+   window: title, RX chip, SPEED: NN WPM + level bar, and the decoded text on two big lines.
+   A tap on the panel collapses it to the old thin overlay strip; a tap on the strip expands it
+   again. DEMOD_DIGI keeps the thin strip as before. */
+#define LM_CWDEC_H          54
+static uint8_t lm_cwdec_collapsed;
+
+static bool lm_cwdec_panel_on(void)
+{
+    return (ts.dmod_mode == DEMOD_CW) && (ts.cw_decoder_enable != 0) && !lm_cwdec_collapsed && !UiHandheld_3DModeActive();
+}
+
+/* decoder state for change detection: 0 off, 1 thin strip, 2 CW DECODE panel */
+static uint8_t lm_dec_state(void)
+{
+    if (!lm_decoder_active()) return 0;
+    return lm_cwdec_panel_on() ? 2 : 1;
+}
+
+/* thin decoder strip active (everything except the CW panel) */
+static bool lm_dec_strip_on(void)
+{
+    return lm_decoder_active() && !lm_cwdec_panel_on();
+}
+
+/* area taken by the CW DECODE panel: the waterfall box, or the bottom LM_CWDEC_H rows of the
+   scope-only view (the ruler stays below the scope) */
+static void lm_cwdec_rect(const lm_specgeom_t* g, uint16_t* y, uint16_t* h)
+{
+    if (g->wf_on) {
+        *y = g->wfall_y;
+        *h = g->wfall_h;
+    } else {
+        *y = (uint16_t)(g->scope_y + g->scope_h - LM_CWDEC_H);
+        *h = LM_CWDEC_H;
+    }
+}
+
+/* last up to n-1 characters of the decoder text (thread safe snapshot, like lm_decoder_text) */
+static void lm_cwdec_tail(char* out, size_t n, uint32_t* gen)
+{
+    out[0] = 0;
+    if (gen != NULL) *gen = 0;
+    const char* txt = UiDriver_TextMsgGet();
+    if (txt == NULL) return;
+    char snap[MSG_BUFFER_SIZE];
+    size_t i;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    for (i = 0; i < sizeof(snap) - 1; i++) {
+        char c = txt[i];
+        if (c == 0) break;
+        snap[i] = c;
+    }
+    snap[i] = 0;
+    if (gen != NULL) *gen = UiDriver_TextMsgGetGen();
+    __set_PRIMASK(primask);
+    const int len = (int)strlen(snap);
+    const int maxc = (int)n - 1;
+    const char* st = (len > maxc) ? (snap + (len - maxc)) : snap;
+    snprintf(out, n, "%s", st);
+}
+
+/* signature of the panel content (text, speed, level bar, RX): drives the redraw */
+static void lm_cwdec_sig(char* sig, size_t n)
+{
+    char t[80];
+    uint32_t gen = 0;
+    lm_cwdec_tail(t, sizeof(t), &gen);
+    int lit;
+    if (ts.txrx_mode == TRX_MODE_TX) lit = 10;
+    else lit = ((int)lm_sm_pos(sm.s_count) * 10 + 500) / 1000;
+    if (lit < 0) lit = 0;
+    if (lit > 10) lit = 10;
+    snprintf(sig, n, "%u|%u|%d|%s", (unsigned)cw_decoder_config.speed, (unsigned)lit, (ts.txrx_mode == TRX_MODE_TX) ? 1 : 0, t);
+}
+
+/* two padded 37-char lines (opaque 8x12 cells) from the tail text: a short text sits left
+   aligned on the bottom line (line 1), the older 37 characters go to line 0; 74 chars tail */
+static void lm_cwdec_lines(char* l0, char* l1)
+{
+    char t[80];
+    lm_cwdec_tail(t, sizeof(t), NULL);
+    const int len = (int)strlen(t);
+    const int w = 37;
+    char top[80], bot[80];
+    if (len > w) {
+        const char* src = (len > 2 * w) ? (t + (len - 2 * w)) : t;
+        const int sl = (int)strlen(src);
+        const int cut = sl - w;                         /* bot = last w chars, top = the w before them */
+        snprintf(bot, sizeof(bot), "%s", src + cut);
+        snprintf(top, sizeof(top), "%.*s", cut, src);
+    } else {
+        top[0] = 0;
+        snprintf(bot, sizeof(bot), "%s", t);
+    }
+    snprintf(l0, w + 1, "%-37s", top);
+    snprintf(l1, w + 1, "%-37s", bot);
+}
+
+static void lm_draw_cwdec_panel(uint16_t y0, uint16_t h0)
+{
+    const lm_cols_t* C = lm_cols_main();
+    const uint16_t x = 6, w = LM_W - 12;
+    const uint16_t ph = LM_CWDEC_H;
+    const bool tx = (ts.txrx_mode == TRX_MODE_TX);
+    /* whole area first (covers the old waterfall / scope rows of that region) */
+    hh_begin();
+    lm_fill(0, y0, LM_W, h0, C->bg);
+    hh_end();
+    lm_round_panel(x, y0, w, ph, 6, C->cardbrd, C->card, C->bg);
+    /* title strip + title */
+    lm_fill((uint16_t)(x + 4), (uint16_t)(y0 + 2), (uint16_t)(w - 8), 14, C->title);
+    lm_text_c(x, (uint16_t)(y0 + 3), w, "CW DECODE", C->value, C->title, HH_F_SMALL);
+    /* info row: RX chip, SPEED: NN WPM, level bar */
+    lm_round_panel((uint16_t)(x + 6), (uint16_t)(y0 + 16), 28, 13, 3, C->green, C->card, C->card);
+    lm_text_c((uint16_t)(x + 6), (uint16_t)(y0 + 17), 28, "RX", C->text, C->card, HH_F_TINY);
+    {
+        char sp[24];
+        snprintf(sp, sizeof(sp), "SPEED: %uWPM", (unsigned)cw_decoder_config.speed);
+        const uint16_t bw = 88;                       /* 10 cells x 7 + 9 gaps x 2 */
+        const uint16_t bx = (uint16_t)(x + w - 6 - bw);
+        const uint16_t tx0 = (uint16_t)(x + 38), tx1 = (uint16_t)(bx - 4);
+        const uint16_t tw = (uint16_t)lm_text_w(sp, HH_F_SMALL);
+        const uint16_t sx = (tw < (tx1 - tx0)) ? (uint16_t)(tx0 + (tx1 - tx0 - tw) / 2) : tx0;
+        lm_text(sx, (uint16_t)(y0 + 17), sp, C->cyan, C->card, HH_F_SMALL);
+        int lit;
+        if (tx) lit = 10;
+        else lit = ((int)lm_sm_pos(sm.s_count) * 10 + 500) / 1000;
+        if (lit < 0) lit = 0;
+        if (lit > 10) lit = 10;
+        for (int i = 0; i < 10; i++) {
+            lm_fill((uint16_t)(bx + i * 9), (uint16_t)(y0 + 19), 7, 8, (i < lit) ? C->green : C->sep);
+        }
+    }
+    /* decoded text: two padded 37-char lines in the 8x12 font */
+    {
+        char l0[40], l1[40];
+        lm_cwdec_lines(l0, l1);
+        lm_text((uint16_t)(x + 5), (uint16_t)(y0 + 29), l0, C->text, C->card, HH_F_SMALL);
+        lm_text((uint16_t)(x + 5), (uint16_t)(y0 + 41), l1, C->text, C->card, HH_F_SMALL);
+    }
+}
+
 static uint16_t lm_decoder_y(const lm_specgeom_t* g)
 {
     if (g->wf_on) return (uint16_t)(g->wfall_y + g->wfall_h - LM_DEC_H);
@@ -6194,7 +5898,7 @@ static uint16_t lm_decoder_y(const lm_specgeom_t* g)
    black strip below the display instead. */
 static bool lm_dec_overlay_mode(const lm_specgeom_t* g)
 {
-    return lm_decoder_active() && g->wf_on && g->wfall_h >= LM_DEC_H &&
+    return lm_dec_strip_on() && g->wf_on && g->wfall_h >= LM_DEC_H &&
            ts.waterfall.speed != 0 && !UiHandheld_3DModeActive();
 }
 
@@ -7050,7 +6754,7 @@ static void lm_draw_middle_force(void)
     lm_specgeom_t g;
     lm_spec_geom(&g);
     lm_scope_hold_valid = 0;            /* full redraw: show the trace without smoothing lag */
-    lm.dec_show_seen = lm_decoder_active() ? 1 : 0;
+    lm.dec_show_seen = lm_dec_state();
     if (!hh_touch_calibrated()) {
         lm_draw_hint();
         return;
@@ -7072,17 +6776,24 @@ static void lm_draw_middle_force(void)
         lm_draw_ruler(true);
         return;
     }
-    const int dec_h = lm_decoder_active() ? LM_DEC_H : 0;
+    const int dec_h = lm_dec_strip_on() ? LM_DEC_H : 0;
     const bool dec_over = lm_dec_overlay_mode(&g);
+    const bool cwpan = lm_cwdec_panel_on();
     if (g.scope_on) {
         uint16_t sh = g.scope_h;
         if (dec_h && !g.wf_on) sh = (uint16_t)(sh - dec_h);
+        if (cwpan && !g.wf_on) sh = (uint16_t)(sh - LM_CWDEC_H);
         lm_draw_scope(g.scope_y, sh);
         if (dec_h && !g.wf_on) lm_draw_decoder((uint16_t)(g.scope_y + sh), true);
         lm.scope_sig = lm_scope_sig();
     }
     if (g.wf_on) {
-        if (dec_over) {
+        if (cwpan) {
+            /* v131: the CW DECODE panel replaces the waterfall box */
+            uint16_t py, ph;
+            lm_cwdec_rect(&g, &py, &ph);
+            lm_draw_cwdec_panel(py, ph);
+        } else if (dec_over) {
             /* full-height waterfall with the decoder text overlaid on its bottom rows */
             lm_draw_waterfall(g.wfall_y, g.wfall_h);
         } else {
@@ -7092,6 +6803,11 @@ static void lm_draw_middle_force(void)
             if (dec_h) lm_draw_decoder((uint16_t)(g.wfall_y + wh), true);
         }
         lm.wf_line_seen = sd.wfall_line;
+    } else if (cwpan) {
+        /* scope-only view: the CW DECODE panel takes the bottom LM_CWDEC_H rows of the scope */
+        uint16_t py, ph;
+        lm_cwdec_rect(&g, &py, &ph);
+        lm_draw_cwdec_panel(py, ph);
     }
     lm_draw_ruler(true);
 }
@@ -7099,20 +6815,27 @@ static void lm_draw_middle_force(void)
 static void lm_refresh_spectrum(void)
 {
     if (!hh_touch_calibrated()) return;
+    if (lm_overlay_active()) return;              /* popup/window over the spectrum: keep the frozen frame */
     lm_specgeom_t g;
     lm_spec_geom(&g);
-    const int dec_h = lm_decoder_active() ? LM_DEC_H : 0;
+    const int dec_h = lm_dec_strip_on() ? LM_DEC_H : 0;
     const bool dec_over = lm_dec_overlay_mode(&g);
+    const bool cwpan = lm_cwdec_panel_on();
     if (g.scope_on) {
         uint32_t ss = lm_scope_sig();
         if (ss != lm.scope_sig) {
             uint16_t sh = g.scope_h;
             if (dec_h && !g.wf_on) sh = (uint16_t)(sh - dec_h);
+            if (cwpan && !g.wf_on) sh = (uint16_t)(sh - LM_CWDEC_H);
             lm_draw_scope(g.scope_y, sh);
             lm.scope_sig = ss;
         }
     }
-    if (g.wf_on && sd.wfall_line != lm.wf_line_seen) {
+    if (cwpan) {
+        /* the CW DECODE panel covers the waterfall box: no waterfall rows to repaint here, the
+           panel itself is refreshed by lm_refresh_periodic when the text changes */
+        lm.wf_line_seen = sd.wfall_line;
+    } else if (g.wf_on && sd.wfall_line != lm.wf_line_seen) {
         if (dec_over) {
             lm_draw_waterfall(g.wfall_y, g.wfall_h);       /* includes the text overlay */
         } else {
@@ -7128,28 +6851,58 @@ static void lm_refresh_spectrum(void)
 
 static void lm_btn_layout(void)
 {
-    uint16_t total = 0;
-    for (int i = 0; i < LM_BTN_NUM; i++) total = (uint16_t)(total + lm_btn_wd(i));
-    total = (uint16_t)(total + 4 * (LM_BTN_NUM - 1));
-    uint16_t x = (uint16_t)((LM_W - total) / 2);
-    for (int i = 0; i < LM_BTN_NUM; i++) {
-        lm_btn_x[i] = x;
-        x = (uint16_t)(x + lm_btn_wd(i) + 4);
+    /* pick the label/action set of the current mode, compute the widths from the text
+       (8x12 font, 8 px advance, 6 px padding) and share the spare width evenly */
+    const bool cw = (ts.dmod_mode == DEMOD_CW);
+    const uint8_t n = cw ? (uint8_t)(sizeof(lm_btn_act_cw) / sizeof(lm_btn_act_cw[0]))
+                         : (uint8_t)(sizeof(lm_btn_act_oth) / sizeof(lm_btn_act_oth[0]));
+    lm_btn_cur_n = n;
+    uint16_t w[LM_BTN_NUM];
+    int sum = 0;
+    for (uint8_t i = 0; i < n; i++) {
+        snprintf(lm_btn_cur_lab[i], sizeof(lm_btn_cur_lab[i]), "%s",
+                 cw ? lm_btn_lab_cw[i] : lm_btn_lab_oth[i]);
+        lm_btn_cur_act[i] = cw ? lm_btn_act_cw[i] : lm_btn_act_oth[i];
+        w[i] = (uint16_t)(strlen(lm_btn_cur_lab[i]) * 8 + 6);
+        sum += (int)w[i];
+    }
+    const int x0 = 2, x1 = 318, gap = 4;
+    int avail = (x1 - x0) - (int)(n - 1) * gap;
+    if (sum > avail) {
+        /* too wide for one row: tighten the gaps, then let the text just clip at the borders */
+        int excess = sum - avail;
+        for (uint8_t i = 0; i < n && excess > 0; i++) {
+            int cut = (excess + (int)n - 1 - (int)i) / (int)n;
+            if (cut > (int)w[i] - 24) cut = (int)w[i] - 24;
+            if (cut > 0) { w[i] = (uint16_t)(w[i] - cut); excess -= cut; }
+        }
+    }
+    sum = 0;
+    for (uint8_t i = 0; i < n; i++) sum += (int)w[i];
+    avail = (x1 - x0) - (int)(n - 1) * gap;
+    int extra = avail - sum;
+    if (extra > 0) {
+        for (uint8_t i = 0; i < n; i++) w[i] = (uint16_t)(w[i] + extra / (int)n + ((i < (uint8_t)(extra % (int)n)) ? 1 : 0));
+    }
+    int x = x0;
+    for (uint8_t i = 0; i < n; i++) {
+        lm_btn_x[i] = (uint16_t)x;
+        lm_btn_wd_arr[i] = (uint8_t)w[i];
+        x += (int)w[i] + gap;
     }
 }
 
-/* buttons: MENU / CW TUNE / SPLIT / VFO A/B / CW MESSAGES. 2nd button = "CW TUNE"
-   (zero-beat snap) in every mode; lit (amber) while snap armed or split on. Each button is
-   drawn in ONE bulk window (rounded border+fill, lm_round_panel) and only the buttons whose
-   state changed are redrawn - pressing SPLIT/VFO or switching CW does not flash the whole
-   button row. The TUNE carrier and TX ON/OFF pills are in the tile menu (page 2). */
+/* mode-dependent bottom pills (see lm_btn_lab_cw / lm_btn_lab_oth). Lit (amber) states:
+   CW TUNE while snap is armed, TUNE while the tune carrier is on, SPLIT while split is on.
+   The whole row is wiped only when the set of buttons changes (mode switch CW <-> other) or
+   on a full redraw; single buttons redraw only when their lit state changes. */
 static void lm_draw_buttons(bool force)
 {
     const lm_cols_t* C = lm_cols_main();
     const bool cls = lm_style_blue();
     const bool snap_armed = sc.snap;
     const bool split_on = is_splitmode();
-    const bool cw = (ts.dmod_mode == DEMOD_CW);
+    const bool tune_on = (ts.tune != 0);
     const uint16_t y = lm_btn_y(), h = lm_btn_h();
     const uint8_t aux = lm_bcast_listening() ? 1u : 0u;
 
@@ -7172,6 +6925,15 @@ static void lm_draw_buttons(bool force)
     }
 
     lm_btn_layout();
+    /* row signature: button count + actions (changes on a CW <-> other mode switch) */
+    char rsig[96];
+    int p = snprintf(rsig, sizeof(rsig), "%u", (unsigned)lm_btn_cur_n);
+    for (uint8_t i = 0; i < lm_btn_cur_n && p < (int)sizeof(rsig) - 4; i++) p += snprintf(rsig + p, sizeof(rsig) - (size_t)p, "|%u", (unsigned)lm_btn_cur_act[i]);
+    if (strcmp(rsig, lm_btn_row_sig) != 0) {
+        snprintf(lm_btn_row_sig, sizeof(lm_btn_row_sig), "%s", rsig);
+        force = true;
+        memset(lm.btn_seen, 0xFF, sizeof(lm.btn_seen));
+    }
     if (force) {
         /* wipe the whole button row first: no leftovers from the STOP LISTEN pill, its tap
            flash or a button tap highlight can survive in the gaps between the buttons */
@@ -7179,18 +6941,691 @@ static void lm_draw_buttons(bool force)
         lm_fill(0, y, LM_W, h, C->bg);
         hh_end();
     }
-    for (int i = 0; i < LM_BTN_NUM; i++) {
+    for (uint8_t i = 0; i < lm_btn_cur_n; i++) {
         const uint16_t x = lm_btn_x[i], w = lm_btn_wd(i);
-        const char* label = (i == 1) ? "CW TUNE" : lm_btn_txt_main[i];   /* CW TUNE in every mode */
-        const bool lit = (i == 1 && snap_armed) || (i == 2 && split_on);
-        const uint8_t seen = (uint8_t)((lit ? 1u : 0u) | (cw ? 2u : 0u));
+        const uint8_t a = lm_btn_cur_act[i];
+        const bool lit = (a == LM_BA_CWTUNE && snap_armed) || (a == LM_BA_SPLIT && split_on) ||
+                         (a == LM_BA_TUNE && tune_on);
+        const uint8_t seen = (uint8_t)((lit ? 1u : 0u) | (cls ? 2u : 0u));
         if (!force && seen == lm.btn_seen[i]) continue;
         lm.btn_seen[i] = seen;
         uint16_t brd = lit ? C->value : C->btnbrd;
         uint16_t txt = lit ? C->value : C->btntxt;
         lm_round_panel(x, y, w, h, cls ? 4 : 6, brd, C->btn, C->bg);
-        lm_text_c(x, (uint16_t)(y + (h - 12) / 2), w, label, txt, C->btn, HH_F_SMALL);
+        lm_text_c(x, (uint16_t)(y + (h - 12) / 2), w, lm_btn_cur_lab[i], txt, C->btn, HH_F_SMALL);
     }
+}
+
+/* ======================================================== main-screen overlays (v131)
+   The two chip rows of the main screen are gone (v131): the encoders keep their fixed roles
+   (AF = volume, RF = RF gain, RIT = WPM) and the functions of the old pills are reached through
+   the physical keys and encoders, with popups drawn over the spectrum area:
+     - encoder popup: "VOL 12" / "RFG 15" / "WPM 22" appears while a small encoder is turned and
+       fades after ~1.2 s (the CW-window look: rounded card, label left, amber value in a dark
+       inset box);
+     - BW window (physical BW key, short or long): BW (+ SIDETONE in CW) - the row title is "CW"
+       in CW mode, exactly like the reference photo;
+     - DSP window (physical DSP key): NR / A-NOTCH / NOTCH / PEAK - tap a row = switch that DSP
+       function on/off, the encoders adjust the value of the selected row;
+     - SWR SWEEP page (tile menu): 9 points across +/-80 kHz around the dial (20 kHz step),
+       transmitting the tune carrier for 350 ms per point.
+   While an overlay covers the spectrum area the scope/waterfall refresh is frozen and the
+   middle area is repainted when it closes. */
+
+#define LM_OVL_NONE   0
+#define LM_OVL_ENCPOP 1
+#define LM_OVL_WIN    2
+#define LM_OVL_SWR    3
+#define LM_WIN_BW     1
+#define LM_WIN_DSP    2
+#define LM_SWR_PTS    9
+
+#define LM_WIN_X      40
+#define LM_WIN_W      240
+#define LM_WIN_TH     16      /* title strip height */
+#define LM_WIN_RH     23      /* row height */
+#define LM_WIN_RG     4       /* gap between rows */
+#define LM_WIN_PAD    5
+
+typedef struct {
+    char     lab[12];
+    char     val[10];
+    char     unit[6];
+    uint8_t  active;
+} lm_wrow_t;
+
+typedef struct {
+    uint8_t  kind;                 /* LM_OVL_* */
+    /* encoder popup */
+    uint8_t  ep_enc;
+    uint32_t ep_tick;
+    char     ep_lab[8], ep_val[10];
+    /* window */
+    uint8_t  win_kind;             /* LM_WIN_* */
+    uint8_t  win_sel;
+    uint8_t  win_rows_seen;
+    char     win_sig[128];         /* content last drawn (change detection while the window is up) */
+    /* SWR sweep */
+    uint8_t  sw_running;
+    uint8_t  sw_idx;
+    uint8_t  sw_best;              /* 0xFF = none */
+    uint8_t  sw_err;               /* 0 none, 1 TX busy, 2 TX disabled, 3 SAM, 4 not a ham band */
+    uint8_t  sw_valid[LM_SWR_PTS];
+    uint16_t sw_val[LM_SWR_PTS];   /* SWR x 100, 0 = no reading */
+    uint32_t sw_freq[LM_SWR_PTS];
+    uint32_t sw_t0, sw_guard;
+    uint32_t sw_orig;              /* dial frequency before the sweep (restored at the end) */
+    /* VFO encoder detents collected in the audio ISR while a window is open */
+    volatile int16_t pend_vfo;
+    volatile uint8_t pend_dirty;
+} lm_ovl_t;
+static lm_ovl_t lovl;
+
+static bool lm_overlay_active(void)
+{
+    return lovl.kind != LM_OVL_NONE;
+}
+
+/* ---------------------------------------------------- encoder popup (VOL/RFG/WPM) */
+
+static void lm_encpop_draw(void)
+{
+    const lm_cols_t* C = lm_cols_main();
+    const uint16_t w = 150, h = 40;
+    const uint16_t x = (uint16_t)((LM_W - w) / 2), y = (uint16_t)(lm_spec_y() + 10);
+    const uint16_t vbw = 66, vbh = (uint16_t)(h - 12);
+    const uint16_t vx = (uint16_t)(x + w - 6 - vbw), vy = (uint16_t)(y + 6);
+    lm_round_panel(x, y, w, h, 6, C->cardbrd, C->card, C->bg);
+    lm_text((uint16_t)(x + 12), (uint16_t)(y + (h - 12) / 2), lovl.ep_lab, C->label, C->card, HH_F_SMALL);
+    lm_round_panel(vx, vy, vbw, vbh, 4, C->sep, C->bg, C->card);
+    lm_text_c(vx, (uint16_t)(vy + (vbh - 12) / 2), vbw, lovl.ep_val, C->value, C->bg, HH_F_SMALL);
+}
+
+/* show the popup for encoder enc (0..2): the fixed roles AF = volume, RF = RF gain, RIT = WPM;
+   what is displayed comes from the classic encoder display (label + value), with AFG renamed
+   to VOL so the operator sees "VOL 12" as requested */
+static void lm_encpop_show(uint8_t enc)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR) return;     /* a modal popup owns the screen */
+    if (enc > 2) return;
+    char lab[12], val[10];
+    uint8_t style = 0;
+    UiDriver_GetEncoderDisplay(enc, lab, sizeof(lab), val, sizeof(val), &style);
+    const char* vp = val;
+    while (*vp == ' ') vp++;
+    char lab2[8];
+    if (strcmp(lab, "AFG") == 0) snprintf(lab2, sizeof(lab2), "VOL");
+    else snprintf(lab2, sizeof(lab2), "%s", lab);
+    snprintf(lovl.ep_lab, sizeof(lovl.ep_lab), "%s", lab2);
+    snprintf(lovl.ep_val, sizeof(lovl.ep_val), "%s", vp);
+    lovl.ep_enc = enc;
+    lovl.ep_tick = ts.sysclock;
+    lovl.kind = LM_OVL_ENCPOP;
+    lm_encpop_draw();
+}
+
+/* ---------------------------------------------------- BW / DSP windows */
+
+static uint8_t lm_win_rows(lm_wrow_t* r)
+{
+    memset(r, 0, 4 * sizeof(*r));
+    if (lovl.win_kind == LM_WIN_BW) {
+        const char* names[2] = { NULL, NULL };
+        AudioFilter_GetNamesOfFilterPath(ts.filter_path, names);
+        const char* nm = (names[1] != NULL && names[1][0]) ? names[1] : ((names[0] != NULL) ? names[0] : "");
+        char num[10], unit[6];
+        num[0] = 0; unit[0] = 0;
+        const size_t l = strlen(nm);
+        if (l > 2 && nm[l - 2] == 'H' && nm[l - 1] == 'z') {
+            size_t k = l - 2; if (k > sizeof(num) - 1) k = sizeof(num) - 1;
+            memcpy(num, nm, k); num[k] = 0;
+            snprintf(unit, sizeof(unit), "Hz");
+        } else if (l > 1 && nm[l - 1] == 'k') {
+            size_t k = l - 1; if (k > sizeof(num) - 1) k = sizeof(num) - 1;
+            memcpy(num, nm, k); num[k] = 0;
+            snprintf(unit, sizeof(unit), "kHz");
+        } else {
+            snprintf(num, sizeof(num), "%s", nm);
+        }
+        snprintf(r[0].lab, sizeof(r[0].lab), "BW");
+        snprintf(r[0].val, sizeof(r[0].val), "%s", num);
+        snprintf(r[0].unit, sizeof(r[0].unit), "%s", unit);
+        r[0].active = 1;
+        if (ts.dmod_mode == DEMOD_CW) {
+            snprintf(r[1].lab, sizeof(r[1].lab), "SIDETONE");
+            snprintf(r[1].val, sizeof(r[1].val), "%lu", (unsigned long)ts.cw_sidetone_freq);
+            snprintf(r[1].unit, sizeof(r[1].unit), "Hz");
+            r[1].active = 1;
+            return 2;
+        }
+        return 1;
+    }
+    /* DSP window: NR (strength), A-NOTCH (auto notch on/off), NOTCH (manual notch frequency),
+       PEAK (peak filter frequency) - the four functions asked for, each with its real value */
+    const uint8_t m = ts.dsp.mode;
+    snprintf(r[0].lab, sizeof(r[0].lab), "NR");
+    snprintf(r[0].val, sizeof(r[0].val), "%u", (unsigned)ts.dsp.nr_strength);
+    r[0].active = (uint8_t)((m == DSP_SWITCH_NR || m == DSP_SWITCH_NR_AND_NOTCH) ? 1 : 0);
+    snprintf(r[1].lab, sizeof(r[1].lab), "A-NOTCH");
+    snprintf(r[1].val, sizeof(r[1].val), "%s", (m == DSP_SWITCH_NOTCH) ? "ON" : "OFF");
+    r[1].active = (uint8_t)((m == DSP_SWITCH_NOTCH) ? 1 : 0);
+    snprintf(r[2].lab, sizeof(r[2].lab), "NOTCH");
+    snprintf(r[2].val, sizeof(r[2].val), "%lu", (unsigned long)ts.dsp.notch_frequency);
+    snprintf(r[2].unit, sizeof(r[2].unit), "Hz");
+    r[2].active = (uint8_t)((m == DSP_SWITCH_NOTCH_MANUAL) ? 1 : 0);
+    snprintf(r[3].lab, sizeof(r[3].lab), "PEAK");
+    snprintf(r[3].val, sizeof(r[3].val), "%lu", (unsigned long)ts.dsp.peak_frequency);
+    snprintf(r[3].unit, sizeof(r[3].unit), "Hz");
+    r[3].active = (uint8_t)((m == DSP_SWITCH_PEAK_FILTER) ? 1 : 0);
+    return 4;
+}
+
+static void lm_win_geom(uint8_t rows, uint16_t* y, uint16_t* h)
+{
+    *h = (uint16_t)(LM_WIN_TH + rows * (LM_WIN_RH + LM_WIN_RG) + LM_WIN_PAD);
+    const uint16_t sy = lm_spec_y(), sb = lm_spec_bottom();
+    *y = (uint16_t)(sy + ((sb - sy > *h) ? ((sb - sy - *h) / 2) : 0));
+}
+
+/* signature of the window content (row labels, values, active flags, selection, kind) */
+static void lm_win_sig(char* sig, size_t n)
+{
+    lm_wrow_t r[4];
+    const uint8_t m = lm_win_rows(r);
+    int p = snprintf(sig, n, "%u|%u|%u", (unsigned)lovl.win_kind, (unsigned)m, (unsigned)lovl.win_sel);
+    for (uint8_t i = 0; i < m && p < (int)n - 24; i++) {
+        p += snprintf(sig + p, n - (size_t)p, "|%s=%s%s%c", r[i].lab, r[i].val, r[i].unit, r[i].active ? '+' : '-');
+    }
+}
+
+static void lm_win_draw(void)
+{
+    const lm_cols_t* C = lm_cols_main();
+    lm_wrow_t r[4];
+    const uint8_t n = lm_win_rows(r);
+    uint16_t y, h;
+    lm_win_geom(n, &y, &h);
+    const uint16_t x = LM_WIN_X, w = LM_WIN_W;
+    lm_win_sig(lovl.win_sig, sizeof(lovl.win_sig));
+    lovl.win_rows_seen = n;
+    lm_round_panel(x, y, w, h, 6, C->cardbrd, C->card, C->bg);
+    lm_fill((uint16_t)(x + 4), (uint16_t)(y + 3), (uint16_t)(w - 8), 14, C->title);
+    const char* title = (lovl.win_kind == LM_WIN_DSP) ? "DSP" : ((ts.dmod_mode == DEMOD_CW) ? "CW" : "BW");
+    lm_text_c(x, (uint16_t)(y + 4), w, title, C->value, C->title, HH_F_SMALL);
+    for (uint8_t i = 0; i < n; i++) {
+        const uint16_t ry = (uint16_t)(y + LM_WIN_TH + 2 + i * (LM_WIN_RH + LM_WIN_RG));
+        const bool sel = (i == lovl.win_sel);
+        const uint16_t brd = sel ? C->value : C->sep;
+        const uint16_t fil = C->track;
+        lm_round_panel((uint16_t)(x + 6), ry, (uint16_t)(w - 12), LM_WIN_RH, 4, brd, fil, C->card);
+        lm_text((uint16_t)(x + 14), (uint16_t)(ry + (LM_WIN_RH - 12) / 2), r[i].lab, sel ? C->value : C->label, fil, HH_F_SMALL);
+        const uint16_t vbw = 104, vbh = (uint16_t)(LM_WIN_RH - 6);
+        const uint16_t vx = (uint16_t)(x + w - 12 - vbw), vy = (uint16_t)(ry + 3);
+        lm_round_panel(vx, vy, vbw, vbh, 3, C->sep, C->bg, fil);
+        const uint16_t vfg = r[i].active ? C->value : C->dimtxt;
+        const uint16_t ty = (uint16_t)(vy + (vbh - 12) / 2);
+        int ux = (int)vx + (int)vbw - 6;
+        if (r[i].unit[0]) {
+            ux -= (int)strlen(r[i].unit) * 8;
+            lm_text((uint16_t)(ux + 3), ty, r[i].unit, C->label, C->bg, HH_F_SMALL);
+        }
+        const int nw = (int)strlen(r[i].val) * 8;
+        lm_text((uint16_t)(ux - 3 - nw), ty, r[i].val, vfg, C->bg, HH_F_SMALL);
+    }
+}
+
+static void lm_win_close(void)
+{
+    if (lovl.kind != LM_OVL_WIN) return;
+    lovl.kind = LM_OVL_NONE;
+    lovl.pend_vfo = 0;
+    lovl.pend_dirty = 0;
+    lm_draw_middle_force();
+}
+
+static void lm_win_open(uint8_t kind)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
+    if (lovl.kind == LM_OVL_SWR) return;
+    if (lovl.kind == LM_OVL_WIN && lovl.win_kind == kind) { lm_win_close(); return; }   /* same key = close */
+    /* (re)draw the spectrum underneath first when switching between the two windows or when an
+       encoder popup was up: the old popup/window may reach outside the new window's rectangle */
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_ENCPOP) lm_draw_middle_force();
+    lovl.kind = LM_OVL_WIN;
+    lovl.win_kind = kind;
+    lovl.win_sel = 0;
+    lovl.pend_vfo = 0;
+    lovl.pend_dirty = 0;
+    if (kind == LM_WIN_DSP) {
+        switch (ts.dsp.mode) {
+        case DSP_SWITCH_NOTCH:         lovl.win_sel = 1; break;
+        case DSP_SWITCH_NOTCH_MANUAL:  lovl.win_sel = 2; break;
+        case DSP_SWITCH_PEAK_FILTER:   lovl.win_sel = 3; break;
+        default:                       lovl.win_sel = 0; break;
+        }
+    }
+    lm_win_draw();
+}
+
+/* adjust the value of row 'row' by dir (+1/-1 detent); returns true when something changed */
+static bool lm_win_adjust(uint8_t row, int dir)
+{
+    if (lovl.kind != LM_OVL_WIN) return false;
+    bool ch = false;
+    if (lovl.win_kind == LM_WIN_BW) {
+        if (row == 0) {
+            AudioFilter_NextApplicableFilterPath(PATH_USE_RULES | ((dir < 0) ? PATH_DOWN : PATH_UP),
+                                                 AudioFilter_GetFilterModeFromDemodMode(ts.dmod_mode), ts.filter_path);
+            AudioDriver_SetProcessingChain(ts.dmod_mode, false);
+            lm.scope_sig ^= 1u;
+            ts.menu_var_changed = 1;
+            ch = true;
+        } else if (row == 1 && ts.dmod_mode == DEMOD_CW) {
+            long v = (long)ts.cw_sidetone_freq + (long)dir * 10L;
+            if (v < CW_SIDETONE_FREQ_MIN) v = CW_SIDETONE_FREQ_MIN;
+            if (v > CW_SIDETONE_FREQ_MAX) v = CW_SIDETONE_FREQ_MAX;
+            if ((uint32_t)v != ts.cw_sidetone_freq) {
+                ts.cw_sidetone_freq = (uint32_t)v;
+                float freq[2] = { (float32_t)ts.cw_sidetone_freq, 0.0f };
+                softdds_configRunIQ(freq, ts.samp_rate, 0);
+                UiDriver_FrequencyUpdateLOandDisplay(false);
+                CwDecode_Filter_Set();
+                ts.menu_var_changed = 1;
+                ch = true;
+            }
+        }
+    } else {
+        switch (row) {
+        case 0: {   /* NR strength: same step rules as the classic NR control */
+            const uint8_t step = (uint8_t)((ts.dsp.nr_strength >= 190 || ts.dsp.nr_strength <= 10) ? 1 : DSP_NR_STRENGTH_STEP);
+            int v = (int)ts.dsp.nr_strength + dir * (int)step;
+            if (v < DSP_NR_STRENGTH_MIN) v = DSP_NR_STRENGTH_MIN;
+            if (v > DSP_NR_STRENGTH_MAX) v = DSP_NR_STRENGTH_MAX;
+            if (v == 189) v = 185;
+            if (v == 11) v = 15;
+            if ((uint8_t)v != ts.dsp.nr_strength) {
+                ts.dsp.nr_strength = (uint8_t)v;
+                nr_params.alpha = 0.799f + ((float32_t)ts.dsp.nr_strength / 1000.0f);
+                ts.menu_var_changed = 1;
+                ch = true;
+            }
+            break; }
+        case 2: case 3: {   /* manual notch / peak frequency: 5 Hz per detent, clamped */
+            const float32_t maxf = (ts.filters_p->sample_rate_dec == RX_DECIMATION_RATE_24KHZ) ? 10000.0f : 5000.0f;
+            volatile ulong* pf = (row == 2) ? &ts.dsp.notch_frequency : &ts.dsp.peak_frequency;
+            long v = (long)(*pf) + 5L * (long)dir;
+            if (v > (long)maxf) v = (long)maxf;
+            if (v < (long)MIN_PEAK_NOTCH_FREQ) v = (long)MIN_PEAK_NOTCH_FREQ;
+            if ((ulong)v != *pf) {
+                *pf = (ulong)v;
+                AudioDriver_SetProcessingChain(ts.dmod_mode, false);
+                ts.menu_var_changed = 1;
+                ch = true;
+            }
+            break; }
+        default:
+            break;
+        }
+    }
+    return ch;
+}
+
+/* DSP window: tap a row = switch that DSP function on (off when it is already active) */
+static void lm_win_tap_toggle(uint8_t row)
+{
+    if (lovl.win_kind != LM_WIN_DSP || row > 3) return;
+    static const uint8_t tgt[4] = { DSP_SWITCH_NR, DSP_SWITCH_NOTCH, DSP_SWITCH_NOTCH_MANUAL, DSP_SWITCH_PEAK_FILTER };
+    const uint8_t m = ts.dsp.mode;
+    const uint8_t want = tgt[row];
+    const bool on = (want == DSP_SWITCH_NR) ? (m == DSP_SWITCH_NR || m == DSP_SWITCH_NR_AND_NOTCH) : (m == want);
+    if (on) {
+        UiDriver_UpdateDSPmode(DSP_SWITCH_OFF);
+        ts.menu_var_changed = 1;
+    } else if (UiDriver_IsDspModeAllowed(want)) {
+        UiDriver_UpdateDSPmode(want);
+        ts.menu_var_changed = 1;
+    }
+    lm_win_draw();
+}
+
+static bool lm_win_touch(int px, int py, bool long_press)
+{
+    (void)long_press;
+    lm_wrow_t r[4];
+    const uint8_t n = lm_win_rows(r);
+    uint16_t y, h;
+    lm_win_geom(n, &y, &h);
+    if (px < LM_WIN_X || px >= LM_WIN_X + LM_WIN_W || py < (int)y || py >= (int)(y + h)) {
+        lm_win_close();
+        return true;
+    }
+    const int top = (int)y + LM_WIN_TH + 2;
+    if (py < top) return true;                          /* title strip: swallow */
+    const int row = (py - top) / (LM_WIN_RH + LM_WIN_RG);
+    const int within = (py - top) % (LM_WIN_RH + LM_WIN_RG);
+    if (row < 0 || row >= n || within >= LM_WIN_RH) return true;
+    lovl.win_sel = (uint8_t)row;
+    if (lovl.win_kind == LM_WIN_BW) {
+        if (row == 0) {
+            if (lm_win_adjust(0, +1)) lm_win_draw();    /* tap on BW = next filter, like the old BW pill */
+        } else {
+            lm_win_draw();
+        }
+    } else {
+        lm_win_tap_toggle((uint8_t)row);
+    }
+    return true;
+}
+
+/* ---------------------------------------------------- SWR sweep (9 points, +/-80 kHz) */
+
+static uint8_t lm_swr_in_band(uint32_t f)
+{
+    const BandInfo* b = RadioManagement_GetBand(f);
+    if (b == NULL || b->size == 0 || b->rx_only) return 0;   /* generic or RX-only band: no transmitting */
+    return (uint8_t)((f >= b->tune && f <= b->tune + b->size) ? 1 : 0);
+}
+
+static void lm_swr_draw(void);
+
+static void lm_swr_stop_tx(void)
+{
+    if (ts.tune) ts.tune = RadioManagement_Tune(false);
+    lovl.sw_running = 0;
+}
+
+static void lm_swr_abort(void)
+{
+    if (lovl.kind != LM_OVL_SWR) return;
+    if (lovl.sw_running) {
+        lm_swr_stop_tx();
+        df.tune_new = lovl.sw_orig;
+    }
+    lovl.kind = LM_OVL_NONE;
+    lm_draw_middle_force();
+}
+
+static void lm_swr_start(void)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
+    memset(lovl.sw_valid, 0, sizeof(lovl.sw_valid));
+    memset(lovl.sw_val, 0, sizeof(lovl.sw_val));
+    const uint32_t base = ((df.tune_new + 5000u) / 10000u) * 10000u;
+    for (int i = 0; i < LM_SWR_PTS; i++) {
+        int32_t f = (int32_t)base + (i - 4) * 20000;
+        if (f < 100000) f = 100000;
+        lovl.sw_freq[i] = (uint32_t)f;
+    }
+    lovl.kind = LM_OVL_SWR;
+    lovl.sw_best = 0xFF;
+    lovl.sw_idx = 0;
+    lovl.sw_running = 0;
+    lovl.sw_err = 0;
+    lovl.sw_orig = df.tune_new;
+    int first = -1;
+    for (int i = 0; i < LM_SWR_PTS; i++) {
+        if (lm_swr_in_band(lovl.sw_freq[i])) { first = i; break; }
+    }
+    if (ts.txrx_mode != TRX_MODE_RX) lovl.sw_err = 1;
+    else if (RadioManagement_IsTxDisabled()) lovl.sw_err = 2;
+    else if (ts.dmod_mode == DEMOD_SAM) lovl.sw_err = 3;
+    else if (is_splitmode()) lovl.sw_err = 5;   /* TX VFO differs from the dial: the sweep would transmit elsewhere */
+    else if (first < 0) lovl.sw_err = 4;
+    if (lovl.sw_err != 0) { lm_swr_draw(); return; }
+    ts.tune = RadioManagement_Tune(true);
+    if (!ts.tune) { lovl.sw_err = 2; lm_swr_draw(); return; }
+    lovl.sw_running = 1;
+    lovl.sw_guard = ts.sysclock;
+    lovl.sw_t0 = ts.sysclock;
+    lovl.sw_idx = (uint8_t)first;
+    df.tune_new = lovl.sw_freq[first];
+    lm_swr_draw();
+}
+
+/* state machine: 350 ms of carrier per point, then one SWR reading (the value computed by
+   RadioManagement_UpdatePowerAndVSWR from swrm.vswr), then the next frequency. Points outside
+   the current ham band are never transmitted on: they are skipped (shown as "---"). */
+static void lm_swr_tick(void)
+{
+    if (lovl.kind != LM_OVL_SWR || !lovl.sw_running) return;
+    const uint32_t now = ts.sysclock;
+    if ((uint32_t)(now - lovl.sw_guard) > 1500u || ts.txrx_mode != TRX_MODE_TX) {   /* watchdog / TX lost */
+        lm_swr_abort();
+        return;
+    }
+    if ((uint32_t)(now - lovl.sw_t0) < 35u) return;
+    const int i = (int)lovl.sw_idx;
+    const uint32_t f = lovl.sw_freq[i];
+    const float pwr = swrm.fwd_pwr;
+    const float swr = swrm.vswr;
+    const bool ok = (lm_swr_in_band(f) != 0) && (pwr >= SWR_MIN_CALC_POWER) && (swr >= 1.0f) && (swr < 100.0f);
+    uint16_t v = 0;
+    if (ok) {
+        float s = swr;
+        if (s > 9.99f) s = 9.99f;
+        v = (uint16_t)(s * 100.0f + 0.5f);
+        if (v < 100u) v = 100u;
+    }
+    lovl.sw_val[i] = v;
+    lovl.sw_valid[i] = ok ? 1 : 0;
+    int j = -1;
+    for (int k = i + 1; k < LM_SWR_PTS; k++) {
+        if (lm_swr_in_band(lovl.sw_freq[k])) { j = k; break; }
+    }
+    if (j < 0) {
+        /* finished: carrier off, dial back to where it was, pick the best point */
+        lm_swr_stop_tx();
+        df.tune_new = lovl.sw_orig;
+        lovl.sw_idx = LM_SWR_PTS;
+        uint16_t best = 0xFFFF;
+        lovl.sw_best = 0xFF;
+        for (int k = 0; k < LM_SWR_PTS; k++) {
+            if (lovl.sw_valid[k] && lovl.sw_val[k] > 0 && lovl.sw_val[k] < best) { best = lovl.sw_val[k]; lovl.sw_best = (uint8_t)k; }
+        }
+        lm_swr_draw();
+        return;
+    }
+    lovl.sw_idx = (uint8_t)j;
+    df.tune_new = lovl.sw_freq[j];
+    lovl.sw_t0 = now;
+    lm_swr_draw();
+}
+
+static void lm_swr_draw(void)
+{
+    const lm_cols_t* C = lm_cols_main();
+    const uint16_t x = 4, y = lm_title_y(), w = LM_W - 8;
+    const uint16_t h = (uint16_t)(lm_spec_bottom() - y + 1);
+    lm_round_panel(x, y, w, h, 6, C->cardbrd, C->card, C->bg);
+    lm_fill((uint16_t)(x + 4), (uint16_t)(y + 3), (uint16_t)(w - 8), 14, C->title);
+    lm_text_c(x, (uint16_t)(y + 4), w, "SWR SWEEP", C->value, C->title, HH_F_SMALL);
+    lm_text_r((uint16_t)(x + w - 8), (uint16_t)(y + 6), lovl.sw_running ? "TAP: STOP" : "TAP: CLOSE", C->label, C->title, HH_F_TINY);
+    char st[48];
+    if (lovl.sw_err != 0) {
+        const char* m = "SWR SWEEP";
+        switch (lovl.sw_err) {
+        case 1: m = "RADIO IS TRANSMITTING"; break;
+        case 2: m = "TX DISABLED"; break;
+        case 3: m = "NOT AVAILABLE IN SAM"; break;
+        case 4: m = "NOT IN A HAM BAND"; break;
+        case 5: m = "SPLIT IS ON - TURN IT OFF"; break;
+        default: break;
+        }
+        lm_text_c(x, (uint16_t)(y + 44), w, m, C->text, C->card, HH_F_SMALL);
+        return;
+    }
+    if (lovl.sw_running) {
+        const uint32_t f = lovl.sw_freq[lovl.sw_idx];
+        snprintf(st, sizeof(st), "MEASURING %lu.%03lu MHz (%u/9)", (unsigned long)(f / 1000000u), (unsigned long)((f / 1000u) % 1000u), (unsigned)(lovl.sw_idx + 1));
+    } else if (lovl.sw_best != 0xFF) {
+        const uint32_t f = lovl.sw_freq[lovl.sw_best];
+        const uint16_t v = lovl.sw_val[lovl.sw_best];
+        snprintf(st, sizeof(st), "BEST %lu.%03lu MHz  SWR %u.%02u", (unsigned long)(f / 1000000u), (unsigned long)((f / 1000u) % 1000u), (unsigned)(v / 100u), (unsigned)(v % 100u));
+    } else {
+        snprintf(st, sizeof(st), "NO READING (LOW POWER)");
+    }
+    lm_text_c(x, (uint16_t)(y + 19), w, st, C->text, C->card, HH_F_TINY);
+    /* chart: 9 slots x 33 px, values row above the bars, frequency labels under slots 0/4/8 */
+    const uint16_t slot_w = 33;
+    const uint16_t cx0 = (uint16_t)(x + (w - LM_SWR_PTS * slot_w) / 2);
+    const uint16_t vy = (uint16_t)(y + 34);
+    const uint16_t base = (uint16_t)(y + h - 16);
+    const uint16_t top = (uint16_t)(vy + 12);
+    const uint16_t chh = (uint16_t)(base - top);
+    lm_fill((uint16_t)(x + 6), base, (uint16_t)(w - 12), 1, C->rulbrd);
+    for (int i = 0; i < LM_SWR_PTS; i++) {
+        const uint16_t sx = (uint16_t)(cx0 + i * slot_w);
+        const uint16_t cxm = (uint16_t)(sx + slot_w / 2);
+        char t[8];
+        uint16_t vc = C->dimtxt;
+        if (lovl.sw_valid[i] || i < (int)lovl.sw_idx || !lovl.sw_running) {
+            if (lovl.sw_valid[i] && lovl.sw_val[i] > 0) {
+                const uint16_t v = lovl.sw_val[i];
+                snprintf(t, sizeof(t), "%u.%u", (unsigned)(v / 100u), (unsigned)((v % 100u) / 10u));
+                vc = (lovl.sw_best == (uint8_t)i) ? C->value : C->text;
+                const uint16_t col = (v <= 150u) ? C->green : ((v <= 250u) ? C->yellow : C->red);
+                int bh = (int)((float)(v - 100u) * (float)chh / 250.0f + 0.5f);
+                if (bh < 2) bh = 2;
+                if (bh > (int)chh) bh = (int)chh;
+                lm_fill((uint16_t)(cxm - 7), (uint16_t)(base - bh), 14, (uint16_t)bh, col);
+            } else {
+                snprintf(t, sizeof(t), "---");
+            }
+        } else {
+            t[0] = 0;
+        }
+        if (t[0]) lm_text_c((uint16_t)(sx), vy, slot_w, t, vc, C->card, HH_F_TINY);
+        if (i == 0 || i == 4 || i == 8) {
+            char fl[12];
+            const uint32_t f = lovl.sw_freq[i];
+            snprintf(fl, sizeof(fl), "%lu.%03lu", (unsigned long)(f / 1000000u), (unsigned long)((f / 1000u) % 1000u));
+            lm_text_c((uint16_t)(cxm - 22), (uint16_t)(base + 2), 44, fl, C->label, C->card, HH_F_TINY);
+        }
+    }
+}
+
+/* ---------------------------------------------------- overlay plumbing */
+
+/* one pass of the pulse driven state (called from UiModern_Tick on the main screen) */
+static void lm_overlay_tick(void)
+{
+    if (lovl.pend_dirty) {
+        const int16_t st = lovl.pend_vfo;
+        lovl.pend_vfo = 0;
+        lovl.pend_dirty = 0;
+        if (lovl.kind == LM_OVL_WIN && st != 0) {
+            const int dir = (st < 0) ? -1 : 1;
+            int n = (st < 0) ? -(int)st : (int)st;
+            if (n > 8) n = 8;
+            bool ch = false;
+            while (n-- > 0) ch = lm_win_adjust(lovl.win_sel, dir) || ch;
+            if (ch) lm_win_draw();
+        }
+    }
+    if (lovl.kind == LM_OVL_WIN) {
+        /* the content changed behind the window (mode switch from the physical MODE key, DSP
+           mode switched elsewhere, ...): redraw; the spectrum is restored first when the number
+           of rows changed (the new window can be larger than the old one) */
+        char sig[128];
+        lm_win_sig(sig, sizeof(sig));
+        if (strcmp(sig, lovl.win_sig) != 0) {
+            lm_wrow_t r[4];
+            if (lm_win_rows(r) != lovl.win_rows_seen) lm_draw_middle_force();
+            lm_win_draw();
+        }
+    }
+    if (lovl.kind == LM_OVL_ENCPOP && (uint32_t)(ts.sysclock - lovl.ep_tick) > 120u) {
+        lovl.kind = LM_OVL_NONE;
+        lm_draw_middle_force();
+    } else if (lovl.kind == LM_OVL_SWR) {
+        lm_swr_tick();
+    }
+}
+
+/* touch on the main screen while an overlay is up: true = consumed */
+static bool lm_overlay_touch(int px, int py, bool long_press)
+{
+    if (lovl.kind == LM_OVL_SWR) {
+        if (lovl.sw_running) lm_swr_abort();
+        else { lovl.kind = LM_OVL_NONE; lm_draw_middle_force(); }
+        return true;
+    }
+    if (lovl.kind == LM_OVL_WIN) return lm_win_touch(px, py, long_press);
+    return false;
+}
+
+/* drop any overlay (leaving the main screen / opening the tile menu) */
+static void lm_overlay_reset(void)
+{
+    if (lovl.kind == LM_OVL_SWR && lovl.sw_running) {
+        lm_swr_stop_tx();
+        df.tune_new = lovl.sw_orig;
+    }
+    lovl.sw_running = 0;
+    lovl.kind = LM_OVL_NONE;
+    lovl.pend_vfo = 0;
+    lovl.pend_dirty = 0;
+}
+
+/* ---- hooks called from ui_driver.c (physical keys / encoders) ---- */
+
+/* physical BW key (short or long): open/toggle the BW window on the modern main screen */
+bool UiModern_KeyBW(void)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return false;
+    if (lovl.kind == LM_OVL_SWR) return true;
+    lm_win_open(LM_WIN_BW);
+    return true;
+}
+
+/* physical DSP key: open/toggle the DSP window (not in FM: there is no DSP there, as classic) */
+bool UiModern_KeyDSP(void)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return false;
+    if (lovl.kind == LM_OVL_SWR) return true;
+    if (ts.dmod_mode == DEMOD_FM) return true;
+    lm_win_open(LM_WIN_DSP);
+    return true;
+}
+
+/* physical encoder button (M1/M2/M3) on the modern main screen: the encoder functions are
+   fixed (AF = volume, RF = RF gain, RIT = WPM) - a press only shows what that encoder does;
+   long press is swallowed too (no tune/assign state on the modern screen). On every other
+   screen/situation the classic UiModern_EncoderPress handles the press. */
+bool UiModern_EncoderButton(uint8_t enc, bool long_press)
+{
+    if (lm.active && lm.screen == LM_SCREEN_MAIN) {
+        if (lovl.kind != LM_OVL_WIN && lovl.kind != LM_OVL_SWR && enc < 3) lm_encpop_show(enc);
+        return true;
+    }
+    return UiModern_EncoderPress(long_press);
+}
+
+/* a small encoder was turned (classic rotation already done): show the VOL/RFG/WPM popup */
+void UiModern_EncoderTurned(uint8_t enc)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR) return;
+    lm_encpop_show(enc);
+}
+
+/* VFO (main) encoder while a window is open: collect the detents (audio ISR context), the
+   main loop applies them in lm_overlay_tick; the radio does not tune underneath the popup */
+bool UiModern_VfoEncoderStep(int8_t dir)
+{
+    if (!lm.active || lm.screen != LM_SCREEN_MAIN) return false;
+    if (lovl.kind == LM_OVL_WIN) {
+        if (dir != 0) { lovl.pend_vfo += dir; lovl.pend_dirty = 1; }
+        return true;
+    }
+    if (lovl.kind == LM_OVL_SWR) return true;
+    return false;
+}
+
+bool UiModern_SweepBusy(void)
+{
+    return lm.active && lm.screen == LM_SCREEN_MAIN && lovl.kind == LM_OVL_SWR;
 }
 
 /* ------------------------------------------------ band + mode chooser (landscape) */
@@ -7770,174 +8205,31 @@ static bool lm_freq_encoder_press(bool long_press)
 }
 
 
-/* ------------------------------------------------------------ chip actions */
-
-static void lm_chip_flash(uint8_t chip)
-{
-    lm.chip_lit = chip;
-    lm.chip_lit_tick = ts.sysclock;
-}
-
-static void lm_cycle_dsp(void)
-{
-    if (ts.dmod_mode != DEMOD_FM) {
-        UiDriver_UpdateDSPmode((uint8_t)(ts.dsp.mode + 1));
-    }
-    if (hh.param == HH_PARAM_DSPP && hh_dspp_kind() == HH_DSPP_NONE) {
-        hh.param = HH_PARAM_NONE;
-    }
-    lm_chip_flash(LM_CHIP_DSP);
-    lm_draw_chips();
-}
-
-static void lm_next_filter(void)
-{
-    AudioFilter_NextApplicableFilterPath(PATH_USE_RULES | PATH_UP,
-                                         AudioFilter_GetFilterModeFromDemodMode(ts.dmod_mode),
-                                         ts.filter_path);
-    AudioDriver_SetProcessingChain(ts.dmod_mode, false);
-    lm.scope_sig ^= 1u;
-    lm_chip_flash(LM_CHIP_BW);
-    lm_draw_chips();
-    lm_draw_mode_pill();
-}
-
-static void lm_chip_touch(int px, int py, bool long_press)
-{
-    if (lm_cols_main() == &lm_cols_blue) {
-        /* classic style: framed chip pills on two rows (row 1: BW STEP AGC 69..83, row 2: DSP AFG
-           RFG WPM 85..99). The 1 px gap row 84 belongs to row 2 so a slightly low finger on the
-           top row's border still hits the lower row it touches. */
-        lm_bchips_t b;
-        lm_bchips_layout(&b);
-        int hit = -1;
-        const int i0 = (py < LM_BC_R2_Y - 1) ? 0 : 3;
-        const int i1 = (i0 == 0) ? 3 : 7;
-        for (int i = i0; i < i1; i++) {
-            if (px >= (int)b.x[i] && px < (int)b.end[i]) {
-                hit = i;
-                break;
-            }
-        }
-        if (hit < 0) return;
-        if (hit == 0) {
-            if (long_press) {
-                hh.cflt = !hh.cflt;
-                filter_path_change = hh.cflt;
-                if (lm.chip_lit == LM_CHIP_BW) lm.chip_lit = LM_CHIP_NONE;
-                lm_draw_chips();
-            } else {
-                lm_next_filter();
-            }
-        } else if (hit == 1) {
-            UiDriver_ChangeTuningStep(1);
-            lm_chip_flash(LM_CHIP_STEP);
-            lm_draw_chips();
-            lm_draw_freq_area();
-        } else if (hit == 2) {
-            uint8_t m = (uint8_t)(agc_wdsp_conf.mode + 1);
-            if (m > 5) m = 0;
-            agc_wdsp_conf.mode = m;
-            agc_wdsp_conf.switch_mode = 1;
-            AudioDriver_AgcWdsp_Set();
-            lm_chip_flash(LM_CHIP_AGC);
-            lm_draw_chips();
-        } else if (hit == 3) {
-            lm_cycle_dsp();
-        } else {
-            const uint8_t enc = (uint8_t)(hit - 4);
-            /* DSP PEAK / NOTCH / NR active: the RFG cell is the automatic peak / notch / NR
-               control - pressing/holding it must not reassign the encoder function */
-            if (enc == 1 && (ts.dsp.mode == DSP_SWITCH_PEAK_FILTER || ts.dsp.mode == DSP_SWITCH_NOTCH_MANUAL ||
-                             ts.dsp.mode == DSP_SWITCH_NR || ts.dsp.mode == DSP_SWITCH_NR_AND_NOTCH)) {
-                lm_chip_flash(LM_CHIP_DSP);
-                lm_draw_chips();
-                return;
-            }
-            if (long_press) UiDriver_HoldEncoderButton(enc);
-            else UiDriver_PressEncoderButton(enc);
-            lm_chip_flash((uint8_t)(LM_CHIP_ENC0 + enc));
-            lm_draw_chips();
-        }
-        return;
-    }
-    lm_chips_t c;
-    lm_chips_layout(&c);
-    if (py < LM_CHIP2_Y) {
-        /* row 1: BW (short = next filter preset, long = custom filter mode), STEP (next step) */
-        if (px >= (int)c.bw_x - 2 && px < (int)c.bw_end + 2) {
-            if (long_press) {
-                hh.cflt = !hh.cflt;
-                filter_path_change = hh.cflt;
-                if (lm.chip_lit == LM_CHIP_BW) lm.chip_lit = LM_CHIP_NONE;
-                lm_draw_chips();
-            } else {
-                lm_next_filter();
-            }
-            return;
-        }
-        {
-            uint16_t sx0 = c.st_show_label ? c.st_lbl_x : c.st_val_x;
-            if (px >= (int)sx0 && px < c.st_end + 3) {
-                UiDriver_ChangeTuningStep(1);
-                lm_draw_chips();
-                lm_draw_freq_area();
-                return;
-            }
-        }
-        return;
-    }
-    /* row 2: AGC (cycles WDSP AGC mode), DSP (next DSP mode), encoder text groups */
-    if (px >= (int)c.agc_lbl_x - 2 && px < (int)c.agc_end + 2) {
-        uint8_t m = (uint8_t)(agc_wdsp_conf.mode + 1);
-        if (m > 5) m = 0;
-        agc_wdsp_conf.mode = m;
-        agc_wdsp_conf.switch_mode = 1;
-        AudioDriver_AgcWdsp_Set();
-        lm_chip_flash(LM_CHIP_AGC);
-        lm_draw_chips();
-        return;
-    }
-    if (c.dsp_end > 0 && px >= (int)c.dsp_lbl_x - 2 && px < (int)c.dsp_end + 2) {
-        lm_cycle_dsp();
-        return;
-    }
-    for (int i = 0; i < 3; i++) {
-        if (c.enc_x[i] < 314 && px >= (int)c.enc_x[i] && px < (int)c.enc_end[i]) {
-            if (i == 1 && (ts.dsp.mode == DSP_SWITCH_PEAK_FILTER || ts.dsp.mode == DSP_SWITCH_NOTCH_MANUAL ||
-                           ts.dsp.mode == DSP_SWITCH_NR || ts.dsp.mode == DSP_SWITCH_NR_AND_NOTCH)) {
-                lm_chip_flash(LM_CHIP_DSP);
-                lm_draw_chips();
-                return;
-            }
-            if (long_press) UiDriver_HoldEncoderButton((uint8_t)i);
-            else UiDriver_PressEncoderButton((uint8_t)i);
-            lm_draw_chips();
-            return;
-        }
-    }
-}
-
 static void lm_button_action(int i, bool long_press)
 {
-    switch (i) {
-    case 0:     /* MENU: tile menu (IC-7300 / FT-710 style) drawn by the modern renderer */
-        lm_menu_open();
-        break;
-    case 1:     /* CW TUNE / SNAP: zero-beat snap, same as the classic F2 key */
+    (void)long_press;
+    if (i < 0 || i >= (int)lm_btn_cur_n) return;
+    switch (lm_btn_cur_act[i]) {
+    case LM_BA_CWTUNE:  /* CW TUNE / SNAP: zero-beat snap, same as the classic F2 key */
         UiDriver_TriggerSnap();
         break;
-    case 2:     /* SPLIT */
+    case LM_BA_WPM:     /* tap = show the WPM popup (turn the RIT encoder to change it) */
+        lm_encpop_show(2);
+        break;
+    case LM_BA_SPLIT:
         UiDriver_SetSplitMode(!is_splitmode());
         lm_refresh_periodic();
         break;
-    case 3:     /* VFO A/B swap, same as F4 */
+    case LM_BA_VFO:
         UiAction_ToggleVfoAB();
         lm_refresh_periodic();
         break;
-    case 4:     /* CW MESSAGES page (the TUNE carrier / TX on-off pills moved into the menu) */
-        (void)long_press;
+    case LM_BA_CWMSG:
         lm_cwmsg_open();
+        break;
+    case LM_BA_TUNE:    /* tune carrier on/off (same as the tile menu TUNE pill) */
+        UiDriver_ToggleTuneMode();
+        lm_refresh_periodic();
         break;
     default:
         break;
@@ -7968,37 +8260,31 @@ static void lm_draw_all(void)
     lm.freq_sp_seen = 0xFF;
     lm.freq_vfo_seen = 0xFF;
     lm.pill_w_seen = 0xFFFF;
-    lm.chip_lit = LM_CHIP_NONE;
-    lm.chip_lit_tick = 0;
     lm.meter_tx_seen = 0xFF;
     lm.underline_x = 0xFFFF;
     lm.freq_chars[0] = 0;
     lm.band_seen[0] = 0;
-    lm_chips_invalidate_sigs();
+    lm_btn_row_sig[0] = 0;
     memset(lm.btn_seen, 0xFF, sizeof(lm.btn_seen));
     lm_draw_top(true);
     lm_panel_static();
     lm_draw_panel(true);
     lm_draw_freq_area();
-    lm_draw_chips();
     lm_draw_middle_force();
     lm_draw_buttons(true);
 }
 
 static void lm_refresh_periodic(void)
 {
-    if (lm.chip_lit != LM_CHIP_NONE && (uint32_t)(ts.sysclock - lm.chip_lit_tick) >= 250U) {
-        lm.chip_lit = LM_CHIP_NONE;
-        lm_draw_chips();
-    }
-    {
-        if (filter_path_change && !hh.cflt) {
-            hh.cflt = true;
-            lm_draw_chips();
-        } else if (!filter_path_change && hh.cflt) {
-            hh.cflt = false;
-            lm_draw_chips();
-        }
+    /* an overlay (encoder popup, BW/DSP window, SWR sweep) covers the spectrum area: only the
+       rows above and below it keep refreshing; the middle is repainted when it closes */
+    if (lm_overlay_active()) {
+        lm_draw_top(false);
+        lm_draw_freq_area();
+        if (lm.screen == LM_SCREEN_MAIN && !is_splitmode()) lm_draw_mode_pill();
+        lm_draw_panel(false);
+        lm_draw_buttons(false);
+        return;
     }
     {
         uint8_t view = hh_view_code();
@@ -8015,10 +8301,24 @@ static void lm_refresh_periodic(void)
     lm_draw_scope_dbm(false);
 
     {
-        bool dec_on = lm_decoder_active();
-        if ((dec_on ? 1 : 0) != lm.dec_show_seen) {
+        /* decoder state: 0 off, 1 thin strip, 2 CW DECODE panel (v131). The panel is expanded
+           again whenever the CW decoder is switched off or left, so it starts expanded */
+        if (ts.dmod_mode != DEMOD_CW || !ts.cw_decoder_enable) lm_cwdec_collapsed = 0;
+        const uint8_t dst = lm_dec_state();
+        if (dst != lm.dec_show_seen) {
             lm_draw_middle_force();
-        } else if (dec_on) {
+        } else if (dst == 2) {
+            char sig[160];
+            lm_cwdec_sig(sig, sizeof(sig));
+            if (strcmp(sig, lm.dec_shown) != 0) {
+                snprintf(lm.dec_shown, sizeof(lm.dec_shown), "%s", sig);
+                lm_specgeom_t g;
+                lm_spec_geom(&g);
+                uint16_t py0, ph0;
+                lm_cwdec_rect(&g, &py0, &ph0);
+                lm_draw_cwdec_panel(py0, ph0);
+            }
+        } else if (dst == 1) {
             char txt[64];
             bool show;
             lm_decoder_text(txt, sizeof(txt), &show);
@@ -8034,7 +8334,6 @@ static void lm_refresh_periodic(void)
     lm_draw_top(false);
     lm_draw_freq_area();
     if (lm.screen == LM_SCREEN_MAIN && !is_splitmode()) lm_draw_mode_pill();
-    lm_draw_chips();
     lm_draw_panel(false);
     lm_draw_buttons(false);
 }
@@ -8046,6 +8345,9 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
     if (!UiModern_IsActive()) return;
     const int px = (int)hr_x, py = (int)hr_y;
     if (px < 0 || py < 0 || px >= LM_W || py >= LM_H) return;
+
+    /* main-screen overlays (v131): SWR sweep / BW / DSP window own the touch while they are up */
+    if (lm.screen == LM_SCREEN_MAIN && lm_overlay_touch(px, py, long_press)) return;
 
     if (lm.screen == LM_SCREEN_BAND) {
         lm_band_touch(px, py, long_press);
@@ -8130,12 +8432,11 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
             return;
         }
         lm_btn_layout();
-        for (int i = 0; i < LM_BTN_NUM; i++) {
+        for (int i = 0; i < (int)lm_btn_cur_n; i++) {
             if (px >= (int)lm_btn_x[i] && px < (int)lm_btn_x[i] + (int)lm_btn_wd(i)) {
                 lm_button_action(i, long_press);
                 if (lm.active && lm.screen == LM_SCREEN_MAIN) {
-                    const char* label = (i == 1) ? "CW TUNE" : lm_btn_txt_main[i];
-                    lm_tap_flash(lm_btn_x[i], lm_btn_y(), lm_btn_wd(i), lm_btn_h(), label, HH_F_SMALL);
+                    lm_tap_flash(lm_btn_x[i], lm_btn_y(), lm_btn_wd(i), lm_btn_h(), lm_btn_cur_lab[i], HH_F_SMALL);
                 }
                 return;
             }
@@ -8173,16 +8474,9 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
         return;
     }
 
-    /* frequency block: chips rows or frequency area (classic-blue: two pill rows 69..83 and
-       85..99; the tap zone ends right below row 2, the title band 102..113 is display only) */
-    {
-        const int chip_bot = (lm_cols_main() == &lm_cols_blue) ? (int)lm_chips_bottom() : (int)LM_TITLE_Y;
-        if (py >= LM_CHIP1_Y && py < chip_bot) {
-            lm_chip_touch(px, py, long_press);
-            return;
-        }
-    }
-    if (py >= LM_FREQ_Y && py < LM_CHIP1_Y) {
+    /* frequency block: the frequency row 42..67 ends right above the title band (69) - the old
+       chip rows 69..99 are gone since v131 */
+    if (py >= LM_FREQ_Y && py < (int)lm_title_y()) {
         /* mode pill (right end of the frequency row): tap = mode chooser page, long press =
            next applicable mode directly */
         if (!is_splitmode() && px >= LM_PILL_HIT_X0) {
@@ -8206,6 +8500,29 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
     }
     /* title band: display only */
     if (py >= (int)lm_title_y() && py < (int)lm_spec_y()) return;
+    /* CW DECODE panel (v131): a tap on the panel collapses it to the old thin decoder strip;
+       a tap on that strip expands the panel again (DEMOD_DIGI keeps the strip) */
+    if (ts.dmod_mode == DEMOD_CW && (ts.cw_decoder_enable != 0) && !UiHandheld_3DModeActive() && !long_press) {
+        lm_specgeom_t g;
+        lm_spec_geom(&g);
+        if (lm_cwdec_panel_on()) {
+            uint16_t py0, ph0;
+            lm_cwdec_rect(&g, &py0, &ph0);
+            if (px >= 4 && px < LM_W - 4 && py >= (int)py0 && py < (int)(py0 + ph0)) {
+                lm_cwdec_collapsed = 1;
+                lm_draw_middle_force();
+                return;
+            }
+        } else if (lm_cwdec_collapsed) {
+            const uint16_t sy0 = g.wf_on ? (uint16_t)(g.wfall_y + g.wfall_h - LM_DEC_H)
+                                         : (uint16_t)(g.scope_y + g.scope_h - LM_DEC_H);
+            if (py >= (int)sy0 && py < (int)(sy0 + LM_DEC_H)) {
+                lm_cwdec_collapsed = 0;
+                lm_draw_middle_force();
+                return;
+            }
+        }
+    }
     /* spectrum / waterfall / ruler area: tap a signal to tune directly to that frequency
        (the display is centred on the tuning line, so x -> offset = (x - centre) * Hz/pixel) */
     if (py >= (int)lm_spec_y() && py < (int)lm_spec_bottom()) {
@@ -10067,8 +10384,8 @@ static uint16_t lm_menu_gid(void)
 static uint16_t lm_menu_count(void)
 {
     /* page 1: categories + COLOURS + SSTV; page 2: FT8/FT4 + WSPR TX + WSPR RX + CW MSG + BROADCAST
-       + RTTY DWD + NAVTEX + CW BEACON + IBP + HFDL + TUNE + TX ON/OFF */
-    if (lmm.depth == 0) return (uint16_t)(UiMenu_TileGroupCount() + 14u);
+       + RTTY DWD + NAVTEX + CW BEACON + IBP + HFDL + TUNE + TX ON/OFF + SWR SWEEP */
+    if (lmm.depth == 0) return (uint16_t)(UiMenu_TileGroupCount() + 15u);
     return UiMenu_TileChildCount(lm_menu_gid());
 }
 
@@ -10486,11 +10803,14 @@ static void lm_menu_draw_one_tile(uint16_t k, uint16_t idx)
                 /* page 2: TUNE carrier pill (moved from the main screen buttons) */
                 const bool on = (ts.tune != 0);
                 lm_menu_tile(x, y, "TUNE", on ? "ON" : "OFF", NULL, 0, on ? 2 : csel);
-            } else {
+            } else if (extra == 13) {
                 /* page 2: TX ON / TX OFF pill (TX disable / practice mode) */
                 const bool dis = RadioManagement_IsTxDisabled();
                 lm_menu_tile(x, y, dis ? "TX OFF" : "TX ON", dis ? "DISABLED" : "ENABLED",
                              NULL, 0, dis ? 2 : csel);
+            } else {
+                /* page 2: SWR SWEEP - 9 point antenna SWR survey across +/-80 kHz (v131) */
+                lm_menu_tile(x, y, "SWR SWEEP", "9 POINTS", NULL, 0, csel);
             }
             return;
         }
@@ -10571,6 +10891,7 @@ static void lm_menu_detail_refresh(void)
 static void lm_menu_open(void)
 {
     if (lm.screen != LM_SCREEN_MAIN) return;
+    lm_overlay_reset();                 /* v131: drop any main-screen popup before the tile menu */
     memset(&lmm, 0, sizeof(lmm));
     lmm.depth = 0;
     lmm.page = 0;
@@ -10702,9 +11023,13 @@ static void lm_menu_tile_activate(uint16_t idx)
         else if (extra == 12) {
             UiDriver_ToggleTuneMode();
             lm_menu_redraw_tile(idx);
-        } else {
+        } else if (extra == 13) {
             UiDriver_ToggleTxDisable();
             lm_menu_redraw_tile(idx);
+        } else {
+            /* SWR SWEEP: leave the tile menu and run the 9 point sweep on the main screen */
+            lm_menu_close();
+            lm_swr_start();
         }
         return;
     }
@@ -16376,7 +16701,13 @@ bool UiModern_TileMenuActive(void)
 void UiModern_ToggleTileMenu(void)
 {
     if (!lm.active) return;
-    if (lm.screen == LM_SCREEN_MAIN) lm_menu_open();
+    if (lm.screen == LM_SCREEN_MAIN) {
+        /* v131: with a popup on the main screen the MENU key closes the popup (or stops the SWR
+           sweep) instead of opening the tile menu underneath it */
+        if (lovl.kind == LM_OVL_SWR) { lm_swr_abort(); return; }
+        if (lovl.kind == LM_OVL_WIN) { lm_win_close(); return; }
+        lm_menu_open();
+    }
     else if (lm.screen == LM_SCREEN_MENU) lm_menu_close();
 }
 
@@ -16480,6 +16811,15 @@ bool UiModern_FreqEncoderStep(int8_t dir)
 bool UiModern_EncoderStep(int8_t pot_diff)
 {
     if (!lm.active) return false;
+    /* v131: a BW / DSP window is open on the main screen: the encoders adjust the selected row
+       (BW: filter, SIDETONE: 10 Hz, NR: strength, NOTCH/PEAK: 5 Hz); the SWR sweep swallows them */
+    if (lovl.kind == LM_OVL_WIN) {
+        if (pot_diff != 0) {
+            if (lm_win_adjust(lovl.win_sel, (pot_diff > 0) ? 1 : -1)) lm_win_draw();
+        }
+        return true;
+    }
+    if (lovl.kind == LM_OVL_SWR) return true;
     if (fsel.active) {
         if (pot_diff != 0) lm_fsel_cursor_move(pot_diff > 0 ? 1 : -1);
         return true;
@@ -16693,6 +17033,7 @@ void UiModern_Tick(void)
             if (lm.screen == LM_SCREEN_HFDL) Hfdl_Stop();
             if (cwb.armed || cwb.tx_active) lm_cwb_abort();
             lm_dec_restore_ham();
+            lm_overlay_reset();
             lm.active = false;
             lm.screen = LM_SCREEN_MAIN;
             /* the modern screen was switched off in the tile menu (or the handheld screen took
@@ -16795,6 +17136,7 @@ void UiModern_Tick(void)
     if (lm.screen != LM_SCREEN_MAIN) {
         return;
     }
+    lm_overlay_tick();                 /* v131 overlays: popup expiry, pending VFO steps, SWR sweep */
     uint32_t now = ts.sysclock;
     /* poll on every pass: lm_refresh_spectrum() only compares cheap signatures and draws when the
        engine produced a new scope frame / waterfall line. The old 40 ms gate (>= 4 sysclock ticks)

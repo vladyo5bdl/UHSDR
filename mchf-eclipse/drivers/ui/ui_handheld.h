@@ -92,6 +92,18 @@ void UiModern_OnSpecModeChanged(void);
    the physical F1 key; walks the classic menu tree (UiMenu_Tile* API in ui_menu.c). */
 bool UiModern_TileMenuActive(void);
 void UiModern_ToggleTileMenu(void);
+/* Screen 4 (main landscape, 320x240) overlays - v131: the chip rows are gone; physical keys
+   and encoders open popups over the spectrum area (drawn by ui_handheld.c). */
+bool UiModern_KeyBW(void);          /* physical BW key (G4): open/toggle the BW (+SIDETONE in CW) window */
+bool UiModern_KeyDSP(void);         /* physical DSP key (G2): open/toggle the DSP window (NR/A-NOTCH/NOTCH/PEAK) */
+bool UiModern_EncoderButton(uint8_t enc, bool long_press);  /* encoder button on the main screen: show VOL/RFG/WPM popup, no reassign */
+/* a small encoder (0..2) was rotated: show the "VOL 12" / "RFG 15" / "WPM 22" popup */
+void UiModern_EncoderTurned(uint8_t enc);
+/* VFO encoder while a window is open (called from the audio ISR): collects the detents, true = consumed */
+bool UiModern_VfoEncoderStep(int8_t dir);
+/* true while the SWR sweep overlay is up and the radio must not be tuned/retuned by keys */
+bool UiModern_SweepBusy(void);
+
 /* Encoder rotation hook (called from UiDriver_RotateEncoder): adjusts the value in the open
    tile menu detail card; returns true when the turn was consumed. */
 bool UiModern_EncoderStep(int8_t pot_diff);

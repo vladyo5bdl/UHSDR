@@ -4370,6 +4370,11 @@ static bool UiDriver_CheckFrequencyEncoder()
 	if (pot_diff != 0 && UiModern_ColorsEncoderStep(pot_diff > 0 ? 1 : -1)) {
 		return true;
 	}
+	/* modern main screen, BW / DSP window open: the frequency (VFO) encoder adjusts the selected
+	   row instead of tuning (the detents are collected here and applied by the main loop) */
+	if (pot_diff != 0 && UiModern_VfoEncoderStep(pot_diff > 0 ? 1 : -1)) {
+		return true;
+	}
 	/* RTTY DWD page (weather mode): the frequency encoder selects the DWD weather frequencies
 	   (steps through the list) instead of free tuning */
 	if (pot_diff != 0 && ts.txrx_mode == TRX_MODE_RX && ts.frequency_lock == false &&
@@ -4552,37 +4557,10 @@ static void UiDriver_RotateNormalEncoder(int8_t pot_diff, uint8_t enc) {
         MAX_FREQ = 5000.0;
     }
 
-    /* modern screen: while DSP PEAK FILTER or NOTCH is selected the second encoder (normally
-       RFG) automatically becomes the peak / notch frequency control - its chip label is
-       swapped to PEAK / NTCH there too (see UiDriver_GetEncoderDisplay) */
-    if (enc == ENC2 && UiModern_IsActive() &&
-        (ts.dsp.mode == DSP_SWITCH_PEAK_FILTER || ts.dsp.mode == DSP_SWITCH_NOTCH_MANUAL)) {
-        /* notch_frequency / peak_frequency are ulong Hz (NOT float!): integer arithmetic,
-           5 Hz per encoder detent, clamped to the manual notch/peak range */
-        ulong* pf = (ts.dsp.mode == DSP_SWITCH_PEAK_FILTER) ? &ts.dsp.peak_frequency : &ts.dsp.notch_frequency;
-        long v = (long)(*pf) + 5L * (long)pot_diff_step;
-        const long vmax = (long)MAX_FREQ;
-        if (v > vmax) v = vmax;
-        if (v < (long)MIN_PEAK_NOTCH_FREQ) v = (long)MIN_PEAK_NOTCH_FREQ;
-        *pf = (ulong)v;
-        AudioDriver_SetProcessingChain(ts.dmod_mode, false);
-        return;
-    }
-
-    /* modern screen: same automatic linking for DSP NR (and NR+NOTCH): the second encoder
-       (normally RFG) becomes the NR strength control, chip label swapped to NR */
-    if (enc == ENC2 && UiModern_IsActive() &&
-        (ts.dsp.mode == DSP_SWITCH_NR || ts.dsp.mode == DSP_SWITCH_NR_AND_NOTCH)) {
-        ts.dsp.nr_strength = change_and_limit_uint(
-                ts.dsp.nr_strength,
-                pot_diff_step * (ts.dsp.nr_strength >= 190 || ts.dsp.nr_strength <= 10 ? 1 : DSP_NR_STRENGTH_STEP),
-                DSP_NR_STRENGTH_MIN, DSP_NR_STRENGTH_MAX
-        );
-        if (ts.dsp.nr_strength == 189) ts.dsp.nr_strength = 185;
-        if (ts.dsp.nr_strength == 11) ts.dsp.nr_strength = 15;
-        nr_params.alpha = 0.799 + ((float32_t)ts.dsp.nr_strength / 1000.0);
-        return;
-    }
+    /* v131: the old modern-screen automatic linking of the second encoder (RFG -> PEAK / NTCH /
+       NR while a DSP mode is active) is GONE: the encoders keep their fixed roles (AF = volume,
+       RF = RF gain, RIT = WPM). NR strength, notch and peak frequency are adjusted in the DSP
+       window (physical DSP key) with any encoder. */
 
     if (filter_path_change && enc == ENC3) {
         AudioFilter_NextApplicableFilterPath(PATH_ALL_APPLICABLE | (pot_diff < 0 ? PATH_DOWN:PATH_UP), AudioFilter_GetFilterModeFromDemodMode(ts.dmod_mode), ts.filter_path);
@@ -4874,6 +4852,9 @@ static void UiDriver_RotateEncoder(int8_t pot_diff, uint8_t enc) {
         default:
             break;
     }
+    /* modern main screen (v131): the small encoders have fixed roles (AF = volume, RF = RF
+       gain, RIT = WPM) and turning one shows the "VOL 12" / "RFG 15" / "WPM 22" popup */
+    UiModern_EncoderTurned(enc);
 }
 
 static void UiDriver_RotateEncoderOne(void)
@@ -5021,7 +5002,7 @@ static void UiDriver_DisplayEncoderMode(uint8_t enc) {
 }
 
 static void UiDriver_PressEncoder(uint8_t enc) {
-    if (UiModern_EncoderPress(false)) return;      /* tile menu: confirm the encoder cursor tile */
+    if (UiModern_EncoderButton(enc, false)) return;  /* tile menu: confirm the cursor tile; modern main screen (v131): popup only, no function change */
     if (ts.menu_mode) return;
 
     uint8_t state = ts.enc_state[enc] >> ENC_STATE_BITS;
@@ -7168,7 +7149,17 @@ void UiDriver_UpdateDSPmode(uint8_t new_dsp_mode) {
 	UiDriver_DisplayDSPMode();
 }
 
+/* public query used by the modern DSP window (v131): is this DSP mode allowed in the current
+   mode / filter / sample rate? (same rules as the classic DSP key cycling) */
+bool UiDriver_IsDspModeAllowed(uint8_t dsp_mode)
+{
+    return (dsp_mode < DSP_SWITCH_MAX) && UiDriver_IsDspModePermitted((dsp_mode_t)dsp_mode);
+}
+
 static void UiAction_ChangeToNextDspMode(void) {
+	/* modern main screen (v131): the physical DSP key opens the DSP window (NR / A-NOTCH /
+	   NOTCH / PEAK) instead of cycling the DSP modes */
+	if (UiModern_KeyDSP()) return;
 	if(ts.dmod_mode != DEMOD_FM) {	  // allow selection/change of DSP only if NOT in FM
 		//
 		// I think we should alter this to use a counter
@@ -7488,6 +7479,9 @@ void UiAction_ChangeDebugInfoDisplay()
 
 static void UiAction_ChangeFilterBW(void)
 {
+	/* modern main screen (v131): the physical BW key opens the BW (+ SIDETONE) window instead of
+	   stepping the filter directly; the window's BW row steps the same filter presets */
+	if (UiModern_KeyBW()) return;
 	if(!ts.tune)
 	{
 		if (filter_path_change == true)
@@ -7567,6 +7561,7 @@ static void UiAction_GoToMainFmenu(void)
 // TODO: Split into separate actions and a composition
 static void UiAction_ChangeRxFilterOrFmToneBurst(void)
 {
+	if (ts.txrx_mode == TRX_MODE_RX && UiModern_KeyBW()) return;   /* v131: long press BW = the same window (no hidden ENC3 filter mode) */
 	if((!ts.tune) && (ts.txrx_mode == TRX_MODE_RX))	  // only allow in receive mode and when NOT in FM
 	{
 		filter_path_change = true;
@@ -7590,6 +7585,7 @@ static void UiAction_ToggleNoiseblanker(void)
 
 static void UiAction_ToggleTuneMode(void)
 {
+	if (UiModern_SweepBusy()) return;      /* v131: F5 is ignored while the SWR sweep owns the carrier */
 	ts.tune = RadioManagement_Tune(!ts.tune);
 	UiDriver_DisplayPowerLevel();           // tuning may change power level temporarily
 	UiDriver_FButton_F5Tune();
@@ -7968,7 +7964,7 @@ void UiDriver_ToggleTxDisable(void)
 }
 
 static void UiAction_EncoderHold(uint8_t enc) {
-    if (UiModern_EncoderPress(true)) return;       /* tile menu: long press = back / exit */
+    if (UiModern_EncoderButton(enc, true)) return; /* tile menu: long press = back / exit; modern main screen (v131): swallowed */
     if (ts.menu_mode) return;
 
     uint8_t state = ts.enc_state[enc] >> ENC_STATE_BITS;
@@ -8233,28 +8229,8 @@ void UiDriver_GetEncoderDisplay(uint8_t enc, char* label, size_t nl, char* value
     default:
         break;
     }
-    /* modern screen: DSP PEAK FILTER / NOTCH turns the RFG chip into the peak / notch frequency
-       control (highlighted like a selected chip); nothing to assign by hand */
-    if (enc == ENC2 && UiModern_IsActive() &&
-        (ts.dsp.mode == DSP_SWITCH_PEAK_FILTER || ts.dsp.mode == DSP_SWITCH_NOTCH_MANUAL)) {
-        if (ts.dsp.mode == DSP_SWITCH_PEAK_FILTER) {
-            lab = "PEAK";
-            snprintf(temp, sizeof(temp), "%4d", (int)ts.dsp.peak_frequency);
-        } else {
-            lab = "NTCH";
-            snprintf(temp, sizeof(temp), "%4d", (int)ts.dsp.notch_frequency);
-        }
-        val = temp;
-        style = ENC_STATE_TUNE_NORM;
-    }
-    /* modern screen: DSP NR / NR+NOTCH turns the RFG chip into the NR strength control */
-    if (enc == ENC2 && UiModern_IsActive() &&
-        (ts.dsp.mode == DSP_SWITCH_NR || ts.dsp.mode == DSP_SWITCH_NR_AND_NOTCH)) {
-        lab = "NR";
-        snprintf(temp, sizeof(temp), "%4d", (int)ts.dsp.nr_strength);
-        val = temp;
-        style = ENC_STATE_TUNE_NORM;
-    }
+    /* v131: no more RFG -> PEAK / NTCH / NR label swapping: the encoders keep their fixed
+       labels (VOL / RFG / WPM) and the DSP parameters live in the DSP window */
     snprintf(label, nl, "%s", lab);
     snprintf(value, nv, "%s", val);
     if (style_out != NULL) *style_out = style;
