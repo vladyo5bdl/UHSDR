@@ -7175,8 +7175,8 @@ static void lm_encpop_show(uint8_t enc)
 
 /* ---------------------------------------------------- BW / DSP windows */
 
-/* one number of a filter path name for the BW row: "750Hz" -> "750" (kind 1 = Hz, unit "Hz" is
-   appended by the caller), "2.7k" -> "2.7k" (kind 2, the k stays in the text), other -> as is */
+/* one number of a filter path name for the BW row: "750Hz" -> "750" (kind 1: the unit "Hz" is
+   appended by the caller), "2.7k" -> "2.7" (kind 2: unit "kHz"), other -> as is (kind 0) */
 static uint8_t lm_bw_num(const char* nm, char* out, size_t n)
 {
     if (out == NULL || n == 0) return 0;
@@ -7190,8 +7190,22 @@ static uint8_t lm_bw_num(const char* nm, char* out, size_t n)
         out[k] = 0;
         return 1;
     }
+    if (l > 1 && nm[l - 1] == 'k' && nm[0] >= '0' && nm[0] <= '9') {
+        size_t k = l - 1;
+        if (k > n - 1) k = n - 1;
+        memcpy(out, nm, k);
+        out[k] = 0;
+        return 2;
+    }
     snprintf(out, n, "%s", nm);
-    return 2;
+    return 0;
+}
+
+/* true when a filter path name is a number ("750Hz", "2.7k"), false for shape names like
+   "LPF" / "BPF" / "AM/SAM" / "FM" */
+static bool lm_bw_isnum(const char* nm)
+{
+    return (nm != NULL && nm[0] >= '0' && nm[0] <= '9');
 }
 
 static uint8_t lm_win_rows(lm_wrow_t* r)
@@ -7200,23 +7214,30 @@ static uint8_t lm_win_rows(lm_wrow_t* r)
     if (lovl.win_kind == LM_WIN_BW) {
         /* v137: BW shows the complete filter path like the classic UI / the old BW chip:
            "<filter width>/<passband centre>", e.g. "300/750 Hz" (CW Filter: the 300 Hz wide
-           filter centred on 750 Hz audio). The filter row cycles through ALL CW paths (incl.
-           the 100 Hz and 200 Hz wide ones), so the filter width part is what changes first. */
+           filter centred on 750 Hz audio). v138: in the modes whose paths only carry a shape
+           name (SSB: "LPF"/"BPF", AM/SAM: "AM/SAM", FM: "FM") the BW row shows the filter
+           bandwidth from the filter name instead ("2.7 kHz", "4.6 kHz", ...). */
         const char* names[2] = { NULL, NULL };
         AudioFilter_GetNamesOfFilterPath(ts.filter_path, names);
+        const bool fn_num = lm_bw_isnum(names[0]);
+        const bool pn_num = lm_bw_isnum(names[1]);
         char fn[12], pn[12], num[20], unit[6];
-        const uint8_t fk = lm_bw_num(names[0], fn, sizeof(fn));
-        const uint8_t pk = lm_bw_num(names[1], pn, sizeof(pn));
         num[0] = 0; unit[0] = 0;
-        if (fn[0] && pn[0] && strcmp(fn, pn) != 0 && fk == pk) {
-            snprintf(num, sizeof(num), "%s/%s", fn, pn);
+        if (fn_num && pn_num) {
+            /* CW / narrow SSB paths: filter width / passband centre */
+            const uint8_t fk = lm_bw_num(names[0], fn, sizeof(fn));
+            const uint8_t pk = lm_bw_num(names[1], pn, sizeof(pn));
+            if (fk == pk && strcmp(fn, pn) != 0) snprintf(num, sizeof(num), "%s/%s", fn, pn);
+            else snprintf(num, sizeof(num), "%s", pn[0] ? pn : fn);
             if (fk == 1) snprintf(unit, sizeof(unit), "Hz");
-        } else if (pn[0]) {
-            snprintf(num, sizeof(num), "%s", pn);
-            if (pk == 1) snprintf(unit, sizeof(unit), "Hz");
+            else if (fk == 2) snprintf(unit, sizeof(unit), "kHz");
         } else {
+            /* shape-named paths (LPF / BPF / AM/SAM / FM): show the filter bandwidth */
+            const char* src = fn_num ? names[0] : ((names[0] != NULL && names[0][0]) ? names[0] : names[1]);
+            const uint8_t k = lm_bw_num(src, fn, sizeof(fn));
             snprintf(num, sizeof(num), "%s", fn);
-            if (fk == 1) snprintf(unit, sizeof(unit), "Hz");
+            if (k == 1) snprintf(unit, sizeof(unit), "Hz");
+            else if (k == 2) snprintf(unit, sizeof(unit), "kHz");
         }
         snprintf(r[0].lab, sizeof(r[0].lab), "BW");
         snprintf(r[0].val, sizeof(r[0].val), "%s", num);
@@ -7396,9 +7417,14 @@ static bool lm_win_adjust(uint8_t row, int dir)
     bool ch = false;
     if (lovl.win_kind == LM_WIN_BW) {
         if (row == 0) {
-            /* v132: all applicable filters of the mode are selectable here (CW: every CW filter
-               width down to 100 Hz, not only the four CW Filter 1..4 presets = PATH_USE_RULES) */
-            AudioFilter_NextApplicableFilterPath(PATH_ALL_APPLICABLE | ((dir < 0) ? PATH_DOWN : PATH_UP),
+            /* v132: in CW all applicable filters are selectable here (every CW filter width down
+               to the 100 Hz ones, not only the four CW Filter 1..4 presets). v138: the other
+               modes step through their preset filters (SSB Filter 1..4, AM Filter 1..4, the FM
+               set): PATH_ALL_APPLICABLE there walked the raw path table (LPF/BPF duplicates,
+               narrow CW paths, AM/SAM triplets) which made no sense on screen. */
+            const uint16_t q = ((ts.dmod_mode == DEMOD_CW) ? PATH_ALL_APPLICABLE : PATH_USE_RULES) |
+                               ((dir < 0) ? PATH_DOWN : PATH_UP);
+            AudioFilter_NextApplicableFilterPath(q,
                                                  AudioFilter_GetFilterModeFromDemodMode(ts.dmod_mode), ts.filter_path);
             AudioDriver_SetProcessingChain(ts.dmod_mode, false);
             lm.scope_sig ^= 1u;
