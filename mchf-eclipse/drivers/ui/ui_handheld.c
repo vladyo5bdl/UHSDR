@@ -4249,6 +4249,17 @@ enum { LM_CHIP_NONE = 0, LM_CHIP_BW, LM_CHIP_AGC, LM_CHIP_DSP, LM_CHIP_STEP,
 
 static lm_state_t lm;
 
+/* v137: FT8/FT4 decoder on the MAIN screen. Enabled with the "FT8" pill of the non-CW bottom
+   row (SSB etc.); while on, the spectrum area (81..210) shows the FT8 view like the reference
+   photo: audio spectrum 0..2.5 kHz + scale + waterfall, the decode table (flag, UTC, dB, DT,
+   Freq, Message; 7 rows) and the row becomes FT8/FT4 | HOLD/CLR | MAP | MY INFO | LOG. */
+static struct {
+    uint8_t  on;            /* decoder + main-screen FT8 view active */
+    uint8_t  hold;          /* HOLD: freeze the decode table (the decoder keeps running) */
+    uint32_t wf_sig;        /* Ft8_RxWfSig last drawn */
+    char     tab_sig[40];   /* table content signature last drawn */
+} lmfm;
+
 /* CW beacon state (LM_SCREEN_CWBEACON). Lives next to the modern UI state because the status
    bar shows a BCN indicator on every screen while a beacon is armed/transmitting; the page
    and the scheduler are further down (CW BEACON page section). armed is never persisted: at
@@ -4293,16 +4304,20 @@ static uint8_t  lm_btn_wd_arr[LM_BTN_NUM];
    SPLIT | VFO A/B | CW MSG - CW DECODE switches the CW decoder on/off (lit while on; the CW DECODE
    panel replaces the waterfall box). Other modes (SSB/AM/FM): TUNE | SPLIT | VFO A/B. Widths follow
    the labels (8x12 font, 8 px advance, 6 px padding); the spare width is shared evenly. */
-enum { LM_BA_CWTUNE = 0, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG, LM_BA_TUNE };
+enum { LM_BA_CWTUNE = 0, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG, LM_BA_TUNE,
+       LM_BA_FT8, LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG };
 static const char* const lm_btn_lab_cw[]  = { "CW TUNE", "CW DECODE", "SPLIT", "VFO A/B", "CW MSG" };
 static const uint8_t       lm_btn_act_cw[] = { LM_BA_CWTUNE, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG };
-/* v135: in the non-CW modes (SSB/AM/FM/DIGI) the TUNE | SPLIT | VFO A/B pills are removed for
-   now (operator: "scoate pilul tune, split, vfo a si b... ramane de gandut ce punem acolo"):
-   the row stays empty there. The arrays are kept for the future pill set (only the first
-   LM_BTN_N_OTH entries are used). */
-#define LM_BTN_N_OTH 0
-static const char* const lm_btn_lab_oth[1]  = { "" };
-static const uint8_t       lm_btn_act_oth[1] = { LM_BA_TUNE };
+/* v137: non-CW modes: one "FT8" pill starts/stops the FT8/FT4 decoder on the main screen
+   (v135 had removed TUNE | SPLIT | VFO A/B); while the main-screen FT8 view is on the row
+   becomes the FT8 button set like the FT8 page (protocol toggle, HOLD/CLEAR, MAP, MY INFO,
+   open the full decoder page = LOG). */
+#define LM_BTN_N_OTH 1
+static const char* const lm_btn_lab_oth[]  = { "FT8" };
+static const uint8_t       lm_btn_act_oth[] = { LM_BA_FT8 };
+#define LM_BTN_N_FT8 5
+static const char* const lm_btn_lab_ft8[]  = { "FT8/FT4", "HOLD/CLR", "MAP", "MY INFO", "LOG" };
+static const uint8_t       lm_btn_act_ft8[] = { LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG };
 static uint8_t lm_btn_cur_n;
 static uint8_t lm_btn_cur_act[LM_BTN_NUM];
 static char    lm_btn_cur_lab[LM_BTN_NUM][14];
@@ -4526,6 +4541,14 @@ static bool lm_overlay_touch(int px, int py, bool long_press);
 static void lm_overlay_reset(void);
 static void lm_encpop_show(uint8_t enc);
 static void lm_swr_start(void);
+/* v137: FT8 on the main screen */
+static void lm_ft8main_force(void);
+static void lm_ft8main_draw(void);
+static void lm_ft8main_toggle(void);
+static void lm_ft8main_open_page(bool map);
+static void lm_ft8main_open_myinfo(void);
+static void lm_ftx_rx_service(void);
+static void lm_myinfo_open(void);
 static float32_t lm_center_shift(void);
 static void lm_menu_open(void);
 static void lm_menu_touch(int px, int py, bool long_press);
@@ -6820,6 +6843,13 @@ static void lm_draw_middle_force(void)
     lm_fill(0, ty, LM_W, (uint16_t)(sb - ty), C->bg);
     hh_end();
     lm_draw_title();
+    if (lmfm.on) {
+        /* v137: main-screen FT8/FT4 view (audio spectrum + waterfall + decode table) */
+        lm_ft8main_force();
+        lm.scope_sig = lm_scope_sig();
+        lm.wf_line_seen = sd.wfall_line;
+        return;
+    }
     if (!g.scope_on && !g.wf_on) {
         hh_begin();
         lm_fill(0, sy, LM_W, (uint16_t)(sb - sy), C->specbg);
@@ -6870,6 +6900,7 @@ static void lm_refresh_spectrum(void)
 {
     if (!hh_touch_calibrated()) return;
     if (lm_overlay_active()) return;              /* popup/window over the spectrum: keep the frozen frame */
+    if (lmfm.on) return;                          /* v137: the FT8 main view owns the spectrum area */
     lm_specgeom_t g;
     lm_spec_geom(&g);
     const int dec_h = lm_dec_strip_on() ? LM_DEC_H : 0;
@@ -6908,15 +6939,18 @@ static void lm_btn_layout(void)
     /* pick the label/action set of the current mode, compute the widths from the text
        (8x12 font, 8 px advance, 6 px padding) and share the spare width evenly */
     const bool cw = (ts.dmod_mode == DEMOD_CW);
+    const char* const* labs = cw ? lm_btn_lab_cw : (lmfm.on ? lm_btn_lab_ft8 : lm_btn_lab_oth);
+    const uint8_t* acts = cw ? lm_btn_act_cw : (lmfm.on ? lm_btn_act_ft8 : lm_btn_act_oth);
     const uint8_t n = cw ? (uint8_t)(sizeof(lm_btn_act_cw) / sizeof(lm_btn_act_cw[0]))
-                         : (uint8_t)LM_BTN_N_OTH;
+                         : (lmfm.on ? (uint8_t)LM_BTN_N_FT8 : (uint8_t)LM_BTN_N_OTH);
     lm_btn_cur_n = n;
     uint16_t w[LM_BTN_NUM];
     int sum = 0;
     for (uint8_t i = 0; i < n; i++) {
-        snprintf(lm_btn_cur_lab[i], sizeof(lm_btn_cur_lab[i]), "%s",
-                 cw ? lm_btn_lab_cw[i] : lm_btn_lab_oth[i]);
-        lm_btn_cur_act[i] = cw ? lm_btn_act_cw[i] : lm_btn_act_oth[i];
+        /* v137: the FT8 protocol button shows the current protocol (FT8 / FT4), like the page */
+        if (!cw && lmfm.on && i == 0) snprintf(lm_btn_cur_lab[i], sizeof(lm_btn_cur_lab[i]), "%s", Ft8_RxIsFt4() ? "FT4" : "FT8");
+        else snprintf(lm_btn_cur_lab[i], sizeof(lm_btn_cur_lab[i]), "%s", labs[i]);
+        lm_btn_cur_act[i] = acts[i];
         w[i] = (uint16_t)(strlen(lm_btn_cur_lab[i]) * 8 + 6);
         sum += (int)w[i];
     }
@@ -6981,10 +7015,11 @@ static void lm_draw_buttons(bool force)
     }
 
     lm_btn_layout();
-    /* row signature: button count + actions (changes on a CW <-> other mode switch) */
+    /* row signature: button count + actions + labels (changes on a CW <-> other mode switch,
+       FT8 on/off, FT8 <-> FT4 protocol) */
     char rsig[96];
     int p = snprintf(rsig, sizeof(rsig), "%u", (unsigned)lm_btn_cur_n);
-    for (uint8_t i = 0; i < lm_btn_cur_n && p < (int)sizeof(rsig) - 4; i++) p += snprintf(rsig + p, sizeof(rsig) - (size_t)p, "|%u", (unsigned)lm_btn_cur_act[i]);
+    for (uint8_t i = 0; i < lm_btn_cur_n && p < (int)sizeof(rsig) - 4; i++) p += snprintf(rsig + p, sizeof(rsig) - (size_t)p, "|%u:%s", (unsigned)lm_btn_cur_act[i], lm_btn_cur_lab[i]);
     if (strcmp(rsig, lm_btn_row_sig) != 0) {
         snprintf(lm_btn_row_sig, sizeof(lm_btn_row_sig), "%s", rsig);
         force = true;
@@ -7001,7 +7036,9 @@ static void lm_draw_buttons(bool force)
         const uint16_t x = lm_btn_x[i], w = lm_btn_wd(i);
         const uint8_t a = lm_btn_cur_act[i];
         const bool lit = (a == LM_BA_CWTUNE && snap_armed) || (a == LM_BA_SPLIT && split_on) ||
-                         (a == LM_BA_TUNE && tune_on) || (a == LM_BA_CWDEC && ts.cw_decoder_enable != 0);
+                         (a == LM_BA_TUNE && tune_on) || (a == LM_BA_CWDEC && ts.cw_decoder_enable != 0) ||
+                         (a == LM_BA_FT8 && lmfm.on) || (a == LM_BA_FT8PROTO && lmfm.on && Ft8_RxIsFt4()) ||
+                         (a == LM_BA_HOLDCLR && lmfm.hold);
         const uint8_t seen = (uint8_t)((lit ? 1u : 0u) | (cls ? 2u : 0u));
         if (!force && seen == lm.btn_seen[i]) continue;
         lm.btn_seen[i] = seen;
@@ -7138,26 +7175,48 @@ static void lm_encpop_show(uint8_t enc)
 
 /* ---------------------------------------------------- BW / DSP windows */
 
+/* one number of a filter path name for the BW row: "750Hz" -> "750" (kind 1 = Hz, unit "Hz" is
+   appended by the caller), "2.7k" -> "2.7k" (kind 2, the k stays in the text), other -> as is */
+static uint8_t lm_bw_num(const char* nm, char* out, size_t n)
+{
+    if (out == NULL || n == 0) return 0;
+    out[0] = 0;
+    if (nm == NULL) return 0;
+    const size_t l = strlen(nm);
+    if (l > 2 && nm[l - 2] == 'H' && nm[l - 1] == 'z') {
+        size_t k = l - 2;
+        if (k > n - 1) k = n - 1;
+        memcpy(out, nm, k);
+        out[k] = 0;
+        return 1;
+    }
+    snprintf(out, n, "%s", nm);
+    return 2;
+}
+
 static uint8_t lm_win_rows(lm_wrow_t* r)
 {
     memset(r, 0, 4 * sizeof(*r));
     if (lovl.win_kind == LM_WIN_BW) {
+        /* v137: BW shows the complete filter path like the classic UI / the old BW chip:
+           "<filter width>/<passband centre>", e.g. "300/750 Hz" (CW Filter: the 300 Hz wide
+           filter centred on 750 Hz audio). The filter row cycles through ALL CW paths (incl.
+           the 100 Hz and 200 Hz wide ones), so the filter width part is what changes first. */
         const char* names[2] = { NULL, NULL };
         AudioFilter_GetNamesOfFilterPath(ts.filter_path, names);
-        const char* nm = (names[1] != NULL && names[1][0]) ? names[1] : ((names[0] != NULL) ? names[0] : "");
-        char num[10], unit[6];
+        char fn[12], pn[12], num[20], unit[6];
+        const uint8_t fk = lm_bw_num(names[0], fn, sizeof(fn));
+        const uint8_t pk = lm_bw_num(names[1], pn, sizeof(pn));
         num[0] = 0; unit[0] = 0;
-        const size_t l = strlen(nm);
-        if (l > 2 && nm[l - 2] == 'H' && nm[l - 1] == 'z') {
-            size_t k = l - 2; if (k > sizeof(num) - 1) k = sizeof(num) - 1;
-            memcpy(num, nm, k); num[k] = 0;
-            snprintf(unit, sizeof(unit), "Hz");
-        } else if (l > 1 && nm[l - 1] == 'k') {
-            size_t k = l - 1; if (k > sizeof(num) - 1) k = sizeof(num) - 1;
-            memcpy(num, nm, k); num[k] = 0;
-            snprintf(unit, sizeof(unit), "kHz");
+        if (fn[0] && pn[0] && strcmp(fn, pn) != 0 && fk == pk) {
+            snprintf(num, sizeof(num), "%s/%s", fn, pn);
+            if (fk == 1) snprintf(unit, sizeof(unit), "Hz");
+        } else if (pn[0]) {
+            snprintf(num, sizeof(num), "%s", pn);
+            if (pk == 1) snprintf(unit, sizeof(unit), "Hz");
         } else {
-            snprintf(num, sizeof(num), "%s", nm);
+            snprintf(num, sizeof(num), "%s", fn);
+            if (fk == 1) snprintf(unit, sizeof(unit), "Hz");
         }
         snprintf(r[0].lab, sizeof(r[0].lab), "BW");
         snprintf(r[0].val, sizeof(r[0].val), "%s", num);
@@ -8341,9 +8400,40 @@ static bool lm_freq_encoder_press(bool long_press)
 
 static void lm_button_action(int i, bool long_press)
 {
-    (void)long_press;
     if (i < 0 || i >= (int)lm_btn_cur_n) return;
     switch (lm_btn_cur_act[i]) {
+    case LM_BA_FT8:     /* v137: start/stop the FT8/FT4 decoder on the main screen */
+        lm_ft8main_toggle();
+        break;
+    case LM_BA_FT8PROTO:    /* FT8 <-> FT4 (restarts the decoder; list cleared, like the page) */
+        if (lmfm.on) {
+            Ft8_RxSetProtocol(Ft8_RxIsFt4() ? 0u : 1u);
+            lmfm.wf_sig = 0xFFFFFFFFu;
+            lmfm.tab_sig[0] = 0;
+            lm_ft8main_force();
+            lm_draw_buttons(false);
+        }
+        break;
+    case LM_BA_HOLDCLR:     /* tap = clear the decode list; long press = HOLD (freeze the table) */
+        if (long_press) {
+            lmfm.hold = (uint8_t)(lmfm.hold ? 0 : 1);
+            if (!lmfm.hold) lm_ft8main_force();
+        } else {
+            Ft8_RxClear();
+            lmfm.hold = 0;
+            lm_ft8main_force();
+        }
+        lm_draw_buttons(false);
+        break;
+    case LM_BA_FT8MAP:      /* full FT8 page, map view (receivers keeps running) */
+        lm_ft8main_open_page(true);
+        break;
+    case LM_BA_FT8MI:       /* MY INFO editor, returns to the main screen when done */
+        lm_ft8main_open_myinfo();
+        break;
+    case LM_BA_FT8LOG:      /* full FT8 page, list/log view */
+        lm_ft8main_open_page(false);
+        break;
     case LM_BA_CWTUNE:  /* CW TUNE / SNAP: zero-beat snap, same as the classic F2 key */
         UiDriver_TriggerSnap();
         break;
@@ -8428,7 +8518,18 @@ static void lm_refresh_periodic(void)
         lm_draw_buttons(false);
         return;
     }
-    {
+    if (lmfm.on && ts.dmod_mode == DEMOD_CW) {
+        /* v137: FT8 is USB - leaving the SSB modes stops the main-screen decoder */
+        lmfm.on = 0;
+        lmfm.hold = 0;
+        lmfm.tab_sig[0] = 0;
+        Ft8_RxStop();
+        lm_draw_middle_force();
+        lm_btn_row_sig[0] = 0;          /* pill row back to the CW set */
+    }
+    if (!lmfm.on) {
+        /* v137: with the main-screen FT8 view on, the spectrum area belongs to the FT8 view
+           (lm_ft8main_draw) - only the title tags and the chrome below are refreshed here */
         uint8_t view = hh_view_code();
         if (view != lm.view_seen) {
             lm.view_seen = view;
@@ -8439,12 +8540,14 @@ static void lm_refresh_periodic(void)
             lm_draw_middle_force();
         }
     }
-    if (hh_touch_calibrated()) lm_draw_ruler(false);
-    lm_draw_scope_dbm(false);
+    if (!lmfm.on) {
+        if (hh_touch_calibrated()) lm_draw_ruler(false);
+        lm_draw_scope_dbm(false);
+    }
     lm_draw_dsp_tag(false);
     lm_draw_step_tag(false);
 
-    {
+    if (!lmfm.on) {
         /* decoder state: 0 off, 1 thin strip, 2 CW DECODE panel (v131). The panel is expanded
            again whenever the CW decoder is switched off or left, so it starts expanded */
         if (ts.dmod_mode != DEMOD_CW || !ts.cw_decoder_enable) lm_cwdec_collapsed = 0;
@@ -8644,6 +8747,9 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
     }
     /* title band: display only */
     if (py >= (int)lm_title_y() && py < (int)lm_spec_y()) return;
+    /* v137: main-screen FT8 view: the spectrum area belongs to the decoder - taps there are
+       swallowed (no tap-to-tune over the decode table); the bottom pills stay active */
+    if (lmfm.on && py >= (int)lm_spec_y() && py < (int)lm_spec_bottom()) return;
     /* CW DECODE panel (v131): a tap on the panel collapses it to the old thin decoder strip;
        a tap on that strip expands the panel again (DEMOD_DIGI keeps the strip) */
     if (ts.dmod_mode == DEMOD_CW && (ts.cw_decoder_enable != 0) && !UiHandheld_3DModeActive() && !long_press) {
@@ -9277,8 +9383,10 @@ uint32_t UiModern_Ft8NowMs(void)
 bool UiModern_Ft8Active(void)
 {
     /* also true while the MY INFO editor is open over the FT8 page: the receiver keeps
-       running (audio tap + slot task) while the operator types call/grid */
-    return lm.active && (lm.screen == LM_SCREEN_FT8 || lm.screen == LM_SCREEN_MYINFO);
+       running (audio tap + slot task) while the operator types call/grid; v137: also true
+       while the FT8 decoder runs on the MAIN screen (lmfm.on) */
+    return lm.active && (lm.screen == LM_SCREEN_FT8 || lm.screen == LM_SCREEN_MYINFO ||
+                         (lm.screen == LM_SCREEN_MAIN && lmfm.on));
 }
 
 /* standard FT8 / FT4 dial frequency table (all bands) */
@@ -10079,17 +10187,38 @@ static void lm_dec_restore_ham(void)
 
 static void lm_ft8_open(void)
 {
-    lm_dec_save_ham();
-    Ft8_RxStart();
-    lm_ft8_force_usb_12k();
+    /* v137: opened from the main-screen FT8 view (MAP / LOG pills): the receiver is already
+       running in USB+12k - keep it and the decode list, do not save/restore the HAM state */
+    if (!(lmfm.on && Ft8_RxActive())) {
+        lm_dec_save_ham();
+        Ft8_RxStart();
+        lm_ft8_force_usb_12k();
+    }
     lm.screen = LM_SCREEN_FT8;
     lmf.map_view = 0;
     lmf.zoom = 0;
+    lmf.sel_valid = 0;
     lm_ft8_draw_all();
 }
 
 static void lm_ft8_close(void)
 {
+    if (lmfm.on) {
+        /* v137: opened from the main-screen FT8 view: back to the main screen, the main-screen
+           FT8 decoder keeps running (no stop, no HAM restore) */
+        lmf.map_view = 0;
+        lmf.zoom = 0;
+        lmf.sel_valid = 0;
+        lm.screen = LM_SCREEN_MAIN;
+        lm.last_tick = ts.sysclock;
+        lm.last_spec_tick = ts.sysclock;
+        lm.view_seen = hh_view_code();
+        lm.scope_sig = lm_scope_sig();
+        lm.wf_line_seen = 0xFFFFFFFFu;
+        lm.ruler_sig[0] = 0;
+        lm_draw_all();
+        return;
+    }
     Ft8_RxStop();
     lm_dec_restore_ham();                   /* back to the HAM frequency/mode/filter from before */
     lm_return_to_menu();
@@ -10190,12 +10319,22 @@ static void lm_myinfo_open(void)
     lm_myinfo_draw();
 }
 
-/* leave the MY INFO editor: back to the FT8 decoder page or to the WSPR TX page */
+/* leave the MY INFO editor: back to the FT8 decoder page, to the WSPR TX page, or (v137,
+   lm_mi_back == 2) to the main screen with the main-screen FT8 decoder still on */
 static void lm_myinfo_return(void)
 {
     if (lm_mi_back == 1) {
         lm.screen = LM_SCREEN_WSPR;
         lm_wspr_draw_all();
+    } else if (lm_mi_back == 2 && lmfm.on) {
+        lm.screen = LM_SCREEN_MAIN;
+        lm.last_tick = ts.sysclock;
+        lm.last_spec_tick = ts.sysclock;
+        lm.view_seen = hh_view_code();
+        lm.scope_sig = lm_scope_sig();
+        lm.wf_line_seen = 0xFFFFFFFFu;
+        lm.ruler_sig[0] = 0;
+        lm_draw_all();
     } else {
         lm.screen = LM_SCREEN_FT8;
         lm_ft8_draw_all();
@@ -10416,6 +10555,253 @@ static void lm_ft8_tick(void)
     } else {
         lm_ft8_draw_map(false);
     }
+}
+
+/* =====================================================================================
+ **   FT8 / FT4 ON THE MAIN SCREEN (v137): enabled by the "FT8" pill of the non-CW bottom
+ **   row; the spectrum area (81..210) shows the FT8 view like the reference photo:
+ **     y 81..100   audio spectrum 0..2.5 kHz (Ft8_RxSpectrum) with grid lines
+ **     y 101..108  scale labels (0.5k 1.0k 1.5k 2.0k 2.5k)
+ **     y 109..124  waterfall (16 rows, Ft8_RxRenderWfRow)
+ **     y 125..132  table header: UTC dB DT Freq Message
+ **     y 134..207  7 decode rows: country flag, UTC (slot start from the slot clock),
+ **                 dB, DT, Freq, message text (CQ green, newest bright, older faded)
+ **   Bottom pills: FT8/FT4 | HOLD/CLR | MAP | MY INFO | LOG (the FT8 page buttons).
+ ** ===================================================================================== */
+#define LM_FM_SPEC_H    20
+#define LM_FM_SPEC_Y    (lm_spec_y())                  /* 81 */
+#define LM_FM_WF_Y      (LM_FM_SPEC_Y + LM_FM_SPEC_H + 8)   /* 109: after the 8 px scale labels */
+#define LM_FM_WF_H      16
+#define LM_FM_HDR_Y     (LM_FM_WF_Y + LM_FM_WF_H)      /* 125 */
+#define LM_FM_ROW_Y0    (LM_FM_HDR_Y + 9)              /* 134 */
+#define LM_FM_ROW_STEP  11
+#define LM_FM_ROWS      7
+
+/* UTC HH:MM:SS of the start of FT8 slot 'slot' (slot clock: ms = slot * slot_ms - offset) */
+static void lm_ft8_slot_hms(uint16_t slot, char* out, size_t n)
+{
+    ft8_status_t st;
+    Ft8_RxStatus(&st);
+    int64_t t = (int64_t)slot * (int64_t)Ft8_RxSlotMs() - (int64_t)st.offset_ms;
+    const int64_t day = 86400000LL;
+    t %= day;
+    if (t < 0) t += day;
+    const uint32_t s = (uint32_t)(t / 1000LL) % 86400u;
+    snprintf(out, n, "%02u:%02u:%02u", (unsigned)(s / 3600u), (unsigned)((s / 60u) % 60u), (unsigned)(s % 60u));
+}
+
+static uint32_t lm_ft8main_table_hash(int n)
+{
+    uint32_t hs = 0x1234567u ^ (uint32_t)n;
+    for (int i = 0; i < n; i++) {
+        ft8_msg_t m;
+        if (!Ft8_RxHistoryAt(i, &m)) break;
+        hs = hs * 33u + (uint32_t)(uint16_t)m.snr + ((uint32_t)m.freq << 8);
+        hs = hs * 37u + (uint32_t)m.slot;
+        for (const char* p = m.text; *p; p++) hs = hs * 31u + (uint8_t)*p;
+        for (const char* p = m.call; *p; p++) hs = hs * 29u + (uint8_t)*p;
+        for (const char* p = m.grid; *p; p++) hs = hs * 31u + (uint8_t)*p;
+    }
+    for (const char* p = lm_my.grid; *p; p++) hs = hs * 29u + (uint8_t)*p;
+    for (const char* p = lm_my.call; *p; p++) hs = hs * 27u + (uint8_t)*p;
+    return hs;
+}
+
+/* audio spectrum (20 px) + scale labels (8 px) + waterfall (16 rows) of the FT8 main view */
+static void lm_ft8main_spec_wf(void)
+{
+    lm_ft8_pal_init();
+    const int w = LM_FT8_SPEC_W;          /* 310, x = 5..314 (same buffers as the page) */
+    const int x0 = 5;
+    const int ph = LM_FM_SPEC_H;
+    Ft8_RxSpectrum(lm_ft8_spec_a, w, 8);
+    for (int x = 0; x < w; x++) {
+        int h = ((int)lm_ft8_spec_a[x] * (ph - 1)) / 255;
+        if (h < 0) h = 0;
+        if (h > ph - 1) h = ph - 1;
+        lm_ft8_spec_h[x] = (uint8_t)h;
+    }
+    static const uint16_t hz[5] = { 500, 1000, 1500, 2000, 2500 };
+    static const char* const hl[5] = { "0.5k", "1.0k", "1.5k", "2.0k", "2.5k" };
+    const uint16_t body = lm_blend565(LM_COL_CYAN, LM_COL_SPECBG, 2);
+    const sFONT* tiny = UiLcdHy28_Font(HH_F_TINY);
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite((uint16_t)x0, (uint16_t)w, (uint16_t)LM_FM_SPEC_Y, (uint16_t)(ph + 8));
+    for (int j = 0; j < ph + 8; j++) {
+        uint16_t* row = lm_rowbuf;
+        for (int k = 0; k < w; k++) row[k] = LM_COL_SPECBG;
+        if (j < ph) {
+            for (int i = 0; i < 5; i++) {
+                const int gx = (int)(((uint32_t)(hz[i] - 200u) * (uint32_t)w) / 2600u);
+                if (gx >= 0 && gx < w) row[gx] = LM_COL_GRID;
+            }
+            for (int k = 0; k < w; k++) {
+                const int top = (ph - 1) - (int)lm_ft8_spec_h[k];
+                if (j >= top) {
+                    const uint8_t a = lm_ft8_spec_a[k];
+                    if (a == 0) row[k] = LM_COL_SPECBG;
+                    else if (j == top) row[k] = ((int)lm_ft8_spec_h[k] * 5 >= ph * 3) ? LM_COL_VALUE : LM_COL_CYAN;
+                    else if (j == ph - 1) row[k] = LM_COL_CYAN;
+                    else row[k] = body;
+                }
+            }
+        } else if (tiny != NULL) {
+            const int jr = j - ph;
+            for (int i = 0; i < 5; i++) {
+                const int gx = (int)(((uint32_t)(hz[i] - 200u) * (uint32_t)w) / 2600u);
+                const int tw = (int)strlen(hl[i]) * 7 + 1;
+                int lx = gx - tw / 2;
+                if (lx < 6) lx = 6;
+                if (lx + tw > w - 2) lx = w - 2 - tw;
+                lm_rowbuf_text(row, lx, jr, hl[i], LM_COL_LABEL, LM_COL_SPECBG, tiny);
+            }
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)w);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+    {
+        const int wz = w, rows = LM_FM_WF_H;
+        hh_begin();
+        UiLcdHy28_BulkPixel_OpenWrite((uint16_t)x0, (uint16_t)wz, (uint16_t)LM_FM_WF_Y, (uint16_t)rows);
+        for (int j = 0; j < rows; j++) {
+            Ft8_RxRenderWfRow(lm_rowbuf, wz, j, rows, lm_ft8_pal);
+            UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, (uint32_t)wz);
+        }
+        UiLcdHy28_BulkPixel_CloseWrite();
+        hh_end();
+    }
+}
+
+/* decode table: header + up to 7 rows (flag, UTC, dB, DT, Freq, message); redraws only when the
+   content hash changed (or force); the caller handles lmfm.hold */
+static void lm_ft8main_table(bool force)
+{
+    lm_myinfo_load();
+    const int total = Ft8_RxHistoryCount();
+    const int n = (total > LM_FM_ROWS) ? LM_FM_ROWS : total;
+    char sig[40];
+    snprintf(sig, sizeof(sig), "%d|%08lx", n, (unsigned long)lm_ft8main_table_hash(n));
+    if (!force && strcmp(sig, lmfm.tab_sig) == 0) return;
+    snprintf(lmfm.tab_sig, sizeof(lmfm.tab_sig), "%s", sig);
+    hh_begin();
+    lm_fill(0, (uint16_t)LM_FM_HDR_Y, LM_W, (uint16_t)(lm_spec_bottom() - LM_FM_HDR_Y + 1), LM_COL_SPECBG);
+    hh_end();
+    lm_text(20, (uint16_t)LM_FM_HDR_Y, "UTC", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
+    lm_text_r(103, (uint16_t)LM_FM_HDR_Y, "dB", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
+    lm_text_r(129, (uint16_t)LM_FM_HDR_Y, "DT", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
+    lm_text_r(160, (uint16_t)LM_FM_HDR_Y, "Freq", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
+    lm_text(164, (uint16_t)LM_FM_HDR_Y, "Message", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
+    if (n == 0) {
+        ft8_status_t st;
+        Ft8_RxStatus(&st);
+        const char* msg = st.synced_audio ? "Listening for FT8 signals..." : "NO AUDIO - USB + 12 kHz filter?";
+        lm_text_c(0, (uint16_t)(LM_FM_ROW_Y0 + 40), LM_W, msg, LM_COL_DIMTXT, LM_COL_SPECBG, HH_F_TINY);
+        return;
+    }
+    ft8_msg_t m0;
+    uint16_t top_slot = 0;
+    if (Ft8_RxHistoryAt(0, &m0)) top_slot = m0.slot;
+    for (int i = 0; i < n; i++) {
+        ft8_msg_t m;
+        if (!Ft8_RxHistoryAt(i, &m)) break;
+        const uint16_t row = (uint16_t)(LM_FM_ROW_Y0 + i * LM_FM_ROW_STEP);
+        const uint16_t age = (uint16_t)(top_slot - m.slot);
+        const int fade = (age == 0) ? 256 : ((age == 1) ? 184 : 112);
+        char call[12], grid[8];
+        lm_ft8_resolve(&m, call, sizeof(call), grid, sizeof(grid));
+        const char* iso = call[0] ? Ft8_CountryIso(call) : 0;
+        const uint16_t* flag = iso ? Ft8_FlagForIso(iso) : 0;
+        lm_ft8_flag_draw(flag, 2, row, LM_COL_SPECBG, fade);
+        char hms[12];
+        lm_ft8_slot_hms(m.slot, hms, sizeof(hms));
+        lm_text(20, (uint16_t)(row + 1), hms, lm_fade565(LM_COL_TEXT, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
+        char sb[8];
+        snprintf(sb, sizeof(sb), "%3d", (int)m.snr);
+        const uint16_t scol = lm_fade565((m.snr >= 0) ? LM_COL_GREEN : ((m.snr >= -12) ? LM_COL_VALUE : LM_COL_LABEL), LM_COL_SPECBG, fade);
+        lm_text_r(103, (uint16_t)(row + 1), sb, scol, LM_COL_SPECBG, HH_F_TINY);
+        char dtb[8];
+        snprintf(dtb, sizeof(dtb), "%.1f", (double)m.dt);
+        lm_text_r(129, (uint16_t)(row + 1), dtb, lm_fade565(LM_COL_CYAN, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
+        char fb[8];
+        snprintf(fb, sizeof(fb), "%4u", (unsigned)m.freq);
+        lm_text_r(160, (uint16_t)(row + 1), fb, lm_fade565(LM_COL_CYAN, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
+        char txt[36];
+        snprintf(txt, sizeof(txt), "%.22s", m.text);
+        const uint16_t tcol = lm_ft8_is_cq(m.text) ? LM_COL_GREEN : LM_COL_TEXT;
+        lm_text(164, (uint16_t)(row + 1), txt, lm_fade565(tcol, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
+    }
+}
+
+/* full repaint of the FT8 main area (after overlays / page return / toggles) */
+static void lm_ft8main_force(void)
+{
+    if (!lmfm.on) return;
+    lm_ft8main_spec_wf();
+    lmfm.wf_sig = Ft8_RxWfSig();
+    lm_ft8main_table(true);
+}
+
+/* live update: redraw what changed (spectrum/waterfall when the slot waterfall signature
+   changed, table when the decode list changed; the table is frozen while HOLD is on) */
+static void lm_ft8main_draw(void)
+{
+    if (!lmfm.on) return;
+    if (lm_overlay_active()) return;
+    if (!Ft8_RxActive()) {                     /* another page stopped the receiver: restart it */
+        Ft8_RxStart();
+        lm_ft8_force_usb_12k();
+        lmfm.wf_sig = 0xFFFFFFFFu;
+        lmfm.tab_sig[0] = 0;
+    }
+    const uint32_t ws = Ft8_RxWfSig();
+    if (ws != lmfm.wf_sig) {
+        lmfm.wf_sig = ws;
+        lm_ft8main_spec_wf();
+    }
+    if (!lmfm.hold) lm_ft8main_table(false);
+}
+
+/* start / stop the main-screen FT8 decoder ("FT8" pill in the non-CW row) */
+static void lm_ft8main_toggle(void)
+{
+    if (lmfm.on) {
+        lmfm.on = 0;
+        lmfm.hold = 0;
+        lmfm.tab_sig[0] = 0;
+        Ft8_RxStop();
+        lm_draw_middle_force();
+        lm_draw_buttons(false);
+        return;
+    }
+    if (ts.dmod_mode == DEMOD_CW) return;      /* FT8 is USB; the pill only exists in the non-CW row */
+    if (ts.tune) return;
+    if (ts.dmod_mode != DEMOD_USB) UiDriver_SetDemodMode(DEMOD_USB);
+    lmf.sel_valid = 0;
+    lmfm.on = 1;
+    lmfm.hold = 0;
+    lmfm.wf_sig = 0xFFFFFFFFu;
+    lmfm.tab_sig[0] = 0;
+    Ft8_RxStart();
+    lm_ft8_force_usb_12k();
+    lm_draw_middle_force();
+    lm_draw_buttons(false);
+}
+
+/* MAP / LOG pills: open the full FT8 page (map or list view); the receiver is already running */
+static void lm_ft8main_open_page(bool map)
+{
+    lm_ft8_open();
+    lmf.map_view = map ? 1 : 0;
+    lmf.zoom = 0;
+    lm_ft8_draw_all();
+}
+
+/* MY INFO pill: the editor returns to the main screen when done (lm_mi_back = 2) */
+static void lm_ft8main_open_myinfo(void)
+{
+    lm_mi_back = 2;
+    lm_myinfo_open();
 }
 
 /* =====================================================================================
@@ -17287,7 +17673,14 @@ void UiModern_Tick(void)
        capped the modern waterfall at ~25 lines/s and made it visibly slower than the classic screen
        (which draws every line as soon as the engine has it). */
     lm.last_spec_tick = now;
-    lm_refresh_spectrum();
+    if (lmfm.on) {
+        /* v137: FT8/FT4 decoder on the main screen: run the decoder task and redraw the FT8
+           view (audio spectrum + waterfall + decode table) when its content changed */
+        lm_ftx_rx_service();
+        lm_ft8main_draw();
+    } else {
+        lm_refresh_spectrum();
+    }
     if ((uint32_t)(now - lm.last_tick) < 8U) {
         return;
     }
