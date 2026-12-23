@@ -4296,8 +4296,13 @@ static uint8_t  lm_btn_wd_arr[LM_BTN_NUM];
 enum { LM_BA_CWTUNE = 0, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG, LM_BA_TUNE };
 static const char* const lm_btn_lab_cw[]  = { "CW TUNE", "CW DECODE", "SPLIT", "VFO A/B", "CW MSG" };
 static const uint8_t       lm_btn_act_cw[] = { LM_BA_CWTUNE, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG };
-static const char* const lm_btn_lab_oth[]  = { "TUNE", "SPLIT", "VFO A/B" };
-static const uint8_t       lm_btn_act_oth[] = { LM_BA_TUNE, LM_BA_SPLIT, LM_BA_VFO };
+/* v135: in the non-CW modes (SSB/AM/FM/DIGI) the TUNE | SPLIT | VFO A/B pills are removed for
+   now (operator: "scoate pilul tune, split, vfo a si b... ramane de gandut ce punem acolo"):
+   the row stays empty there. The arrays are kept for the future pill set (only the first
+   LM_BTN_N_OTH entries are used). */
+#define LM_BTN_N_OTH 0
+static const char* const lm_btn_lab_oth[1]  = { "" };
+static const uint8_t       lm_btn_act_oth[1] = { LM_BA_TUNE };
 static uint8_t lm_btn_cur_n;
 static uint8_t lm_btn_cur_act[LM_BTN_NUM];
 static char    lm_btn_cur_lab[LM_BTN_NUM][14];
@@ -6886,7 +6891,7 @@ static void lm_btn_layout(void)
        (8x12 font, 8 px advance, 6 px padding) and share the spare width evenly */
     const bool cw = (ts.dmod_mode == DEMOD_CW);
     const uint8_t n = cw ? (uint8_t)(sizeof(lm_btn_act_cw) / sizeof(lm_btn_act_cw[0]))
-                         : (uint8_t)(sizeof(lm_btn_act_oth) / sizeof(lm_btn_act_oth[0]));
+                         : (uint8_t)LM_BTN_N_OTH;
     lm_btn_cur_n = n;
     uint16_t w[LM_BTN_NUM];
     int sum = 0;
@@ -7187,6 +7192,76 @@ static void lm_win_sig(char* sig, size_t n)
     }
 }
 
+/* geometry of row i (n rows in the window): row top ry and the value box top-left (vx, vy) */
+#define LM_WIN_VBW 104
+#define LM_WIN_VBH (LM_WIN_RH - 6)
+static void lm_win_row_geom(uint8_t i, uint8_t n, uint16_t* ry, uint16_t* vx, uint16_t* vy)
+{
+    uint16_t y, h;
+    lm_win_geom(n, &y, &h);
+    *ry = (uint16_t)(y + LM_WIN_TH + 2 + i * (LM_WIN_RH + LM_WIN_RG));
+    *vx = (uint16_t)(LM_WIN_X + LM_WIN_W - 12 - LM_WIN_VBW);
+    *vy = (uint16_t)(*ry + 3);
+}
+
+/* v135: only the value box of row i is repainted on encoder turns (the full window redraw on every
+   detent flickered) - border, fill, amber/dim number and the unit, all inside the row's own fill */
+static void lm_win_draw_value(const lm_wrow_t* r, uint8_t i, uint8_t n)
+{
+    const lm_cols_t* C = lm_cols_main();
+    uint16_t ry, vx, vy;
+    lm_win_row_geom(i, n, &ry, &vx, &vy);
+    (void)ry;
+    lm_round_panel(vx, vy, LM_WIN_VBW, LM_WIN_VBH, 3, C->sep, C->bg, C->track);
+    const uint16_t vfg = r[i].active ? C->value : C->dimtxt;
+    const uint16_t ty = (uint16_t)(vy + (LM_WIN_VBH - 12) / 2);
+    int ux = (int)vx + LM_WIN_VBW - 6;
+    if (r[i].unit[0]) {
+        ux -= (int)strlen(r[i].unit) * 8;
+        lm_text((uint16_t)(ux + 3), ty, r[i].unit, C->label, C->bg, HH_F_SMALL);
+    }
+    const int nw = (int)strlen(r[i].val) * 8;
+    lm_text((uint16_t)(ux - 3 - nw), ty, r[i].val, vfg, C->bg, HH_F_SMALL);
+}
+
+/* one complete row: pill (amber border when selected), label, ON/OFF tag (DSP) and value box */
+static void lm_win_draw_row(const lm_wrow_t* r, uint8_t i, uint8_t n)
+{
+    const lm_cols_t* C = lm_cols_main();
+    uint16_t ry, vx, vy;
+    lm_win_row_geom(i, n, &ry, &vx, &vy);
+    const bool sel = (i == lovl.win_sel);
+    const uint16_t fil = C->track;
+    lm_round_panel((uint16_t)(LM_WIN_X + 6), ry, (uint16_t)(LM_WIN_W - 12), LM_WIN_RH, 4, sel ? C->value : C->sep, fil, C->card);
+    lm_text((uint16_t)(LM_WIN_X + 14), (uint16_t)(ry + (LM_WIN_RH - 12) / 2), r[i].lab, sel ? C->value : C->label, fil, HH_F_SMALL);
+    /* v132: explicit ON/OFF state tag between the label and the value box (DSP window):
+       green ON = that DSP function is active, grey OFF = not active */
+    if (lovl.win_kind == LM_WIN_DSP) {
+        const uint16_t ty = (uint16_t)(vy + (LM_WIN_VBH - 12) / 2);
+        const char* st = r[i].active ? "ON" : "OFF";
+        const uint16_t sw = (uint16_t)(strlen(st) * 8);
+        lm_text((uint16_t)(vx - 8 - sw), ty, st, r[i].active ? C->green : C->dimtxt, fil, HH_F_SMALL);
+    }
+    lm_win_draw_value(r, i, n);
+}
+
+/* partial repaints used by the adjustment paths (update the content signature as well, so the
+   tick's change detector does not trigger a full redraw afterwards) */
+static void lm_win_redraw_value(void)
+{
+    lm_wrow_t r[4];
+    const uint8_t n = lm_win_rows(r);
+    if (lovl.win_sel < n) lm_win_draw_value(r, lovl.win_sel, n);
+    lm_win_sig(lovl.win_sig, sizeof(lovl.win_sig));
+}
+static void lm_win_redraw_row(uint8_t i)
+{
+    lm_wrow_t r[4];
+    const uint8_t n = lm_win_rows(r);
+    if (i < n) lm_win_draw_row(r, i, n);
+    lm_win_sig(lovl.win_sig, sizeof(lovl.win_sig));
+}
+
 static void lm_win_draw(void)
 {
     const lm_cols_t* C = lm_cols_main();
@@ -7201,33 +7276,7 @@ static void lm_win_draw(void)
     lm_fill((uint16_t)(x + 4), (uint16_t)(y + 3), (uint16_t)(w - 8), 14, C->title);
     const char* title = (lovl.win_kind == LM_WIN_DSP) ? "DSP" : ((ts.dmod_mode == DEMOD_CW) ? "CW" : "BW");
     lm_text_c(x, (uint16_t)(y + 4), w, title, C->value, C->title, HH_F_SMALL);
-    for (uint8_t i = 0; i < n; i++) {
-        const uint16_t ry = (uint16_t)(y + LM_WIN_TH + 2 + i * (LM_WIN_RH + LM_WIN_RG));
-        const bool sel = (i == lovl.win_sel);
-        const uint16_t brd = sel ? C->value : C->sep;
-        const uint16_t fil = C->track;
-        lm_round_panel((uint16_t)(x + 6), ry, (uint16_t)(w - 12), LM_WIN_RH, 4, brd, fil, C->card);
-        lm_text((uint16_t)(x + 14), (uint16_t)(ry + (LM_WIN_RH - 12) / 2), r[i].lab, sel ? C->value : C->label, fil, HH_F_SMALL);
-        const uint16_t vbw = 104, vbh = (uint16_t)(LM_WIN_RH - 6);
-        const uint16_t vx = (uint16_t)(x + w - 12 - vbw), vy = (uint16_t)(ry + 3);
-        lm_round_panel(vx, vy, vbw, vbh, 3, C->sep, C->bg, fil);
-        const uint16_t vfg = r[i].active ? C->value : C->dimtxt;
-        const uint16_t ty = (uint16_t)(vy + (vbh - 12) / 2);
-        /* v132: explicit ON/OFF state tag between the label and the value box (DSP window):
-           green ON = that DSP function is active, grey OFF = not active */
-        if (lovl.win_kind == LM_WIN_DSP) {
-            const char* st = r[i].active ? "ON" : "OFF";
-            const uint16_t sw = (uint16_t)(strlen(st) * 8);
-            lm_text((uint16_t)(vx - 8 - sw), ty, st, r[i].active ? C->green : C->dimtxt, fil, HH_F_SMALL);
-        }
-        int ux = (int)vx + (int)vbw - 6;
-        if (r[i].unit[0]) {
-            ux -= (int)strlen(r[i].unit) * 8;
-            lm_text((uint16_t)(ux + 3), ty, r[i].unit, C->label, C->bg, HH_F_SMALL);
-        }
-        const int nw = (int)strlen(r[i].val) * 8;
-        lm_text((uint16_t)(ux - 3 - nw), ty, r[i].val, vfg, C->bg, HH_F_SMALL);
-    }
+    for (uint8_t i = 0; i < n; i++) lm_win_draw_row(r, i, n);
 }
 
 static void lm_win_close(void)
@@ -7362,13 +7411,16 @@ static bool lm_win_touch(int px, int py, bool long_press)
     const int row = (py - top) / (LM_WIN_RH + LM_WIN_RG);
     const int within = (py - top) % (LM_WIN_RH + LM_WIN_RG);
     if (row < 0 || row >= n || within >= LM_WIN_RH) return true;
+    const uint8_t prev = lovl.win_sel;
     lovl.win_sel = (uint8_t)row;
     if (lovl.win_kind == LM_WIN_BW) {
-        if (row == 0) {
-            if (lm_win_adjust(0, +1)) lm_win_draw();    /* tap on BW = next filter, like the old BW pill */
-        } else {
-            lm_win_draw();
+        bool ch = false;
+        if (row == 0) ch = lm_win_adjust(0, +1);        /* tap on BW = next filter, like the old BW pill */
+        if (prev != (uint8_t)row) {                     /* only the two affected rows are repainted */
+            lm_win_redraw_row(prev);
+            lm_win_redraw_row((uint8_t)row);
         }
+        if (ch) lm_win_redraw_value();
     } else {
         lm_win_tap_toggle((uint8_t)row);
     }
@@ -7577,7 +7629,7 @@ static void lm_overlay_tick(void)
             if (n > 8) n = 8;
             bool ch = false;
             while (n-- > 0) ch = lm_win_adjust(lovl.win_sel, dir) || ch;
-            if (ch) lm_win_draw();
+            if (ch) lm_win_redraw_value();              /* value box only: no flicker */
         }
     }
     if (lovl.kind == LM_OVL_WIN) {
@@ -16887,7 +16939,7 @@ bool UiModern_EncoderStep(int8_t pot_diff)
        (BW: filter, SIDETONE: 10 Hz, NR: strength, NOTCH/PEAK: 5 Hz); the SWR sweep swallows them */
     if (lovl.kind == LM_OVL_WIN) {
         if (pot_diff != 0) {
-            if (lm_win_adjust(lovl.win_sel, (pot_diff > 0) ? 1 : -1)) lm_win_draw();
+            if (lm_win_adjust(lovl.win_sel, (pot_diff > 0) ? 1 : -1)) lm_win_redraw_value();   /* value box only: no flicker */
         }
         return true;
     }
