@@ -6766,6 +6766,23 @@ static void lm_draw_dsp_tag(bool force)
     snprintf(field, sizeof(field), "%-9s", lm_dsp_tag_name());
     if (!force && strcmp(field, lm_dsp_tag_sig) == 0) return;
     snprintf(lm_dsp_tag_sig, sizeof(lm_dsp_tag_sig), "%s", field);
+    /* v136: moved right (x=44) - the tuning step is shown at the left end of the title band */
+    lm_text(44, (uint16_t)(lm_title_y() + 2), field, C->green, C->title, HH_F_TINY);
+}
+
+/* v136: tuning step at the left end of the title band ("1Hz", "5Hz", "100Hz", "500Hz", "1k", ...)
+   - the STEP chip was removed with the chip rows, so the operator could no longer see the step
+   he was changing with STEP+/- (only the amber dynamic-tune underline under the digit remained).
+   Amber like the underline; fixed 5-char field (opaque) -> overwritten in place when it changes. */
+static char lm_step_tag_sig[12];
+static void lm_draw_step_tag(bool force)
+{
+    const lm_cols_t* C = lm_cols_main();
+    char st[10], field[12];
+    hh_step_text(st, sizeof(st));
+    snprintf(field, sizeof(field), "%-5s", st);
+    if (!force && strcmp(field, lm_step_tag_sig) == 0) return;
+    snprintf(lm_step_tag_sig, sizeof(lm_step_tag_sig), "%s", field);
     lm_text(4, (uint16_t)(lm_title_y() + 2), field, C->value, C->title, HH_F_TINY);
 }
 
@@ -6782,6 +6799,7 @@ static void lm_draw_title(void)
     hh_end();
     lm_draw_scope_dbm(true);
     lm_draw_dsp_tag(true);
+    lm_draw_step_tag(true);
 }
 
 static void lm_draw_middle_force(void)
@@ -8405,6 +8423,7 @@ static void lm_refresh_periodic(void)
         lm_draw_freq_area();
         if (lm.screen == LM_SCREEN_MAIN && !is_splitmode()) lm_draw_mode_pill();
         lm_draw_dsp_tag(false);         /* title band stays visible above the popup/window */
+        lm_draw_step_tag(false);
         lm_draw_panel(false);
         lm_draw_buttons(false);
         return;
@@ -8423,6 +8442,7 @@ static void lm_refresh_periodic(void)
     if (hh_touch_calibrated()) lm_draw_ruler(false);
     lm_draw_scope_dbm(false);
     lm_draw_dsp_tag(false);
+    lm_draw_step_tag(false);
 
     {
         /* decoder state: 0 off, 1 thin strip, 2 CW DECODE panel (v131). The panel is expanded
