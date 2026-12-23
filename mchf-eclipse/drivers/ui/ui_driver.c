@@ -7260,6 +7260,21 @@ void UiAction_ChangeDemodModeToAlternativeMode() {
 	}
 }
 
+/* v133: physical MODE key (G1, under the AF encoder). With the modern landscape screen the mode
+   is chosen from the touchscreen (mode pill -> mode chooser) and the MENU pill is gone, so the
+   MODE key opens/closes the tile menu exactly like the MENU key (a popup on the main screen is
+   closed first / the SWR sweep is stopped, same as UiModern_ToggleTileMenu does for MENU).
+   In the classic UI the key still cycles the demodulation mode; long press keeps the
+   "alternative mode" toggle in both cases. */
+static void UiAction_ModeKeyPress(void)
+{
+    if (UiModern_IsActive()) {
+        UiModern_ToggleTileMenu();
+        return;
+    }
+    UiAction_ChangeDemodMode();
+}
+
 void UiAction_ChangePowerLevel() {
     uint8_t pl = ts.power_level;
 
@@ -8559,7 +8574,7 @@ static const keyaction_descr_t keyactions_normal[] =
 		{ BUTTON_F3_PRESSED, 	UiAction_ToggleSplitModeOrToggleMemMode, 	UiAction_ToggleVfoMem },
 		{ BUTTON_F4_PRESSED, 	UiAction_ToggleVfoAB, 						UiAction_CopyVfoAB },
 		{ BUTTON_F5_PRESSED, 	UiAction_ToggleTuneMode,					UiAction_ToggleTxDisable },  // short = tune, long = TX disable (practice mode)
-		{ BUTTON_G1_PRESSED, 	UiAction_ChangeDemodMode,					UiAction_ChangeDemodModeToAlternativeMode },
+		{ BUTTON_G1_PRESSED, 	UiAction_ModeKeyPress,						UiAction_ChangeDemodModeToAlternativeMode },  // v133: MODE key = MENU on the modern screen
 		{ BUTTON_G2_PRESSED, 	UiAction_ChangeToNextDspMode,				KEYACTION_NOP },
 		{ BUTTON_G3_PRESSED, 	UiAction_ChangePowerLevel,					UiAction_ChangePowerLevelToFull },
 		{ BUTTON_G4_PRESSED, 	UiAction_ChangeFilterBW,					UiAction_ChangeRxFilterOrFmToneBurst },
