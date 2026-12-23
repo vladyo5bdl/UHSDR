@@ -7032,6 +7032,7 @@ typedef struct {
     /* encoder popup */
     uint8_t  ep_enc;
     uint32_t ep_tick;
+    uint8_t  ep_style;             /* classic encoder state: 0 NORM, 1 CAROUSEL, 2/3 TUNE (assign) */
     char     ep_lab[8], ep_val[10];
     /* window */
     uint8_t  win_kind;             /* LM_WIN_* */
@@ -7068,19 +7069,20 @@ static void lm_encpop_draw(void)
     const uint16_t x = (uint16_t)((LM_W - w) / 2), y = (uint16_t)(lm_spec_y() + 10);
     const uint16_t vbw = 66, vbh = (uint16_t)(h - 12);
     const uint16_t vx = (uint16_t)(x + w - 6 - vbw), vy = (uint16_t)(y + 6);
-    lm_round_panel(x, y, w, h, 6, C->cardbrd, C->card, C->bg);
+    /* v134: amber border while the encoder is in the assign (hold) state (style >= 2), so the
+       selection mode stays visible on screen (the popup does not fade while that state lasts) */
+    const uint16_t brd = (lovl.ep_style >= 2u) ? C->value : C->cardbrd;
+    lm_round_panel(x, y, w, h, 6, brd, C->card, C->bg);
     lm_text((uint16_t)(x + 12), (uint16_t)(y + (h - 12) / 2), lovl.ep_lab, C->label, C->card, HH_F_SMALL);
     lm_round_panel(vx, vy, vbw, vbh, 4, C->sep, C->bg, C->card);
     lm_text_c(vx, (uint16_t)(vy + (vbh - 12) / 2), vbw, lovl.ep_val, C->value, C->bg, HH_F_SMALL);
 }
 
-/* show the popup for encoder enc (0..2): the fixed roles AF = volume, RF = RF gain, RIT = WPM;
-   what is displayed comes from the classic encoder display (label + value), with AFG renamed
-   to VOL so the operator sees "VOL 12" as requested */
-static void lm_encpop_show(uint8_t enc)
+/* read the classic encoder display of encoder enc: label (AFG -> VOL so the operator sees
+   "VOL 12" as requested) + value + state style; redraw the popup when something changed
+   (or force); does NOT touch ep_tick (the caller / the tick manage the lifetime) */
+static void lm_encpop_update(uint8_t enc, bool force)
 {
-    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
-    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR) return;     /* a modal popup owns the screen */
     if (enc > 2) return;
     char lab[12], val[10];
     uint8_t style = 0;
@@ -7090,12 +7092,25 @@ static void lm_encpop_show(uint8_t enc)
     char lab2[8];
     if (strcmp(lab, "AFG") == 0) snprintf(lab2, sizeof(lab2), "VOL");
     else snprintf(lab2, sizeof(lab2), "%s", lab);
+    if (!force && lovl.kind == LM_OVL_ENCPOP && lovl.ep_enc == enc && lovl.ep_style == style &&
+        strcmp(lovl.ep_lab, lab2) == 0 && strcmp(lovl.ep_val, vp) == 0) return;
     snprintf(lovl.ep_lab, sizeof(lovl.ep_lab), "%s", lab2);
     snprintf(lovl.ep_val, sizeof(lovl.ep_val), "%s", vp);
     lovl.ep_enc = enc;
-    lovl.ep_tick = ts.sysclock;
+    lovl.ep_style = style;
     lovl.kind = LM_OVL_ENCPOP;
     lm_encpop_draw();
+}
+
+/* show the popup for encoder enc (0..2): the default roles AF = volume, RF = RF gain, RIT = WPM
+   (see UiDriver_ModernEncoderDefaults); what is displayed comes from the classic encoder display */
+static void lm_encpop_show(uint8_t enc)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR) return;     /* a modal popup owns the screen */
+    if (enc > 2) return;
+    lovl.ep_tick = ts.sysclock;
+    lm_encpop_update(enc, true);
 }
 
 /* ---------------------------------------------------- BW / DSP windows */
@@ -7577,9 +7592,23 @@ static void lm_overlay_tick(void)
             lm_win_draw();
         }
     }
-    if (lovl.kind == LM_OVL_ENCPOP && (uint32_t)(ts.sysclock - lovl.ep_tick) > 120u) {
-        lovl.kind = LM_OVL_NONE;
-        lm_draw_middle_force();
+    if (lovl.kind == LM_OVL_ENCPOP) {
+        const uint8_t enc = lovl.ep_enc;
+        if (enc < 3) {
+            /* classic encoder state: style = enc_state >> 6 (ENC_STATE_BITS in ui_driver.c);
+               styles 2/3 = TUNE_NORM / TUNE_CAROUSEL (hold = assign state) */
+            const uint8_t style = (uint8_t)(ts.enc_state[enc] >> 6);
+            if (style >= 2u) {
+                /* v134: hold (assign) state: the popup stays on screen and keeps showing what
+                   the knob selects (AGC, SQL, RIT, INPUT DIG IQ, ...) - it does not fade */
+                lovl.ep_tick = ts.sysclock;
+            }
+            lm_encpop_update(enc, false);       /* follow the encoder slot / assignment changes */
+        }
+        if ((uint32_t)(ts.sysclock - lovl.ep_tick) > 120u) {
+            lovl.kind = LM_OVL_NONE;
+            lm_draw_middle_force();
+        }
     } else if (lovl.kind == LM_OVL_SWR) {
         lm_swr_tick();
     }

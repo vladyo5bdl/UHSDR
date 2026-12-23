@@ -5017,6 +5017,7 @@ static void UiDriver_PressEncoder(uint8_t enc) {
             } else {
                 ts.enc_state[enc] = (ts.enc_state[enc] + 1) % ENC_STATE_NUM;
                 UiDriver_DisplayEncoderMode(enc);
+                UiModern_EncoderTurned(enc);       /* v134: show the new function on the modern screen */
 
                 return;
             }
@@ -5032,6 +5033,7 @@ static void UiDriver_PressEncoder(uint8_t enc) {
 
     ts.enc_state[enc] = (state << ENC_STATE_BITS) | mode;
     UiDriver_DisplayEncoderMode(enc);
+    UiModern_EncoderTurned(enc);                   /* v134 */
 }
 
 static void UiDriver_PressEncoderOne(void) {
@@ -8010,6 +8012,7 @@ static void UiAction_EncoderHold(uint8_t enc) {
 
     ts.enc_state[enc] = (state << ENC_STATE_BITS) | mode;
     UiDriver_DisplayEncoderMode(enc);
+    UiModern_EncoderTurned(enc);                   /* v134: hold = the encoder popup appears and stays on the modern screen while the assign state lasts */
 }
 
 static void UiAction_EncoderOneHold(void) {
