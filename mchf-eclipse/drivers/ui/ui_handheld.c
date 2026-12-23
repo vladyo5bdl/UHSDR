@@ -7540,7 +7540,7 @@ static bool lm_win_touch(int px, int py, bool long_press)
     return true;
 }
 
-/* ---------------------------------------------------- SWR sweep (9 points, +/-80 kHz) */
+/* ---------------------------------------------------- SWR sweep (v140: 17 points x 10 kHz, +/-80 kHz) */
 
 static uint8_t lm_swr_in_band(uint32_t f)
 {
@@ -7725,7 +7725,8 @@ static void lm_swr_draw(void)
     static const char* const tick_s[7] = { "1.0", "1.5", "2.0", "2.5", "3.0", "4.0", "5.0" };
     int xi[LM_SWR_PTS], yi[LM_SWR_PTS];
     for (int i = 0; i < LM_SWR_PTS; i++) {
-        xi[i] = (int)px0 + (i * (int)(px1 - px0) + 4) / 8;
+        /* evenly spaced from px0 (first sample) to px1 (last sample): i * width / (N - 1) */
+        xi[i] = (int)px0 + (i * (int)(px1 - px0) + (LM_SWR_PTS - 1) / 2) / (LM_SWR_PTS - 1);
         yi[i] = (lovl.sw_valid[i] && lovl.sw_val[i] > 0) ? lm_swr_y(lovl.sw_val[i], base, ptop) : -1;
     }
     const sFONT* tiny = UiLcdHy28_Font(HH_F_TINY);
