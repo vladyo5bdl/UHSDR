@@ -5002,7 +5002,9 @@ static void UiDriver_DisplayEncoderMode(uint8_t enc) {
 }
 
 static void UiDriver_PressEncoder(uint8_t enc) {
-    if (UiModern_EncoderButton(enc, false)) return;  /* tile menu: confirm the cursor tile; modern main screen (v131): popup only, no function change */
+    if (UiModern_EncoderPress(false)) return;      /* tile menu: confirm the encoder cursor tile */
+    /* v132: the classic press/hold logic below runs on the modern main screen again (short press =
+       next encoder function, hold = tune/assign state), as before v131 */
     if (ts.menu_mode) return;
 
     uint8_t state = ts.enc_state[enc] >> ENC_STATE_BITS;
@@ -7060,8 +7062,8 @@ static void UiAction_ChangeSnap(void) {
 static bool UiDriver_IsDspModePermitted(dsp_mode_t dsp_mode) {
     bool neg_retval = (dsp_mode >= DSP_SWITCH_MAX);
 
-    // prevent NR AND NOTCH or NOTCH, when in CW
-    neg_retval |= ts.dmod_mode == DEMOD_CW && ( dsp_mode == DSP_SWITCH_NR_AND_NOTCH || dsp_mode == DSP_SWITCH_NOTCH);
+    // prevent NR AND NOTCH when in CW (v132: the plain automatic notch A-NOTCH is allowed in CW now)
+    neg_retval |= ts.dmod_mode == DEMOD_CW && ( dsp_mode == DSP_SWITCH_NR_AND_NOTCH );
 
     // prevent NR AND NOTCH, when in AM and decimation rate equals 2 --> high CPU load)
     neg_retval |= (dsp_mode == DSP_SWITCH_NR_AND_NOTCH) && (ts.dmod_mode == DEMOD_AM) && (ads.decimated_freq >= 24000);
@@ -7964,7 +7966,7 @@ void UiDriver_ToggleTxDisable(void)
 }
 
 static void UiAction_EncoderHold(uint8_t enc) {
-    if (UiModern_EncoderButton(enc, true)) return; /* tile menu: long press = back / exit; modern main screen (v131): swallowed */
+    if (UiModern_EncoderPress(true)) return;       /* tile menu: long press = back / exit */
     if (ts.menu_mode) return;
 
     uint8_t state = ts.enc_state[enc] >> ENC_STATE_BITS;

@@ -2494,7 +2494,9 @@ static void RxProcessor_DemodAudioPostprocessing(float32_t (*a_buffer)[AUDIO_BLO
 
     if (ts.dsp.inhibit == false)
     {
-        if((dsp_active & DSP_NOTCH_ENABLE) && (dmod_mode != DEMOD_CW) && !(dmod_mode == DEMOD_SAM && sampleRateDecim == 24000))       // No notch in CW
+        /* v132: the automatic notch (A-NOTCH) now also runs in CW (upstream had "No notch in CW"; the
+           operator wanted A-NOTCH selectable in his DSP window while working CW) */
+        if((dsp_active & DSP_NOTCH_ENABLE) && !(dmod_mode == DEMOD_SAM && sampleRateDecim == 24000))
         {
 //#ifdef USE_LEAKY_LMS
 //            if(ts.enable_leaky_LMS)

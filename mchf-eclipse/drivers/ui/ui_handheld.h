@@ -96,7 +96,6 @@ void UiModern_ToggleTileMenu(void);
    and encoders open popups over the spectrum area (drawn by ui_handheld.c). */
 bool UiModern_KeyBW(void);          /* physical BW key (G4): open/toggle the BW (+SIDETONE in CW) window */
 bool UiModern_KeyDSP(void);         /* physical DSP key (G2): open/toggle the DSP window (NR/A-NOTCH/NOTCH/PEAK) */
-bool UiModern_EncoderButton(uint8_t enc, bool long_press);  /* encoder button on the main screen: show VOL/RFG/WPM popup, no reassign */
 /* a small encoder (0..2) was rotated: show the "VOL 12" / "RFG 15" / "WPM 22" popup */
 void UiModern_EncoderTurned(uint8_t enc);
 /* VFO encoder while a window is open (called from the audio ISR): collects the detents, true = consumed */
