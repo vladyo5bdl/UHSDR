@@ -7432,19 +7432,14 @@ static uint8_t lm_win_rows(lm_wrow_t* r)
         return 1;
     }
     if (lovl.win_kind == LM_WIN_MIC) {
-        /* v141: MIC-COMP popup (SSB pill): BOTH rows - input gain (MIC, or the current TX audio
-           source label) and the speech compressor level (OFF / 0..12 / CUS) - both adjustable */
-        const char* src = "MIC";
-        switch (ts.tx_audio_source) {
-        case TX_AUDIO_MIC:      src = "MIC"; break;
-        case TX_AUDIO_LINEIN_L: src = "L>L"; break;
-        case TX_AUDIO_LINEIN_R: src = "L>R"; break;
-        case TX_AUDIO_DIG:      src = "DIG"; break;
-        case TX_AUDIO_DIGIQ:    src = "DIQ"; break;
-        default: break;
-        }
-        snprintf(r[0].lab, sizeof(r[0].lab), "%s", src);
-        snprintf(r[0].val, sizeof(r[0].val), "%u", (unsigned)ts.tx_gain[ts.tx_audio_source]);
+        /* v141: MIC-COMP popup (SSB pill): BOTH rows - microphone gain and the speech
+           compressor level (OFF / 0..12 / CUS) - both adjustable.
+           v143: row 0 is ALWAYS the microphone gain (ts.tx_gain[TX_AUDIO_MIC], label "MIC"),
+           whatever TX audio source is selected (the operator: "normal, sa fie MIC nu DIG":
+           with Mic/Line Select = DIGITAL the old label showed "DIG" and the gain of the
+           digital source instead of the mic gain) */
+        snprintf(r[0].lab, sizeof(r[0].lab), "MIC");
+        snprintf(r[0].val, sizeof(r[0].val), "%u", (unsigned)ts.tx_gain[TX_AUDIO_MIC]);
         r[0].active = 1;
         snprintf(r[1].lab, sizeof(r[1].lab), "COMP");
         if (ts.tx_comp_level == TX_AUDIO_COMPRESSION_MIN) snprintf(r[1].val, sizeof(r[1].val), "OFF");
@@ -7685,19 +7680,18 @@ static bool lm_win_adjust(uint8_t row, int dir)
         /* v141: NR popup: NR strength (same step rules as the DSP window row) */
         if (row == 0) ch = lm_nr_strength_adjust(dir);
     } else if (lovl.win_kind == LM_WIN_MIC) {
-        /* v141: MIC-COMP popup: both rows adjustable - row 0 input gain (1 per detent, MIC or
-           line limits like the classic MIC encoder; MIC gain is pushed to the codec at once),
-           row 1 compressor level (-1 = OFF .. 12, 13 = CUS/"selectable value" custom) */
+        /* v141: MIC-COMP popup: both rows adjustable - row 0 microphone gain (1 per detent,
+           MIC_GAIN_MIN..MIC_GAIN_MAX; the codec is updated at once), row 1 compressor level
+           (-1 = OFF .. 12, 13 = CUS/"selectable value" custom).
+           v143: row 0 always adjusts ts.tx_gain[TX_AUDIO_MIC] (label "MIC"), independent of
+           the selected TX audio source (Mic/Line Select = DIGITAL no longer shows DIG) */
         if (row == 0) {
-            const bool mic = (ts.tx_audio_source == TX_AUDIO_MIC);
-            const int lo = mic ? MIC_GAIN_MIN : LINE_GAIN_MIN;
-            const int hi = mic ? MIC_GAIN_MAX : LINE_GAIN_MAX;
-            int v = (int)ts.tx_gain[ts.tx_audio_source] + dir;
-            if (v < lo) v = lo;
-            if (v > hi) v = hi;
-            if ((uint8_t)v != ts.tx_gain[ts.tx_audio_source]) {
-                ts.tx_gain[ts.tx_audio_source] = (uint8_t)v;
-                if (mic) Codec_SwitchMicTxRxMode(ts.txrx_mode);
+            int v = (int)ts.tx_gain[TX_AUDIO_MIC] + dir;
+            if (v < MIC_GAIN_MIN) v = MIC_GAIN_MIN;
+            if (v > MIC_GAIN_MAX) v = MIC_GAIN_MAX;
+            if ((uint8_t)v != ts.tx_gain[TX_AUDIO_MIC]) {
+                ts.tx_gain[TX_AUDIO_MIC] = (uint8_t)v;
+                Codec_SwitchMicTxRxMode(ts.txrx_mode);
                 ts.menu_var_changed = 1;
                 ch = true;
             }
