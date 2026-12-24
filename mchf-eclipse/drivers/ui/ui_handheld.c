@@ -7232,6 +7232,31 @@ static bool lm_nr_is_on(void)
     return (m == DSP_SWITCH_NR) || (m == DSP_SWITCH_NR_AND_NOTCH);
 }
 
+/* v144: NB / NR on/off switch shared by the SSB pill taps and the popup rows.
+   NB: ON from OFF gets a usable level of 5 (the blanker needs the level > 0 too);
+   NR: DSP mode NR on / OFF with the same rules as the DSP window (UiDriver_IsDspModeAllowed). */
+static void lm_nb_toggle(void)
+{
+    if (lm_nb_is_on()) {
+        ts.dsp.active &= (uint8_t)(~DSP_NB_ENABLE);
+    } else {
+        ts.dsp.active |= DSP_NB_ENABLE;
+        if (ts.dsp.nb_setting == 0) ts.dsp.nb_setting = 5;
+    }
+    ts.menu_var_changed = 1;
+}
+
+static void lm_nr_toggle(void)
+{
+    if (lm_nr_is_on()) {
+        UiDriver_UpdateDSPmode(DSP_SWITCH_OFF);
+        ts.menu_var_changed = 1;
+    } else if (UiDriver_IsDspModeAllowed(DSP_SWITCH_NR)) {
+        UiDriver_UpdateDSPmode(DSP_SWITCH_NR);
+        ts.menu_var_changed = 1;
+    }
+}
+
 /* lit state of the bottom pills (amber). CW row: snap armed / decoder on. FT8 view: protocol
    FT4 / HOLD. SSB row (v141): BW lit while its popup is open, NB / NR lit while the function
    is active, MIC-COMP lit while the compressor is on or its popup is open. */
@@ -7739,26 +7764,14 @@ static void lm_win_tap_toggle(uint8_t row)
 {
     if (lovl.win_kind == LM_WIN_NB) {
         if (row == 0) {
-            if (lm_nb_is_on()) {
-                ts.dsp.active &= (uint8_t)(~DSP_NB_ENABLE);
-            } else {
-                ts.dsp.active |= DSP_NB_ENABLE;
-                if (ts.dsp.nb_setting == 0) ts.dsp.nb_setting = 5;
-            }
-            ts.menu_var_changed = 1;
+            lm_nb_toggle();
             lm_win_draw();
         }
         return;
     }
     if (lovl.win_kind == LM_WIN_NR) {
         if (row == 0) {
-            if (lm_nr_is_on()) {
-                UiDriver_UpdateDSPmode(DSP_SWITCH_OFF);
-                ts.menu_var_changed = 1;
-            } else if (UiDriver_IsDspModeAllowed(DSP_SWITCH_NR)) {
-                UiDriver_UpdateDSPmode(DSP_SWITCH_NR);
-                ts.menu_var_changed = 1;
-            }
+            lm_nr_toggle();
             lm_win_draw();
         }
         return;
@@ -8164,7 +8177,43 @@ static bool lm_overlay_touch(int px, int py, bool long_press)
         else { lovl.kind = LM_OVL_NONE; lm_draw_middle_force(); }
         return true;
     }
-    if (lovl.kind == LM_OVL_WIN) return lm_win_touch(px, py, long_press);
+    if (lovl.kind == LM_OVL_WIN) {
+        /* v144: a tap on the bottom pill row while a popup is open acts on that pill:
+           NB / NR pills TOGGLE their function right away (popup stays open, shows the new
+           ON/OFF); the pill of the open BW / MIC-COMP popup closes it; another pill closes
+           the current popup and its normal action runs (opens its own popup / FT8) */
+        const uint16_t by = lm_btn_y(), bh = lm_btn_h();
+        if (!lm_bcast_listening() && py >= (int)by && py < (int)(by + bh)) {
+            lm_btn_layout();
+            uint8_t act = 0xFF;
+            for (int i = 0; i < (int)lm_btn_cur_n; i++) {
+                if (px >= (int)lm_btn_x[i] && px < (int)lm_btn_x[i] + (int)lm_btn_wd(i)) {
+                    act = lm_btn_cur_act[i];
+                    break;
+                }
+            }
+            if (act == LM_BA_NB || act == LM_BA_NR) {
+                const uint8_t want = (act == LM_BA_NB) ? LM_WIN_NB : LM_WIN_NR;
+                if (act == LM_BA_NB) lm_nb_toggle();
+                else lm_nr_toggle();
+                if (lovl.win_kind == want) {
+                    lm_win_draw();                  /* same popup stays: show the new ON/OFF */
+                } else {
+                    lm_win_close();
+                    lm_win_open(want);
+                }
+                lm_draw_buttons(false);
+                return true;
+            }
+            if (act == LM_BA_BW || act == LM_BA_MICOMP) {
+                const uint8_t want = (act == LM_BA_BW) ? LM_WIN_BW : LM_WIN_MIC;
+                if (lovl.win_kind == want) { lm_win_close(); return true; }   /* same pill = close */
+            }
+            lm_win_close();
+            return false;                       /* let the normal button handling run for this pill */
+        }
+        return lm_win_touch(px, py, long_press);
+    }
     return false;
 }
 
@@ -8865,10 +8914,15 @@ static void lm_button_action(int i, bool long_press)
         lm_draw_buttons(false);
         break;
     case LM_BA_NB:
+        /* v144: the pill switches the noise blanker ON/OFF directly and opens its popup
+           showing the new state (level still adjustable with the encoders / VFO knob) */
+        lm_nb_toggle();
         lm_win_open(LM_WIN_NB);
         lm_draw_buttons(false);
         break;
     case LM_BA_NR:
+        /* v144: the pill switches noise reduction ON/OFF directly and opens its popup */
+        lm_nr_toggle();
         lm_win_open(LM_WIN_NR);
         lm_draw_buttons(false);
         break;
