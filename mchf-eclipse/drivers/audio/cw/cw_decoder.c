@@ -418,6 +418,17 @@ void CwDecode_RxProcessor(float32_t * const src, int16_t blockSize)
 // Output is variables containing dot dash and space averages
 //
 //------------------------------------------------------------------
+/* v147: faster lock (the operator: "hai sa incercam si startul mai repede"): the original
+   threshold waited for 40 marks/spaces (about 2-3 characters: 2.5-3 s of CW at 25 WPM) and
+   started averaging the SPACE durations only after 32 states. Now:
+     - the space averages (symbol space / character space) are updated from the start too,
+       with the same two-phase rule as the pulses (/2 while unstable, /4 once stable);
+     - "stable" is reached at 12 states, the decoder is initialized after 18 states
+       (about two characters / ~1.2 s at 25 WPM) with dot/dash/space estimates already
+       populated; DataRecognitionFunc continues refining them (/8) from the first character. */
+#define CW_INIT_STABLE_STATES   12
+#define CW_INIT_READY_STATES    18
+
 static void InitializationFunc(void)
 {
 	static int16_t startpos, progress;   // Progress counter, size = SIG_BUFSIZE
@@ -444,7 +455,7 @@ static void InitializationFunc(void)
 	// Determine number of states waiting to be processed
 	processed = ring_distanceFromTo(startpos,progress);
 
-	if (processed >= 40)
+	if (processed >= CW_INIT_READY_STATES)
 	{
 		b.initialized = TRUE;                  // Indicate we're done and return
 		initializing = FALSE;          // Allow for correct setup of progress if
@@ -457,7 +468,7 @@ static void InitializationFunc(void)
 
 		if (sig[progress].state)                               // Is it a pulse?
 		{
-			if (processed > 32)                  // More than 32, getting stable
+			if (processed > CW_INIT_STABLE_STATES)                  // getting stable
 			{
 				if (t > cw_times.pulse_avg)
 				{
@@ -468,7 +479,7 @@ static void InitializationFunc(void)
 					cw_times.dot_avg = cw_times.dot_avg + (t - cw_times.dot_avg) / 4.0;       // (e.q. 4.4)
 				}
 			}
-			else                           // Less than 32, still quite unstable
+			else                           // still quite unstable
 			{
 				if (t > cw_times.pulse_avg)
 				{
@@ -483,15 +494,31 @@ static void InitializationFunc(void)
 		}
 		else          // Not a pulse - determine character_word space avg
 		{
-			if (processed > 32)
+			/* v147: spaces from the start (the pulse reference must exist first: without any
+			   pulse yet the first space cannot be classified) */
+			if (cw_times.pulse_avg > 0)
 			{
-				if (t > cw_times.pulse_avg)                              // Symbol space?
+				if (processed > CW_INIT_STABLE_STATES)
 				{
-					cw_times.cwspace_avg = cw_times.cwspace_avg + (t - cw_times.cwspace_avg) / 4.0; // (e.q. 4.8)
+					if (t > cw_times.pulse_avg)                              // Character/word space?
+					{
+						cw_times.cwspace_avg = cw_times.cwspace_avg + (t - cw_times.cwspace_avg) / 4.0; // (e.q. 4.8)
+					}
+					else
+					{
+						cw_times.symspace_avg = cw_times.symspace_avg + (t - cw_times.symspace_avg) / 4.0; // New EQ, to assist calculating Rate
+					}
 				}
 				else
 				{
-					cw_times.symspace_avg = cw_times.symspace_avg + (t - cw_times.symspace_avg) / 4.0; // New EQ, to assist calculating Rate
+					if (t > cw_times.pulse_avg)                              // Character/word space?
+					{
+						cw_times.cwspace_avg = (t + cw_times.cwspace_avg) / 2.0;
+					}
+					else
+					{
+						cw_times.symspace_avg = (t + cw_times.symspace_avg) / 2.0;
+					}
 				}
 			}
 		}
