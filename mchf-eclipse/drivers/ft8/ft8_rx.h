@@ -83,6 +83,10 @@ uint8_t* Ft8_AuxScratchBuffer(uint32_t* size);
 /* One display row of the FT8 band waterfall (200..2800 Hz) from the current slot's blocks:
    dst[w] pixels, row 0 = top, rows-1 = bottom (newest). pal = 64 colour waterfall palette. */
 void Ft8_RxRenderWfRow(uint16_t* dst, int w, int row, int rows, const uint16_t* pal);
+/* v142: same row but colours relative to the slot noise floor (noise -> dark blue, signals
+   bright); noise = Ft8_RxWfNoise() (-1 = no blocks yet -> black). Main-screen FT8 view. */
+int  Ft8_RxWfNoise(void);
+void Ft8_RxRenderWfRowRel(uint16_t* dst, int w, int row, int rows, const uint16_t* pal, int noise);
 /* Mini spectrum trace of the current slot: dst[w] amplitude 0..255 per column (max over the
    last blocks_back blocks, 0 when nothing has been captured yet). */
 void Ft8_RxSpectrum(uint8_t* dst, int w, int blocks_back);

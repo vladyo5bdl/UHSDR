@@ -950,6 +950,56 @@ void Ft8_RxRenderWfRow(uint16_t* dst, int w, int row, int rows, const uint16_t* 
     }
 }
 
+/* v142: noise-floor reference of the current slot (median magnitude, the same estimate the
+   decoder uses); -1 while the slot has no blocks yet */
+int Ft8_RxWfNoise(void)
+{
+    if (ft8_wf.num_blocks <= 0) return -1;
+    return ft8_noise_level(ft8_wf.num_blocks);
+}
+
+/* v142: like Ft8_RxRenderWfRow but the colour index is RELATIVE to the slot noise floor
+   (noise median -> index 5 = blue, +11 dB -> cyan, +21 dB -> green/yellow, +36 dB ->
+   white) instead of the absolute (v-55) mapping: with typical RX audio levels the absolute
+   mapping put the whole noise floor around index 40-50 of the weak DX ramp = yellow, which
+   made the main-screen FT8 waterfall look yellow instead of the blue of the reference photo.
+   Used by the main-screen FT8 view together with the fixed weak DX ramp. */
+void Ft8_RxRenderWfRowRel(uint16_t* dst, int w, int row, int rows, const uint16_t* pal, int noise)
+{
+    if (dst == 0 || w <= 0 || rows <= 0) return;
+    const int nb = ft8_wf.num_blocks;
+    int blk;
+    if (nb < rows) {
+        blk = row - (rows - nb);
+    } else {
+        blk = ((row + 1) * nb) / rows - 1;
+        if (blk < 0) blk = 0;
+        if (blk >= nb) blk = nb - 1;
+    }
+    if (blk < 0 || nb == 0 || noise < 0) {
+        for (int x = 0; x < w; x++) dst[x] = 0x0000;
+        return;
+    }
+    const int stride = ft8_wf.block_stride;
+    const uint8_t* line = ft8_mag + (uint32_t)blk * (uint32_t)stride;
+    const uint8_t* line2 = (ft8_wf.time_osr > 1) ? (line + (uint32_t)ft8_num_bins) : 0;
+    for (int x = 0; x < w; x++) {
+        int b0 = (x * ft8_num_bins) / w;
+        int b1 = ((x + 1) * ft8_num_bins) / w;
+        if (b1 <= b0) b1 = b0 + 1;
+        if (b1 > ft8_num_bins) b1 = ft8_num_bins;
+        uint8_t v = 0;
+        for (int b = b0; b < b1; b++) {
+            if (line[b] > v) v = line[b];
+            if (line2 != 0 && line2[b] > v) v = line2[b];
+        }
+        int ci = 5 + (((int)v - noise) * 4) / 5;
+        if (ci < 0) ci = 0;
+        if (ci > 63) ci = 63;
+        dst[x] = pal[ci];
+    }
+}
+
 void Ft8_RxSpectrum(uint8_t* dst, int w, int blocks_back)
 {
     if (dst == 0 || w <= 0) return;

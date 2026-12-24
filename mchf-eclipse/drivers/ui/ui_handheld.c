@@ -11105,10 +11105,15 @@ static void lm_rowbuf_text_over(uint16_t* row, int x0, int j, const char* s, uin
 
 /* audio spectrum (20 px) + waterfall (24 rows, the scale labels overlaid on its bottom 8 rows)
    of the FT8 main view.
-   v139: the waterfall uses the SAME blue weak-signal palette as the main-screen waterfall
-   (lm_palette_get()->wf: black -> blue -> cyan -> yellow -> white, like the photo), not the
-   indigo/violet palette of the FT8 page; the audio spectrum plot is drawn like the main
-   scope (grid + trace colour by height from the current scope palette + body fill). */
+   v139: the waterfall uses the blue weak-signal palette (black -> blue -> cyan -> yellow ->
+   white, like the photo), not the indigo/violet palette of the FT8 page; the audio spectrum
+   plot is drawn like the main scope (grid + trace colour by height from the current scope
+   palette + body fill).
+   v141/v142: the FT8 waterfall is NOT tied to the Display > Wfall Colours scheme (the main
+   screen waterfall follows that menu): it always uses the weak DX ramp, and the colour index
+   is relative to the slot noise floor (Ft8_RxRenderWfRowRel / Ft8_RxWfNoise) so the noise
+   floor sits in dark blue and the signals stand out cyan/yellow/white - the absolute mapping
+   put typical RX noise around index 40-50 = a yellow waterfall instead of the blue photo. */
 static void lm_ft8main_spec_wf(void)
 {
     const lm_pal_t* pal = lm_palette_get();
@@ -11155,14 +11160,17 @@ static void lm_ft8main_spec_wf(void)
     }
     UiLcdHy28_BulkPixel_CloseWrite();
     hh_end();
-    /* ---- waterfall: same blue palette as the main waterfall; labels over its bottom rows */
+    /* ---- waterfall: fixed weak DX blue ramp (like the photo, independent of Wfall Colours),
+            levels relative to the slot noise floor; labels over its bottom rows */
     {
         const int wz = w, rows = LM_FM_WF_H;
         const int lab0 = rows - 8;                 /* the 8 label rows at the bottom */
+        const uint16_t* wfp = UiSpectrum_WaterfallPalette(WFALL_WEAK_DX);
+        const int noise = Ft8_RxWfNoise();         /* slot noise floor (median), -1 = empty */
         hh_begin();
         UiLcdHy28_BulkPixel_OpenWrite((uint16_t)x0, (uint16_t)wz, (uint16_t)LM_FM_WF_Y, (uint16_t)rows);
         for (int j = 0; j < rows; j++) {
-            Ft8_RxRenderWfRow(lm_rowbuf, wz, j, rows, pal->wf);
+            Ft8_RxRenderWfRowRel(lm_rowbuf, wz, j, rows, wfp, noise);
             if (j >= lab0 && tiny != NULL) {
                 const int jr = j - lab0;
                 for (int i = 0; i < 5; i++) {
@@ -11195,11 +11203,16 @@ static void lm_ft8main_table(bool force)
     hh_begin();
     lm_fill(0, (uint16_t)LM_FM_HDR_Y, LM_W, (uint16_t)(lm_spec_bottom() - LM_FM_HDR_Y + 1), LM_COL_SPECBG);
     hh_end();
-    lm_text(20, (uint16_t)LM_FM_HDR_Y, "UTC", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
-    lm_text_r(103, (uint16_t)LM_FM_HDR_Y, "dB", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
-    lm_text_r(129, (uint16_t)LM_FM_HDR_Y, "DT", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
-    lm_text_r(160, (uint16_t)LM_FM_HDR_Y, "Freq", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
-    lm_text(164, (uint16_t)LM_FM_HDR_Y, "Message", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
+    /* v142: column layout like the reference photo (UTC | dB | DT | Freq | ~ | Message): the
+       old layout put DT (right 129), Freq (right 160) and Message (x 164) only a few pixels
+       apart and negative DT values even touched dB. Now: dB right 101, DT right 136,
+       Freq right 176, "~" separator at 180, Message at 192 (18 chars = 126 px -> ends 318);
+       the header labels are centred over their value columns, "Message" over the message area */
+    lm_text_c(20, (uint16_t)LM_FM_HDR_Y, 56, "UTC", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
+    lm_text_c(80, (uint16_t)LM_FM_HDR_Y, 21, "dB", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
+    lm_text_c(115, (uint16_t)LM_FM_HDR_Y, 21, "DT", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
+    lm_text_c(148, (uint16_t)LM_FM_HDR_Y, 28, "Freq", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
+    lm_text_c(192, (uint16_t)LM_FM_HDR_Y, 126, "Message", LM_COL_LABEL, LM_COL_SPECBG, HH_F_TINY);
     if (n == 0) {
         ft8_status_t st;
         Ft8_RxStatus(&st);
@@ -11227,17 +11240,18 @@ static void lm_ft8main_table(bool force)
         char sb[8];
         snprintf(sb, sizeof(sb), "%3d", (int)m.snr);
         const uint16_t scol = lm_fade565((m.snr >= 0) ? LM_COL_GREEN : ((m.snr >= -12) ? LM_COL_VALUE : LM_COL_LABEL), LM_COL_SPECBG, fade);
-        lm_text_r(103, (uint16_t)(row + 1), sb, scol, LM_COL_SPECBG, HH_F_TINY);
+        lm_text_r(101, (uint16_t)(row + 1), sb, scol, LM_COL_SPECBG, HH_F_TINY);
         char dtb[8];
         snprintf(dtb, sizeof(dtb), "%.1f", (double)m.dt);
-        lm_text_r(129, (uint16_t)(row + 1), dtb, lm_fade565(LM_COL_CYAN, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
+        lm_text_r(136, (uint16_t)(row + 1), dtb, lm_fade565(LM_COL_CYAN, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
         char fb[8];
         snprintf(fb, sizeof(fb), "%4u", (unsigned)m.freq);
-        lm_text_r(160, (uint16_t)(row + 1), fb, lm_fade565(LM_COL_CYAN, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
+        lm_text_r(176, (uint16_t)(row + 1), fb, lm_fade565(LM_COL_CYAN, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
+        lm_text(180, (uint16_t)(row + 1), "~", lm_fade565(LM_COL_LABEL, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
         char txt[36];
-        snprintf(txt, sizeof(txt), "%.22s", m.text);
+        snprintf(txt, sizeof(txt), "%.18s", m.text);
         const uint16_t tcol = lm_ft8_is_cq(m.text) ? LM_COL_GREEN : LM_COL_TEXT;
-        lm_text(164, (uint16_t)(row + 1), txt, lm_fade565(tcol, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
+        lm_text(192, (uint16_t)(row + 1), txt, lm_fade565(tcol, LM_COL_SPECBG, fade), LM_COL_SPECBG, HH_F_TINY);
     }
 }
 
