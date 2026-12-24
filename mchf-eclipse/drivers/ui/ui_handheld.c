@@ -5875,13 +5875,14 @@ static void lm_cwdec_sig(char* sig, size_t n)
     snprintf(sig, n, "%u|%u|%d|%s", (unsigned)cw_decoder_config.speed, (unsigned)lit, (ts.txrx_mode == TRX_MODE_TX) ? 1 : 0, t);
 }
 
-/* v146: the decoded text is ONE line in the big 16x24 font (operator: "la cw decoder decodarea
-   sa fie pe o linis astfel putem mari fontul un pic"): 18 characters x 16 px = 288 px fit in
-   the dark inset box (300 px inner width, 38 px high). A short text is left aligned and padded
-   with spaces (opaque cells, so a redraw overwrites the old line completely); longer text
-   shows the last 18 characters (the tail, newest at the right). */
-#define LM_CWDEC_CH 18
-#define LM_CWDEC_CHW 16                                 /* advance of the 16x24 font */
+/* v145/v146: the decoded text is ONE line (operator: "decodarea sa fie pe o linis astfel putem
+   mari fontul un pic"). v146: the 16x24 font was a bit too big ("cred ca ii un pic prea mare
+   fontul la cw") -> the 12x12 font: 24 characters x 12 px = 288 px in the dark inset box
+   (300 px inner width, 38 px high), still clearly bigger/wider than the old 8x12 cells.
+   A short text is left aligned and padded with spaces (opaque cells, so a redraw overwrites
+   the old line completely); longer text shows the last 24 characters (newest at the right). */
+#define LM_CWDEC_CH 24
+#define LM_CWDEC_CHW 12                                 /* advance of the 12x12 font */
 #define LM_CWDEC_TX ((uint16_t)((LM_W - LM_CWDEC_CH * LM_CWDEC_CHW) / 2))   /* 16: centred 288 px line */
 static void lm_cwdec_line(char* out)
 {
@@ -5914,6 +5915,15 @@ static uint32_t lm_cwdec_hash(const char* s)
     return h;
 }
 
+/* v146: speed text of the CW DECODE panel; cw_decoder_config.speed is 0 while the decoder has
+   not synchronized to a signal yet ("0 indicates no signal condition" in cw_decoder.c) - show
+   "--WPM" then instead of a confusing "0WPM" (the classic display does the same: " --") */
+static void lm_cwdec_speed_txt(char* out, size_t n)
+{
+    if (cw_decoder_config.speed == 0) snprintf(out, n, "--WPM");
+    else snprintf(out, n, "%uWPM", (unsigned)cw_decoder_config.speed);
+}
+
 static int lm_cwdec_level(void)
 {
     int lit;
@@ -5944,7 +5954,7 @@ static void lm_draw_cwdec_panel(uint16_t y0, uint16_t h0)
     uint16_t sx;
     {
         char num[10];
-        snprintf(num, sizeof(num), "%uWPM", (unsigned)cw_decoder_config.speed);
+        lm_cwdec_speed_txt(num, sizeof(num));
         const uint16_t bw = 88;                       /* 10 cells x 7 + 9 gaps x 2 */
         const uint16_t bx = (uint16_t)(x + w - 8 - bw);
         const uint16_t nw = (uint16_t)lm_text_w(num, HH_F_SMALL);
@@ -5956,13 +5966,13 @@ static void lm_draw_cwdec_panel(uint16_t y0, uint16_t h0)
             lm_fill((uint16_t)(bx + i * 9), (uint16_t)(y0 + 3), 7, 8, (i < lit) ? C->green : C->sep);
         }
     }
-    /* decoded text: dark inset box (like the photo) with ONE line in the big 16x24 font
-       (v146; rows y0+15..y0+52, the 24 px line centred at y0+22) */
+    /* decoded text: dark inset box (like the photo) with ONE line in the 12x12 font
+       (v146; rows y0+15..y0+52, the 12 px line centred at y0+28) */
     {
         char line[40];
         lm_cwdec_line(line);
         lm_round_panel((uint16_t)(x + 4), (uint16_t)(y0 + 15), (uint16_t)(w - 8), 38, 4, C->sep, C->specbg, C->card);
-        lm_text(LM_CWDEC_TX, (uint16_t)(y0 + 22), line, C->text, C->specbg, HH_F_BIG);
+        lm_text(LM_CWDEC_TX, (uint16_t)(y0 + 28), line, C->text, C->specbg, HH_F_MID);
         lm_cwdec_drawn.lh = lm_cwdec_hash(line);
     }
     lm_cwdec_drawn.valid = 1;
@@ -5998,7 +6008,7 @@ static void lm_cwdec_refresh(uint16_t y0, uint16_t h0)
     /* speed: clear the old "SPEED: NN WPM" block with the card colour, redraw label + number */
     if ((uint8_t)cw_decoder_config.speed != lm_cwdec_drawn.speed) {
         char num[10];
-        snprintf(num, sizeof(num), "%uWPM", (unsigned)cw_decoder_config.speed);
+        lm_cwdec_speed_txt(num, sizeof(num));
         const uint16_t nw = (uint16_t)lm_text_w(num, HH_F_SMALL);
         const uint16_t lw = 7 * 8;                    /* "SPEED: " */
         const uint16_t sx = (uint16_t)(bx - 6 - lw - nw);
@@ -6009,13 +6019,13 @@ static void lm_cwdec_refresh(uint16_t y0, uint16_t h0)
         lm_cwdec_drawn.speed = (uint8_t)cw_decoder_config.speed;
         lm_cwdec_drawn.spd_x = sx;
     }
-    /* decoded text: overwrite the opaque 18-char big line only when it changed */
+    /* decoded text: overwrite the opaque 24-char 12x12 line only when it changed */
     {
         char line[40];
         lm_cwdec_line(line);
         const uint32_t hl = lm_cwdec_hash(line);
         if (hl != lm_cwdec_drawn.lh) {
-            lm_text(LM_CWDEC_TX, (uint16_t)(y0 + 22), line, C->text, C->specbg, HH_F_BIG);
+            lm_text(LM_CWDEC_TX, (uint16_t)(y0 + 28), line, C->text, C->specbg, HH_F_MID);
             lm_cwdec_drawn.lh = hl;
         }
     }
