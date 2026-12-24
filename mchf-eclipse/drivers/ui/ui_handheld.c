@@ -4894,6 +4894,49 @@ static uint16_t lm_text_r(uint16_t xr, uint16_t y, const char* s, uint16_t fg, u
     return lm_text((xr > tw) ? (uint16_t)(xr - tw) : 0, y, s, fg, bg, font);
 }
 
+/* v148: BOLD variant of the 12x12 text ("portocaliu si bold ca la rtty" for the CW DECODE
+   decoded line): every glyph pixel is smeared one pixel to the right (the 12x12 glyphs only
+   use the left 8 columns of their 12 px cell, so the smear fits without changing the 12 px
+   advance: still 24 characters in 288 px). Drawn as ONE bulk window with opaque background
+   (same idea as lm_text, so redrawing the line never flashes). */
+static void lm_text_bold12(uint16_t x, uint16_t y, const char* s, uint16_t fg, uint16_t bg)
+{
+    if (s == NULL || s[0] == 0) return;
+    const sFONT* cf = UiLcdHy28_Font(HH_F_MID);
+    if (cf == NULL || cf->table == NULL || cf->BitCount != 1 || x >= LM_W || y >= LM_H) return;
+    const int adv = (int)cf->Width;                 /* 12 */
+    const int n = (int)strlen(s);
+    int w = n * adv + 1;
+    if ((int)x + w > LM_W) w = LM_W - (int)x;
+    int h = (int)cf->Height;
+    if ((int)y + h > LM_H) h = LM_H - (int)y;
+    if (w <= 0 || h <= 0) return;
+    const int gw = (int)cf->Width;
+    const uint8_t* ch = (const uint8_t*)cf->table;
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite(x, (uint16_t)w, y, (uint16_t)h);
+    for (int j = 0; j < h; j++) {
+        uint16_t* row = lm_rowbuf;
+        for (int k = 0; k < w; k++) row[k] = bg;
+        for (int i = 0; i < n; i++) {
+            unsigned char sym = (unsigned char)s[i];
+            if (sym < 0x20u || sym >= cf->maxCode) sym = ' ';
+            const uint8_t* g = ch + (size_t)(sym - 0x20u) * (size_t)cf->Height * 2u;
+            const uint32_t bits = ((uint32_t)g[j * 2 + 1] << 24) | ((uint32_t)g[j * 2] << 16);
+            const int gx = i * adv;
+            for (int k = 0; k <= gw && gx + k < w; k++) {
+                bool on = false;
+                if (k < gw && ((bits >> (31 - k)) & 1u)) on = true;
+                if (k > 0 && k - 1 < gw && ((bits >> (31 - (k - 1))) & 1u)) on = true;
+                if (on) row[gx + k] = fg;
+            }
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)w);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
 /* fixed width text field: source padded with spaces (and cut if longer) so it can be redrawn
    over the previous value without clearing the background first (= no flicker) */
 static void lm_pad_field(char* dst, size_t nd, const char* src, int width)
@@ -5972,7 +6015,7 @@ static void lm_draw_cwdec_panel(uint16_t y0, uint16_t h0)
         char line[40];
         lm_cwdec_line(line);
         lm_round_panel((uint16_t)(x + 4), (uint16_t)(y0 + 15), (uint16_t)(w - 8), 38, 4, C->sep, C->specbg, C->card);
-        lm_text(LM_CWDEC_TX, (uint16_t)(y0 + 28), line, C->text, C->specbg, HH_F_MID);
+        lm_text_bold12(LM_CWDEC_TX, (uint16_t)(y0 + 28), line, C->value, C->specbg);   /* v148: amber/orange bold like the RTTY terminal */
         lm_cwdec_drawn.lh = lm_cwdec_hash(line);
     }
     lm_cwdec_drawn.valid = 1;
@@ -6025,7 +6068,7 @@ static void lm_cwdec_refresh(uint16_t y0, uint16_t h0)
         lm_cwdec_line(line);
         const uint32_t hl = lm_cwdec_hash(line);
         if (hl != lm_cwdec_drawn.lh) {
-            lm_text(LM_CWDEC_TX, (uint16_t)(y0 + 28), line, C->text, C->specbg, HH_F_MID);
+            lm_text_bold12(LM_CWDEC_TX, (uint16_t)(y0 + 28), line, C->value, C->specbg);
             lm_cwdec_drawn.lh = hl;
         }
     }
