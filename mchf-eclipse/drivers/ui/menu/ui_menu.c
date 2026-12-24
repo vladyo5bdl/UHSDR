@@ -2557,6 +2557,9 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
         case WFALL_GRAY_INVERSE:
             txt_ptr = "INVGrey";
             break;
+        case WFALL_WEAK_DX:             /* v141: weak-signal DX ramp (the old modern fixed palette) */
+            txt_ptr = "Weak DX";
+            break;
         case WFALL_GRAY:
         default:
             txt_ptr = "   Grey" ;

@@ -957,6 +957,25 @@ static void    UiSpectrum_DrawScope(uint16_t *old_pos, float32_t *fft_new)
 /**
  * @brief init data strctures for both "Scope Display" and "Waterfall" Display
  */
+/* v141: palette table of a classic "Wfall Colours" scheme (see waterfall_colours.h).
+   Also used by the modern screen (ui_handheld.c) so the Display > Wfall Colours menu item,
+   reachable from the new tile menu too, selects the waterfall colours on the modern screen. */
+const uint16_t* UiSpectrum_WaterfallPalette(uint8_t scheme)
+{
+    switch (scheme) {
+    case WFALL_HOT_COLD:     return waterfall_cold_hot;
+    case WFALL_INFERNO:      return waterfall_inferno;
+    case WFALL_SUNSET:       return waterfall_sunset;
+    case WFALL_MATRIX:       return waterfall_matrix;
+    case WFALL_RAINBOW:      return waterfall_rainbow;
+    case WFALL_BLUE:         return waterfall_blue;
+    case WFALL_GRAY_INVERSE: return waterfall_grey_inverse;
+    case WFALL_WEAK_DX:      return waterfall_weak_dx;
+    case WFALL_GRAY:
+    default:                 return waterfall_grey;
+    }
+}
+
 static void UiSpectrum_InitSpectrumDisplayData(void)
 {
 	//init colour of markers
@@ -1000,36 +1019,8 @@ static void UiSpectrum_InitSpectrumDisplayData(void)
     // load buffer containing waterfall colours
     //
 
-    const uint16_t* wfall_scheme = NULL;
-
-    switch(ts.waterfall.color_scheme)
-    {
-    case WFALL_HOT_COLD:
-        wfall_scheme = &waterfall_cold_hot[0];
-        break;
-    case WFALL_INFERNO:
-        wfall_scheme = &waterfall_inferno[0];
-        break;
-    case WFALL_SUNSET:
-        wfall_scheme = &waterfall_sunset[0];
-        break;
-    case WFALL_MATRIX:
-        wfall_scheme = &waterfall_matrix[0];
-        break;
-    case WFALL_RAINBOW:
-        wfall_scheme = &waterfall_rainbow[0];
-        break;
-    case WFALL_BLUE:
-        wfall_scheme = &waterfall_blue[0];
-        break;
-    case WFALL_GRAY_INVERSE:
-        wfall_scheme = &waterfall_grey_inverse[0];
-        break;
-    case WFALL_GRAY:
-    default:
-        wfall_scheme =  &waterfall_grey[0];
-        break;
-    }
+    /* v141: palette table chosen by the "Wfall Colours" scheme (incl. Weak DX) */
+    const uint16_t* wfall_scheme = UiSpectrum_WaterfallPalette(ts.waterfall.color_scheme);
 
     memcpy(sd.waterfall_colours,wfall_scheme,sizeof(*wfall_scheme)* NUMBER_WATERFALL_COLOURS);
 

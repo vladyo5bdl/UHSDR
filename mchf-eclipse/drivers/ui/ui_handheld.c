@@ -37,6 +37,8 @@
 #include "radio_management.h"
 #include "audio_filter.h"
 #include "audio_driver.h"
+#include "audio_management.h"
+#include "codec.h"
 #include "audio_agc.h"
 #include "audio_nr.h"
 #include "cw_gen.h"
@@ -4306,7 +4308,7 @@ static uint8_t  lm_btn_wd_arr[LM_BTN_NUM];
    the labels (8x12 font, 8 px advance, 6 px padding); the spare width is shared evenly. */
 enum { LM_BA_CWTUNE = 0, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG, LM_BA_TUNE,
        LM_BA_FT8, LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG,
-       LM_BA_FT8EXIT };
+       LM_BA_FT8EXIT, LM_BA_BW, LM_BA_NB, LM_BA_NR, LM_BA_MICOMP };
 static const char* const lm_btn_lab_cw[]  = { "CW TUNE", "CW DECODE", "SPLIT", "VFO A/B", "CW MSG" };
 static const uint8_t       lm_btn_act_cw[] = { LM_BA_CWTUNE, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG };
 /* v137: non-CW modes: one "FT8" pill starts/stops the FT8/FT4 decoder on the main screen
@@ -4320,10 +4322,26 @@ static const uint8_t       lm_btn_act_oth[] = { LM_BA_FT8 };
 #define LM_BTN_N_FT8 6
 static const char* const lm_btn_lab_ft8[]  = { "FT8/FT4", "HOLD/CLR", "MAP", "MY INFO", "LOG", "EXIT" };
 static const uint8_t       lm_btn_act_ft8[] = { LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG, LM_BA_FT8EXIT };
+/* v141: SSB (USB/LSB) bottom row, decided by the operator: FT8 | BW | NB | NR | MIC-COMP.
+   BW / NB / NR / MIC-COMP open the encoder-style popup card over the spectrum area (the same
+   rounded card with label left and amber value box as the VOL/RFG/WPM popup): BW steps the
+   filter, NB switches the noise blanker on/off and sets its level, NR switches noise reduction
+   on/off and sets its strength, MIC-COMP has BOTH rows (microphone gain + compressor level) so
+   both can be adjusted. Any small encoder or the VFO knob adjusts the selected row; tap a row
+   to select it (NB/NR row: tap toggles the function), tap outside or the same pill closes. */
+#define LM_BTN_N_SSB 5
+static const char* const lm_btn_lab_ssb[]  = { "FT8", "BW", "NB", "NR", "MIC-COMP" };
+static const uint8_t       lm_btn_act_ssb[] = { LM_BA_FT8, LM_BA_BW, LM_BA_NB, LM_BA_NR, LM_BA_MICOMP };
 static uint8_t lm_btn_cur_n;
 static uint8_t lm_btn_cur_act[LM_BTN_NUM];
 static char    lm_btn_cur_lab[LM_BTN_NUM][14];
 static char    lm_btn_row_sig[96];
+
+/* v141: SSB modes (USB/LSB) get the 5-pill row FT8 | BW | NB | NR | MIC-COMP */
+static bool lm_ssb_row(void)
+{
+    return (ts.dmod_mode == DEMOD_USB) || (ts.dmod_mode == DEMOD_LSB);
+}
 
 static uint16_t lm_btn_y(void) { return (ts.modern_ui_style != 0) ? LM_BTN_Y_CL : LM_BTN_Y; }
 static uint16_t lm_btn_h(void) { return (ts.modern_ui_style != 0) ? LM_BTN_H_CL : LM_BTN_H; }
@@ -4543,6 +4561,7 @@ static bool lm_overlay_touch(int px, int py, bool long_press);
 static void lm_overlay_reset(void);
 static void lm_encpop_show(uint8_t enc);
 static void lm_swr_start(void);
+static bool lm_pill_lit(uint8_t a, bool snap_armed, bool split_on, bool tune_on);
 /* v137: FT8 on the main screen */
 static void lm_ft8main_force(void);
 static void lm_ft8main_draw(void);
@@ -5877,12 +5896,35 @@ static void lm_cwdec_lines(char* l0, char* l1)
     snprintf(l1, w + 1, "%-36s", bot);
 }
 
+/* v141: remembered state of the CW DECODE panel so the periodic refresh repaints ONLY the
+   parts that changed (bar segments, speed number, decoded text lines). The old code wiped the
+   whole panel area and redrew the complete card on every level-bar / text change, which
+   flickered the panel while the decoder was running. */
+static struct {
+    uint8_t  valid;
+    uint16_t y0;
+    uint8_t  speed;
+    uint8_t  lit;            /* 0..10 level-bar segments */
+    uint16_t spd_x;          /* x where the speed number started when last drawn */
+    char     l0[40], l1[40];
+} lm_cwdec_drawn;
+
+static int lm_cwdec_level(void)
+{
+    int lit;
+    if (ts.txrx_mode == TRX_MODE_TX) lit = 10;
+    else lit = ((int)lm_sm_pos(sm.s_count) * 10 + 500) / 1000;
+    if (lit < 0) lit = 0;
+    if (lit > 10) lit = 10;
+    return lit;
+}
+
 static void lm_draw_cwdec_panel(uint16_t y0, uint16_t h0)
 {
     const lm_cols_t* C = lm_cols_main();
     const uint16_t x = 6, w = LM_W - 12;
     const uint16_t ph = LM_CWDEC_H;
-    const bool tx = (ts.txrx_mode == TRX_MODE_TX);
+    const int lit = lm_cwdec_level();
     /* whole area first (covers the old waterfall / scope rows of that region) */
     hh_begin();
     lm_fill(0, y0, LM_W, h0, C->bg);
@@ -5894,6 +5936,7 @@ static void lm_draw_cwdec_panel(uint16_t y0, uint16_t h0)
     lm_text((uint16_t)(x + 8), (uint16_t)(y0 + 1), "CW DECODE", C->value, C->card, HH_F_SMALL);
     lm_round_panel((uint16_t)(x + 82), (uint16_t)(y0 + 2), 26, 11, 2, C->text, C->text, C->card);
     lm_text_c((uint16_t)(x + 82), (uint16_t)(y0 + 3), 26, "RX", C->bg, C->text, HH_F_TINY);
+    uint16_t sx;
     {
         char num[10];
         snprintf(num, sizeof(num), "%uWPM", (unsigned)cw_decoder_config.speed);
@@ -5901,14 +5944,9 @@ static void lm_draw_cwdec_panel(uint16_t y0, uint16_t h0)
         const uint16_t bx = (uint16_t)(x + w - 8 - bw);
         const uint16_t nw = (uint16_t)lm_text_w(num, HH_F_SMALL);
         const uint16_t lw = 7 * 8;                    /* "SPEED: " */
-        const uint16_t sx = (uint16_t)(bx - 6 - lw - nw);
+        sx = (uint16_t)(bx - 6 - lw - nw);
         lm_text(sx, (uint16_t)(y0 + 1), "SPEED: ", C->cyan, C->card, HH_F_SMALL);
         lm_text((uint16_t)(sx + lw), (uint16_t)(y0 + 1), num, C->value, C->card, HH_F_SMALL);
-        int lit;
-        if (tx) lit = 10;
-        else lit = ((int)lm_sm_pos(sm.s_count) * 10 + 500) / 1000;
-        if (lit < 0) lit = 0;
-        if (lit > 10) lit = 10;
         for (int i = 0; i < 10; i++) {
             lm_fill((uint16_t)(bx + i * 9), (uint16_t)(y0 + 3), 7, 8, (i < lit) ? C->green : C->sep);
         }
@@ -5921,6 +5959,65 @@ static void lm_draw_cwdec_panel(uint16_t y0, uint16_t h0)
         lm_round_panel((uint16_t)(x + 4), (uint16_t)(y0 + 15), (uint16_t)(w - 8), 38, 4, C->sep, C->specbg, C->card);
         lm_text((uint16_t)(x + 6), (uint16_t)(y0 + 22), l0, C->text, C->specbg, HH_F_SMALL);
         lm_text((uint16_t)(x + 6), (uint16_t)(y0 + 34), l1, C->text, C->specbg, HH_F_SMALL);
+        snprintf(lm_cwdec_drawn.l0, sizeof(lm_cwdec_drawn.l0), "%s", l0);
+        snprintf(lm_cwdec_drawn.l1, sizeof(lm_cwdec_drawn.l1), "%s", l1);
+    }
+    lm_cwdec_drawn.valid = 1;
+    lm_cwdec_drawn.y0 = y0;
+    lm_cwdec_drawn.speed = (uint8_t)cw_decoder_config.speed;
+    lm_cwdec_drawn.lit = (uint8_t)lit;
+    lm_cwdec_drawn.spd_x = sx;
+}
+
+/* v141: partial repaint of the CW DECODE panel: only the changed pieces are written (each as
+   its own single bulk window, opaque), never a fill of the whole panel area - so the panel
+   does not flicker while the decoder updates the text and the level bar */
+static void lm_cwdec_refresh(uint16_t y0, uint16_t h0)
+{
+    if (!lm_cwdec_drawn.valid || lm_cwdec_drawn.y0 != y0) {
+        lm_draw_cwdec_panel(y0, h0);
+        return;
+    }
+    const lm_cols_t* C = lm_cols_main();
+    const uint16_t x = 6, w = LM_W - 12;
+    const uint16_t bw = 88;                           /* 10 cells x 7 + 9 gaps x 2 */
+    const uint16_t bx = (uint16_t)(x + w - 8 - bw);
+    const int lit = lm_cwdec_level();
+    /* level bar: only the segments whose state changed */
+    if ((uint8_t)lit != lm_cwdec_drawn.lit) {
+        const int old = lm_cwdec_drawn.lit;
+        for (int i = 0; i < 10; i++) {
+            const bool was = (i < old), now = (i < lit);
+            if (was != now) lm_fill((uint16_t)(bx + i * 9), (uint16_t)(y0 + 3), 7, 8, now ? C->green : C->sep);
+        }
+        lm_cwdec_drawn.lit = (uint8_t)lit;
+    }
+    /* speed: clear the old "SPEED: NN WPM" block with the card colour, redraw label + number */
+    if ((uint8_t)cw_decoder_config.speed != lm_cwdec_drawn.speed) {
+        char num[10];
+        snprintf(num, sizeof(num), "%uWPM", (unsigned)cw_decoder_config.speed);
+        const uint16_t nw = (uint16_t)lm_text_w(num, HH_F_SMALL);
+        const uint16_t lw = 7 * 8;                    /* "SPEED: " */
+        const uint16_t sx = (uint16_t)(bx - 6 - lw - nw);
+        const uint16_t fx = (sx < lm_cwdec_drawn.spd_x) ? sx : lm_cwdec_drawn.spd_x;
+        lm_fill(fx, (uint16_t)(y0 + 1), (uint16_t)((bx - 6) - fx), 12, C->card);
+        lm_text(sx, (uint16_t)(y0 + 1), "SPEED: ", C->cyan, C->card, HH_F_SMALL);
+        lm_text((uint16_t)(sx + lw), (uint16_t)(y0 + 1), num, C->value, C->card, HH_F_SMALL);
+        lm_cwdec_drawn.speed = (uint8_t)cw_decoder_config.speed;
+        lm_cwdec_drawn.spd_x = sx;
+    }
+    /* decoded text: overwrite the opaque 36-char lines only when they changed */
+    {
+        char l0[40], l1[40];
+        lm_cwdec_lines(l0, l1);
+        if (strcmp(l0, lm_cwdec_drawn.l0) != 0) {
+            lm_text((uint16_t)(x + 6), (uint16_t)(y0 + 22), l0, C->text, C->specbg, HH_F_SMALL);
+            snprintf(lm_cwdec_drawn.l0, sizeof(lm_cwdec_drawn.l0), "%s", l0);
+        }
+        if (strcmp(l1, lm_cwdec_drawn.l1) != 0) {
+            lm_text((uint16_t)(x + 6), (uint16_t)(y0 + 34), l1, C->text, C->specbg, HH_F_SMALL);
+            snprintf(lm_cwdec_drawn.l1, sizeof(lm_cwdec_drawn.l1), "%s", l1);
+        }
     }
 }
 
@@ -6049,28 +6146,12 @@ static const char* const lm_scopecol_name[LM_SCOPECOL_COUNT] = {
 };
 #define LM_SCOPE_RAINBOW 10
 
-/* weak-signal waterfall ramp: the low end rises quickly from black to a bright blue/cyan
-   (stops at levels 0, 6, 21, 42, 63) so weak signals just above the noise floor stand out;
-   stronger signals go cyan -> yellow -> white. This is the fixed waterfall palette of the
-   modern screen (the only one since v125; the v127 recalibration and the v128 SDR-colour
-   ramp were reverted on 22.12 after the operator flashed v128: "nu ti-am cerut sa modifici
-   wf ... ii urat ca noaptea"). */
-static void lm_pal_wf_weak(uint16_t* out)
-{
-    const uint16_t c0 = HH_RGB565(0, 0, 4);
-    const uint16_t c1 = HH_RGB565(0, 104, 232);     /* level 6  */
-    const uint16_t c2 = HH_RGB565(40, 224, 224);    /* level 21 */
-    const uint16_t c3 = HH_RGB565(255, 214, 60);    /* level 42 */
-    const uint16_t c4 = HH_RGB565(255, 255, 255);   /* level 63 */
-    for (int i = 0; i < NUMBER_WATERFALL_COLOURS; i++) {
-        uint16_t col;
-        if (i <= 6) col = hh_lerp565(c0, c1, (i * 256) / 6);
-        else if (i <= 21) col = hh_lerp565(c1, c2, ((i - 6) * 256) / 15);
-        else if (i <= 42) col = hh_lerp565(c2, c3, ((i - 21) * 256) / 21);
-        else col = hh_lerp565(c3, c4, ((i - 42) * 256) / 21);
-        out[i] = col;
-    }
-}
+/* v141: the waterfall ramp is no longer fixed: the modern waterfall follows the classic
+   Display > Wfall Colours scheme (ts.waterfall.color_scheme), which can be changed from the
+   new tile menu as well. The weak-signal DX ramp the modern screen used up to v140 is still
+   available as the "Weak DX" scheme (waterfall_weak_dx[] in waterfall_colours.h, exact copy
+   of the old lm_pal_wf_weak() table); UiSpectrum_WaterfallPalette() returns the table of the
+   selected scheme (shared with the classic waterfall). */
 
 /* the app's rainbow (RH_RAINBOW): indigo floor -> blue -> cyan -> green -> yellow -> red -> white */
 static const uint8_t lm_rb_stops[13][3] = {
@@ -6141,6 +6222,7 @@ static uint32_t lm_pal_calc_sig(void)
 {
     uint32_t s = (uint32_t)ts.modern_scope_col * 2246822519u;
     s = s * 31u + (uint32_t)(lm_style_blue() ? 1u : 0u);   /* style switch invalidates */
+    s = s * 31u + (uint32_t)(ts.waterfall.color_scheme & 0xFFu);  /* v141: Wfall Colours scheme */
     return s;
 }
 
@@ -6156,12 +6238,16 @@ static const lm_pal_t* lm_palette_get(void)
     uint8_t sc = ts.modern_scope_col;
     if (sc >= LM_SCOPECOL_COUNT) sc = LM_SCOPE_RAINBOW;
 
-    /* waterfall ramp: ONE fixed colour for the whole modern screen (22.12: no more relative
-       scaling / palette selection - "ramanem la o culoare de waterfall si doar la scope sa avem
-       mai multe optiuni de culori"). The 20.12 weak-signal DX ramp applied ABSOLUTELY to the
-       waterfall levels: the colours never change on their own. Noise cleaning is the Wfall
-       Noise menu setting (engine, ui_spectrum.c). */
-    lm_pal_wf_weak(p->wf);
+    /* v141: waterfall ramp = the classic Display > Wfall Colours scheme selected in the old
+       menu (reachable from the new tile menu too), applied ABSOLUTELY to the waterfall levels
+       (the colours never move with the signal). "Weak DX" is the weak-signal ramp the modern
+       screen had as its fixed palette until v140; Grey/HotCold/Rainbow/Blue/INVGrey/Inferno/
+       Sunset/Matrix are the classic schemes. Noise cleaning is still the Wfall Noise menu
+       setting (engine, ui_spectrum.c). */
+    {
+        const uint16_t* wf = UiSpectrum_WaterfallPalette(ts.waterfall.color_scheme);
+        for (int i = 0; i < NUMBER_WATERFALL_COLOURS; i++) p->wf[i] = wf[i];
+    }
 
     /* scope colour: the trace, the fill gradient, the grid/passband tint and the marker */
     p->bg = C->specbg;
@@ -6948,10 +7034,12 @@ static void lm_btn_layout(void)
     /* pick the label/action set of the current mode, compute the widths from the text
        (8x12 font, 8 px advance, 6 px padding) and share the spare width evenly */
     const bool cw = (ts.dmod_mode == DEMOD_CW);
-    const char* const* labs = cw ? lm_btn_lab_cw : (lmfm.on ? lm_btn_lab_ft8 : lm_btn_lab_oth);
-    const uint8_t* acts = cw ? lm_btn_act_cw : (lmfm.on ? lm_btn_act_ft8 : lm_btn_act_oth);
+    const bool ssb = (!cw && !lmfm.on && lm_ssb_row());        /* v141: SSB row FT8 | BW | NB | NR | MIC-COMP */
+    const char* const* labs = cw ? lm_btn_lab_cw : (lmfm.on ? lm_btn_lab_ft8 : (ssb ? lm_btn_lab_ssb : lm_btn_lab_oth));
+    const uint8_t* acts = cw ? lm_btn_act_cw : (lmfm.on ? lm_btn_act_ft8 : (ssb ? lm_btn_act_ssb : lm_btn_act_oth));
     const uint8_t n = cw ? (uint8_t)(sizeof(lm_btn_act_cw) / sizeof(lm_btn_act_cw[0]))
-                         : (lmfm.on ? (uint8_t)LM_BTN_N_FT8 : (uint8_t)LM_BTN_N_OTH);
+                         : (lmfm.on ? (uint8_t)LM_BTN_N_FT8
+                                    : (ssb ? (uint8_t)LM_BTN_N_SSB : (uint8_t)LM_BTN_N_OTH));
     lm_btn_cur_n = n;
     uint16_t w[LM_BTN_NUM];
     int sum = 0;
@@ -7044,10 +7132,7 @@ static void lm_draw_buttons(bool force)
     for (uint8_t i = 0; i < lm_btn_cur_n; i++) {
         const uint16_t x = lm_btn_x[i], w = lm_btn_wd(i);
         const uint8_t a = lm_btn_cur_act[i];
-        const bool lit = (a == LM_BA_CWTUNE && snap_armed) || (a == LM_BA_SPLIT && split_on) ||
-                         (a == LM_BA_TUNE && tune_on) || (a == LM_BA_CWDEC && ts.cw_decoder_enable != 0) ||
-                         (a == LM_BA_FT8 && lmfm.on) || (a == LM_BA_FT8PROTO && lmfm.on && Ft8_RxIsFt4()) ||
-                         (a == LM_BA_HOLDCLR && lmfm.hold);
+        const bool lit = lm_pill_lit(a, snap_armed, split_on, tune_on);
         const uint8_t seen = (uint8_t)((lit ? 1u : 0u) | (cls ? 2u : 0u));
         if (!force && seen == lm.btn_seen[i]) continue;
         lm.btn_seen[i] = seen;
@@ -7080,6 +7165,9 @@ static void lm_draw_buttons(bool force)
 #define LM_OVL_SWR    3
 #define LM_WIN_BW     1
 #define LM_WIN_DSP    2
+#define LM_WIN_NB     3      /* v141: NB popup (SSB pill): noise blanker on/off + level */
+#define LM_WIN_NR     4      /* v141: NR popup (SSB pill): noise reduction on/off + strength */
+#define LM_WIN_MIC    5      /* v141: MIC-COMP popup (SSB pill): BOTH rows - mic gain + compressor level */
 #define LM_SWR_PTS    17     /* v140: 17 points x 10 kHz = +/-80 kHz (was 9 x 20 kHz): finer graph */
 #define LM_SWR_STEP   10000u /* Hz between sweep points */
 
@@ -7130,22 +7218,82 @@ static bool lm_overlay_active(void)
     return lovl.kind != LM_OVL_NONE;
 }
 
+/* v141: active-state queries shared by the SSB pills and their popups.
+   NB is effective when the blanker is enabled (physical NB key flag) and its level is > 0;
+   NR is on when the DSP mode is NR (or NR+NOTCH). */
+static bool lm_nb_is_on(void)
+{
+    return ((ts.dsp.active & DSP_NB_ENABLE) != 0) && (ts.dsp.nb_setting > 0);
+}
+
+static bool lm_nr_is_on(void)
+{
+    const uint8_t m = ts.dsp.mode;
+    return (m == DSP_SWITCH_NR) || (m == DSP_SWITCH_NR_AND_NOTCH);
+}
+
+/* lit state of the bottom pills (amber). CW row: snap armed / decoder on. FT8 view: protocol
+   FT4 / HOLD. SSB row (v141): BW lit while its popup is open, NB / NR lit while the function
+   is active, MIC-COMP lit while the compressor is on or its popup is open. */
+static bool lm_pill_lit(uint8_t a, bool snap_armed, bool split_on, bool tune_on)
+{
+    switch (a) {
+    case LM_BA_CWTUNE:   return snap_armed;
+    case LM_BA_SPLIT:    return split_on;
+    case LM_BA_TUNE:     return tune_on;
+    case LM_BA_CWDEC:    return ts.cw_decoder_enable != 0;
+    case LM_BA_FT8:      return lmfm.on != 0;
+    case LM_BA_FT8PROTO: return (lmfm.on != 0) && Ft8_RxIsFt4();
+    case LM_BA_HOLDCLR:  return lmfm.hold != 0;
+    case LM_BA_BW:       return (lovl.kind == LM_OVL_WIN) && (lovl.win_kind == LM_WIN_BW);
+    case LM_BA_NB:       return lm_nb_is_on();
+    case LM_BA_NR:       return lm_nr_is_on();
+    case LM_BA_MICOMP:   return ((lovl.kind == LM_OVL_WIN) && (lovl.win_kind == LM_WIN_MIC)) ||
+                                (ts.tx_comp_level != TX_AUDIO_COMPRESSION_MIN);
+    default:             return false;
+    }
+}
+
 /* ---------------------------------------------------- encoder popup (VOL/RFG/WPM) */
+
+#define LM_ENCPOP_W   150
+#define LM_ENCPOP_H   40
+
+static void lm_encpop_geom(uint16_t* x, uint16_t* y, uint16_t* vx, uint16_t* vy, uint16_t* vbw, uint16_t* vbh)
+{
+    *x = (uint16_t)((LM_W - LM_ENCPOP_W) / 2);
+    *y = (uint16_t)(lm_spec_y() + 10);
+    *vbw = 66;
+    *vbh = (uint16_t)(LM_ENCPOP_H - 12);
+    *vx = (uint16_t)(*x + LM_ENCPOP_W - 6 - *vbw);
+    *vy = (uint16_t)(*y + 6);
+}
+
+/* v141: only the value box is repainted when the value changes while the same popup stays up.
+   Turning an encoder called lm_encpop_draw on every detent, which rewrote the whole card
+   (border, fill, label, box) each time and flickered the popup. */
+static void lm_encpop_draw_value(void)
+{
+    const lm_cols_t* C = lm_cols_main();
+    uint16_t x, y, vx, vy, vbw, vbh;
+    lm_encpop_geom(&x, &y, &vx, &vy, &vbw, &vbh);
+    (void)x; (void)y;
+    lm_round_panel(vx, vy, vbw, vbh, 4, C->sep, C->bg, C->card);
+    lm_text_c(vx, (uint16_t)(vy + (vbh - 12) / 2), vbw, lovl.ep_val, C->value, C->bg, HH_F_SMALL);
+}
 
 static void lm_encpop_draw(void)
 {
     const lm_cols_t* C = lm_cols_main();
-    const uint16_t w = 150, h = 40;
-    const uint16_t x = (uint16_t)((LM_W - w) / 2), y = (uint16_t)(lm_spec_y() + 10);
-    const uint16_t vbw = 66, vbh = (uint16_t)(h - 12);
-    const uint16_t vx = (uint16_t)(x + w - 6 - vbw), vy = (uint16_t)(y + 6);
+    uint16_t x, y, vx, vy, vbw, vbh;
+    lm_encpop_geom(&x, &y, &vx, &vy, &vbw, &vbh);
+    const uint16_t w = LM_ENCPOP_W, h = LM_ENCPOP_H;
     /* v134: amber border while the encoder is in the assign (hold) state (style >= 2), so the
        selection mode stays visible on screen (the popup does not fade while that state lasts) */
     const uint16_t brd = (lovl.ep_style >= 2u) ? C->value : C->cardbrd;
     lm_round_panel(x, y, w, h, 6, brd, C->card, C->bg);
     lm_text((uint16_t)(x + 12), (uint16_t)(y + (h - 12) / 2), lovl.ep_lab, C->label, C->card, HH_F_SMALL);
-    lm_round_panel(vx, vy, vbw, vbh, 4, C->sep, C->bg, C->card);
-    lm_text_c(vx, (uint16_t)(vy + (vbh - 12) / 2), vbw, lovl.ep_val, C->value, C->bg, HH_F_SMALL);
+    lm_encpop_draw_value();
 }
 
 /* read the classic encoder display of encoder enc: label (AFG -> VOL so the operator sees
@@ -7162,14 +7310,16 @@ static void lm_encpop_update(uint8_t enc, bool force)
     char lab2[8];
     if (strcmp(lab, "AFG") == 0) snprintf(lab2, sizeof(lab2), "VOL");
     else snprintf(lab2, sizeof(lab2), "%s", lab);
-    if (!force && lovl.kind == LM_OVL_ENCPOP && lovl.ep_enc == enc && lovl.ep_style == style &&
-        strcmp(lovl.ep_lab, lab2) == 0 && strcmp(lovl.ep_val, vp) == 0) return;
+    const bool same_card = (lovl.kind == LM_OVL_ENCPOP) && (lovl.ep_enc == enc) && (lovl.ep_style == style) &&
+                           (strcmp(lovl.ep_lab, lab2) == 0);
+    if (!force && same_card && strcmp(lovl.ep_val, vp) == 0) return;
     snprintf(lovl.ep_lab, sizeof(lovl.ep_lab), "%s", lab2);
     snprintf(lovl.ep_val, sizeof(lovl.ep_val), "%s", vp);
     lovl.ep_enc = enc;
     lovl.ep_style = style;
     lovl.kind = LM_OVL_ENCPOP;
-    lm_encpop_draw();
+    if (same_card && !force) lm_encpop_draw_value();     /* v141: value box only, no card flicker */
+    else lm_encpop_draw();
 }
 
 /* show the popup for encoder enc (0..2): the default roles AF = volume, RF = RF gain, RIT = WPM
@@ -7180,7 +7330,9 @@ static void lm_encpop_show(uint8_t enc)
     if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR) return;     /* a modal popup owns the screen */
     if (enc > 2) return;
     lovl.ep_tick = ts.sysclock;
-    lm_encpop_update(enc, true);
+    /* force = false: after a fade lovl.kind is NONE, so the first call still draws the full
+       card; while the popup is already up only the value box is repainted (v141) */
+    lm_encpop_update(enc, false);
 }
 
 /* ---------------------------------------------------- BW / DSP windows */
@@ -7261,6 +7413,45 @@ static uint8_t lm_win_rows(lm_wrow_t* r)
             return 2;
         }
         return 1;
+    }
+    if (lovl.win_kind == LM_WIN_NB) {
+        /* v141: NB popup (SSB pill): noise blanker level; ON/OFF tag + tap on the row switches
+           the blanker on/off (the level > 0 is what makes it effective, so "OFF" = level 0) */
+        snprintf(r[0].lab, sizeof(r[0].lab), "NB");
+        if (ts.dsp.nb_setting > 0) snprintf(r[0].val, sizeof(r[0].val), "%u", (unsigned)ts.dsp.nb_setting);
+        else snprintf(r[0].val, sizeof(r[0].val), "OFF");
+        r[0].active = lm_nb_is_on() ? 1 : 0;
+        return 1;
+    }
+    if (lovl.win_kind == LM_WIN_NR) {
+        /* v141: NR popup (SSB pill): noise reduction strength; ON/OFF tag + tap on the row
+           switches NR on/off (same DSP mode rules as the DSP window) */
+        snprintf(r[0].lab, sizeof(r[0].lab), "NR");
+        snprintf(r[0].val, sizeof(r[0].val), "%u", (unsigned)ts.dsp.nr_strength);
+        r[0].active = lm_nr_is_on() ? 1 : 0;
+        return 1;
+    }
+    if (lovl.win_kind == LM_WIN_MIC) {
+        /* v141: MIC-COMP popup (SSB pill): BOTH rows - input gain (MIC, or the current TX audio
+           source label) and the speech compressor level (OFF / 0..12 / CUS) - both adjustable */
+        const char* src = "MIC";
+        switch (ts.tx_audio_source) {
+        case TX_AUDIO_MIC:      src = "MIC"; break;
+        case TX_AUDIO_LINEIN_L: src = "L>L"; break;
+        case TX_AUDIO_LINEIN_R: src = "L>R"; break;
+        case TX_AUDIO_DIG:      src = "DIG"; break;
+        case TX_AUDIO_DIGIQ:    src = "DIQ"; break;
+        default: break;
+        }
+        snprintf(r[0].lab, sizeof(r[0].lab), "%s", src);
+        snprintf(r[0].val, sizeof(r[0].val), "%u", (unsigned)ts.tx_gain[ts.tx_audio_source]);
+        r[0].active = 1;
+        snprintf(r[1].lab, sizeof(r[1].lab), "COMP");
+        if (ts.tx_comp_level == TX_AUDIO_COMPRESSION_MIN) snprintf(r[1].val, sizeof(r[1].val), "OFF");
+        else if (ts.tx_comp_level >= TX_AUDIO_COMPRESSION_MAX) snprintf(r[1].val, sizeof(r[1].val), "CUS");
+        else snprintf(r[1].val, sizeof(r[1].val), "%d", (int)ts.tx_comp_level);
+        r[1].active = (uint8_t)((ts.tx_comp_level != TX_AUDIO_COMPRESSION_MIN) ? 1 : 0);
+        return 2;
     }
     /* DSP window: NR (strength), A-NOTCH (auto notch on/off), NOTCH (manual notch frequency),
        PEAK (peak filter frequency) - the four functions asked for, each with its real value */
@@ -7343,8 +7534,9 @@ static void lm_win_draw_row(const lm_wrow_t* r, uint8_t i, uint8_t n)
     lm_round_panel((uint16_t)(LM_WIN_X + 6), ry, (uint16_t)(LM_WIN_W - 12), LM_WIN_RH, 4, sel ? C->value : C->sep, fil, C->card);
     lm_text((uint16_t)(LM_WIN_X + 14), (uint16_t)(ry + (LM_WIN_RH - 12) / 2), r[i].lab, sel ? C->value : C->label, fil, HH_F_SMALL);
     /* v132: explicit ON/OFF state tag between the label and the value box (DSP window):
-       green ON = that DSP function is active, grey OFF = not active */
-    if (lovl.win_kind == LM_WIN_DSP) {
+       green ON = that DSP function is active, grey OFF = not active. v141: the same tag for
+       the NB and NR popups (SSB pills) */
+    if (lovl.win_kind == LM_WIN_DSP || lovl.win_kind == LM_WIN_NB || lovl.win_kind == LM_WIN_NR) {
         const uint16_t ty = (uint16_t)(vy + (LM_WIN_VBH - 12) / 2);
         const char* st = r[i].active ? "ON" : "OFF";
         const uint16_t sw = (uint16_t)(strlen(st) * 8);
@@ -7382,7 +7574,11 @@ static void lm_win_draw(void)
     lovl.win_rows_seen = n;
     lm_round_panel(x, y, w, h, 6, C->cardbrd, C->card, C->bg);
     lm_fill((uint16_t)(x + 4), (uint16_t)(y + 3), (uint16_t)(w - 8), 14, C->title);
-    const char* title = (lovl.win_kind == LM_WIN_DSP) ? "DSP" : ((ts.dmod_mode == DEMOD_CW) ? "CW" : "BW");
+    const char* title = (lovl.win_kind == LM_WIN_DSP) ? "DSP" :
+                        (lovl.win_kind == LM_WIN_NB) ? "NB" :
+                        (lovl.win_kind == LM_WIN_NR) ? "NR" :
+                        (lovl.win_kind == LM_WIN_MIC) ? "MIC-COMP" :
+                        ((ts.dmod_mode == DEMOD_CW) ? "CW" : "BW");
     lm_text_c(x, (uint16_t)(y + 4), w, title, C->value, C->title, HH_F_SMALL);
     for (uint8_t i = 0; i < n; i++) lm_win_draw_row(r, i, n);
 }
@@ -7420,6 +7616,23 @@ static void lm_win_open(uint8_t kind)
     lm_win_draw();
 }
 
+/* v141: NR strength step (same rules as the classic NR encoder: 5-step, 1 at the extremes,
+   skips 11 / 189) - shared by the DSP window row and the NR popup */
+static bool lm_nr_strength_adjust(int dir)
+{
+    const uint8_t step = (uint8_t)((ts.dsp.nr_strength >= 190 || ts.dsp.nr_strength <= 10) ? 1 : DSP_NR_STRENGTH_STEP);
+    int v = (int)ts.dsp.nr_strength + dir * (int)step;
+    if (v < DSP_NR_STRENGTH_MIN) v = DSP_NR_STRENGTH_MIN;
+    if (v > DSP_NR_STRENGTH_MAX) v = DSP_NR_STRENGTH_MAX;
+    if (v == 189) v = 185;
+    if (v == 11) v = 15;
+    if ((uint8_t)v == ts.dsp.nr_strength) return false;
+    ts.dsp.nr_strength = (uint8_t)v;
+    nr_params.alpha = 0.799f + ((float32_t)ts.dsp.nr_strength / 1000.0f);
+    ts.menu_var_changed = 1;
+    return true;
+}
+
 /* adjust the value of row 'row' by dir (+1/-1 detent); returns true when something changed */
 static bool lm_win_adjust(uint8_t row, int dir)
 {
@@ -7454,22 +7667,56 @@ static bool lm_win_adjust(uint8_t row, int dir)
                 ch = true;
             }
         }
-    } else {
-        switch (row) {
-        case 0: {   /* NR strength: same step rules as the classic NR control */
-            const uint8_t step = (uint8_t)((ts.dsp.nr_strength >= 190 || ts.dsp.nr_strength <= 10) ? 1 : DSP_NR_STRENGTH_STEP);
-            int v = (int)ts.dsp.nr_strength + dir * (int)step;
-            if (v < DSP_NR_STRENGTH_MIN) v = DSP_NR_STRENGTH_MIN;
-            if (v > DSP_NR_STRENGTH_MAX) v = DSP_NR_STRENGTH_MAX;
-            if (v == 189) v = 185;
-            if (v == 11) v = 15;
-            if ((uint8_t)v != ts.dsp.nr_strength) {
-                ts.dsp.nr_strength = (uint8_t)v;
-                nr_params.alpha = 0.799f + ((float32_t)ts.dsp.nr_strength / 1000.0f);
+    } else if (lovl.win_kind == LM_WIN_NB) {
+        /* v141: NB popup: 1 step per detent, 0 = OFF; turning it up from OFF switches the
+           blanker on (the NB flag alone is not enough: the level must be > 0) */
+        if (row == 0) {
+            int v = (int)ts.dsp.nb_setting + dir;
+            if (v < 0) v = 0;
+            if (v > MAX_NB_SETTING) v = MAX_NB_SETTING;
+            if ((uint8_t)v != ts.dsp.nb_setting) {
+                ts.dsp.nb_setting = (uint8_t)v;
+                if (v > 0 && (ts.dsp.active & DSP_NB_ENABLE) == 0) ts.dsp.active |= DSP_NB_ENABLE;
                 ts.menu_var_changed = 1;
                 ch = true;
             }
-            break; }
+        }
+    } else if (lovl.win_kind == LM_WIN_NR) {
+        /* v141: NR popup: NR strength (same step rules as the DSP window row) */
+        if (row == 0) ch = lm_nr_strength_adjust(dir);
+    } else if (lovl.win_kind == LM_WIN_MIC) {
+        /* v141: MIC-COMP popup: both rows adjustable - row 0 input gain (1 per detent, MIC or
+           line limits like the classic MIC encoder; MIC gain is pushed to the codec at once),
+           row 1 compressor level (-1 = OFF .. 12, 13 = CUS/"selectable value" custom) */
+        if (row == 0) {
+            const bool mic = (ts.tx_audio_source == TX_AUDIO_MIC);
+            const int lo = mic ? MIC_GAIN_MIN : LINE_GAIN_MIN;
+            const int hi = mic ? MIC_GAIN_MAX : LINE_GAIN_MAX;
+            int v = (int)ts.tx_gain[ts.tx_audio_source] + dir;
+            if (v < lo) v = lo;
+            if (v > hi) v = hi;
+            if ((uint8_t)v != ts.tx_gain[ts.tx_audio_source]) {
+                ts.tx_gain[ts.tx_audio_source] = (uint8_t)v;
+                if (mic) Codec_SwitchMicTxRxMode(ts.txrx_mode);
+                ts.menu_var_changed = 1;
+                ch = true;
+            }
+        } else if (row == 1) {
+            int v = (int)ts.tx_comp_level + dir;
+            if (v < TX_AUDIO_COMPRESSION_MIN) v = TX_AUDIO_COMPRESSION_MIN;
+            if (v > TX_AUDIO_COMPRESSION_MAX) v = TX_AUDIO_COMPRESSION_MAX;
+            if ((int16_t)v != ts.tx_comp_level) {
+                ts.tx_comp_level = (int16_t)v;
+                AudioManagement_CalcTxCompLevel();
+                ts.menu_var_changed = 1;
+                ch = true;
+            }
+        }
+    } else {
+        switch (row) {
+        case 0:     /* NR strength: same step rules as the classic NR control */
+            ch = lm_nr_strength_adjust(dir);
+            break;
         case 2: case 3: {   /* manual notch / peak frequency: 5 Hz per detent, clamped */
             const float32_t maxf = (ts.filters_p->sample_rate_dec == RX_DECIMATION_RATE_24KHZ) ? 10000.0f : 5000.0f;
             volatile ulong* pf = (row == 2) ? &ts.dsp.notch_frequency : &ts.dsp.peak_frequency;
@@ -7490,9 +7737,38 @@ static bool lm_win_adjust(uint8_t row, int dir)
     return ch;
 }
 
-/* DSP window: tap a row = switch that DSP function on (off when it is already active) */
+/* DSP window: tap a row = switch that DSP function on (off when it is already active).
+   v141: in the NB popup a tap on the row switches the noise blanker on/off (when switched on
+   from OFF it gets a usable level of 5); in the NR popup a tap switches NR on/off with the
+   same DSP-mode rules as the NR row of the DSP window. */
 static void lm_win_tap_toggle(uint8_t row)
 {
+    if (lovl.win_kind == LM_WIN_NB) {
+        if (row == 0) {
+            if (lm_nb_is_on()) {
+                ts.dsp.active &= (uint8_t)(~DSP_NB_ENABLE);
+            } else {
+                ts.dsp.active |= DSP_NB_ENABLE;
+                if (ts.dsp.nb_setting == 0) ts.dsp.nb_setting = 5;
+            }
+            ts.menu_var_changed = 1;
+            lm_win_draw();
+        }
+        return;
+    }
+    if (lovl.win_kind == LM_WIN_NR) {
+        if (row == 0) {
+            if (lm_nr_is_on()) {
+                UiDriver_UpdateDSPmode(DSP_SWITCH_OFF);
+                ts.menu_var_changed = 1;
+            } else if (UiDriver_IsDspModeAllowed(DSP_SWITCH_NR)) {
+                UiDriver_UpdateDSPmode(DSP_SWITCH_NR);
+                ts.menu_var_changed = 1;
+            }
+            lm_win_draw();
+        }
+        return;
+    }
     if (lovl.win_kind != LM_WIN_DSP || row > 3) return;
     static const uint8_t tgt[4] = { DSP_SWITCH_NR, DSP_SWITCH_NOTCH, DSP_SWITCH_NOTCH_MANUAL, DSP_SWITCH_PEAK_FILTER };
     const uint8_t m = ts.dsp.mode;
@@ -7534,6 +7810,13 @@ static bool lm_win_touch(int px, int py, bool long_press)
             lm_win_redraw_row((uint8_t)row);
         }
         if (ch) lm_win_redraw_value();
+    } else if (lovl.win_kind == LM_WIN_MIC) {
+        /* v141: MIC-COMP popup: a tap only selects the row (MIC or COMP) that the encoders /
+           VFO knob adjust - both rows stay visible and adjustable */
+        if (prev != (uint8_t)row) {
+            lm_win_redraw_row(prev);
+            lm_win_redraw_row((uint8_t)row);
+        }
     } else {
         lm_win_tap_toggle((uint8_t)row);
     }
@@ -8579,6 +8862,26 @@ static void lm_button_action(int i, bool long_press)
                                spectrum/waterfall back, the row returns to the single "FT8" pill) */
         lm_ft8main_toggle();
         break;
+    /* v141: SSB row - popups like the encoder popup (same card, adjusted with any encoder or
+       the VFO knob). BW = filter window; NB = noise blanker (on/off + level); NR = noise
+       reduction (on/off + strength); MIC-COMP = both rows: mic gain + compressor level. The
+       pill of the open popup is lit; tapping the same pill again closes it. */
+    case LM_BA_BW:
+        lm_win_open(LM_WIN_BW);
+        lm_draw_buttons(false);
+        break;
+    case LM_BA_NB:
+        lm_win_open(LM_WIN_NB);
+        lm_draw_buttons(false);
+        break;
+    case LM_BA_NR:
+        lm_win_open(LM_WIN_NR);
+        lm_draw_buttons(false);
+        break;
+    case LM_BA_MICOMP:
+        lm_win_open(LM_WIN_MIC);
+        lm_draw_buttons(false);
+        break;
     case LM_BA_CWTUNE:  /* CW TUNE / SNAP: zero-beat snap, same as the classic F2 key */
         UiDriver_TriggerSnap();
         break;
@@ -8708,7 +9011,7 @@ static void lm_refresh_periodic(void)
                 lm_spec_geom(&g);
                 uint16_t py0, ph0;
                 lm_cwdec_rect(&g, &py0, &ph0);
-                lm_draw_cwdec_panel(py0, ph0);
+                lm_cwdec_refresh(py0, ph0);     /* v141: partial repaint only (no panel flicker) */
             }
         } else if (dst == 1) {
             char txt[64];
@@ -12024,17 +12327,37 @@ static void lm_colors_draw_swatch(int i)
     }
 }
 
-/* the lines under the chips: the chosen scope colour, the fixed-waterfall note and the
-   tap / encoder hint */
+/* v141: display name of the current classic "Wfall Colours" scheme (ts.waterfall.color_scheme) */
+static const char* lm_wf_scheme_name(uint8_t s)
+{
+    switch (s) {
+    case WFALL_HOT_COLD:     return "HOTCOLD";
+    case WFALL_INFERNO:      return "INFERNO";
+    case WFALL_SUNSET:       return "SUNSET";
+    case WFALL_MATRIX:       return "MATRIX";
+    case WFALL_RAINBOW:      return "RAINBOW";
+    case WFALL_BLUE:         return "BLUE";
+    case WFALL_GRAY_INVERSE: return "INVGREY";
+    case WFALL_WEAK_DX:      return "WEAK DX";
+    case WFALL_GRAY:
+    default:                 return "GREY";
+    }
+}
+
+/* the lines under the chips: the chosen scope colour, the waterfall scheme note (v141: the
+   waterfall follows Display > Wfall Colours, selectable from the old or the new menu) and
+   the tap / encoder hint */
 static void lm_colors_draw_help(void)
 {
     uint8_t sc = ts.modern_scope_col;
     if (sc >= LM_SCOPECOL_COUNT) sc = LM_SCOPE_RAINBOW;
-    char t1[52], f1[48];
+    char t1[52], f1[48], t2[52], f2[48];
     snprintf(t1, sizeof(t1), "SCOPE %s", lm_scopecol_name[sc]);
     lm_pad_field(f1, sizeof(f1), t1, 45);       /* fixed 45-char field: overwritten in place, no leftovers */
     lm_text(2, 172, f1, LM_COL_TEXT, LM_COL_BG, HH_F_TINY);
-    lm_text(2, 182, "WATERFALL FIXED: WEAK (DX) - NOT SELECTABLE", LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
+    snprintf(t2, sizeof(t2), "WF %s: DISPLAY > WFALL COLOURS", lm_wf_scheme_name(ts.waterfall.color_scheme));
+    lm_pad_field(f2, sizeof(f2), t2, 45);
+    lm_text(2, 182, f2, LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
     lm_text(2, 192, "TAP A COLOUR CHIP - ENCODER + CLICK", LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
 }
 

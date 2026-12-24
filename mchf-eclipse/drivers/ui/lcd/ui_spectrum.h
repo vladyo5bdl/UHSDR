@@ -41,6 +41,10 @@ void UiSpectrum_DisplayFilterBW(void);
 
 void UiSpectrum_InitCwSnapDisplay (bool visible);
 void UiSpectrum_ResetSpectrum(void);
+/* v141: 64-entry RGB565 waterfall palette (0 = weakest .. 63 = strongest) of one of the classic
+   "Wfall Colours" schemes (WFALL_*). Used by the classic waterfall and, so that the Display >
+   Wfall Colours menu also drives the modern screen, by the modern palette builder. */
+const uint16_t* UiSpectrum_WaterfallPalette(uint8_t scheme);
 
 // Settings for dB/division for spectrum display
 enum
@@ -73,6 +77,7 @@ enum
     WFALL_INFERNO,
     WFALL_SUNSET,
     WFALL_MATRIX,
+    WFALL_WEAK_DX,          /* v141: the weak-signal DX ramp (modern screen's old fixed palette) */
     WFALL_COLOR_NUM
 };
 //
