@@ -918,14 +918,11 @@ void Ft8_RxRenderWfRow(uint16_t* dst, int w, int row, int rows, const uint16_t* 
 {
     if (dst == 0 || w <= 0 || rows <= 0) return;
     const int nb = ft8_wf.num_blocks;
-    int blk;
-    if (nb < rows) {
-        blk = row - (rows - nb);            /* fill from the bottom up while the slot grows */
-    } else {
-        blk = ((row + 1) * nb) / rows - 1;  /* compress a full slot over the display rows */
-        if (blk < 0) blk = 0;
-        if (blk >= nb) blk = nb - 1;
-    }
+    /* v145: scrolling waterfall - one block (0.16 s FT8 / 0.048 s FT4) per display row, newest
+       block at the bottom row; older rows move up by one line per block and the display fills
+       from the bottom to the top (the old code compressed the whole slot into the rows: the
+       lines only crept up and the picture was re-mapped completely on every block) */
+    const int blk = nb - rows + row;
     if (blk < 0 || nb == 0) {
         for (int x = 0; x < w; x++) dst[x] = 0x0000;
         return;
@@ -968,14 +965,8 @@ void Ft8_RxRenderWfRowRel(uint16_t* dst, int w, int row, int rows, const uint16_
 {
     if (dst == 0 || w <= 0 || rows <= 0) return;
     const int nb = ft8_wf.num_blocks;
-    int blk;
-    if (nb < rows) {
-        blk = row - (rows - nb);
-    } else {
-        blk = ((row + 1) * nb) / rows - 1;
-        if (blk < 0) blk = 0;
-        if (blk >= nb) blk = nb - 1;
-    }
+    /* v145: scrolling waterfall, one block per row, newest at the bottom (like the photo) */
+    const int blk = nb - rows + row;
     if (blk < 0 || nb == 0 || noise < 0) {
         for (int x = 0; x < w; x++) dst[x] = 0x0000;
         return;

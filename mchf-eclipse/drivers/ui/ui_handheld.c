@@ -233,11 +233,14 @@ typedef struct {
 #define HH_SCOPE_MAX_H      160         /* >= HH_SPEC_BIG_H (152) and all other boxes */
 #define HH3D_DEPTH          44          /* number of history lines in the 3D waterfall surface */
 #define HH3D_MAXWALL        16          /* vertical grid lines of the two perspective side walls */
-#define HH3D_STRIP          4           /* columns per LCD window in 3D mode (classic + modern):
+#define HH3D_STRIP          2           /* columns per LCD window in 3D mode (classic + modern):
                                            the strip buffer is HH3D_STRIP * HH3D_CLASSIC_MAXH pixels;
                                            4 instead of 8 frees 896 bytes of BSS for stack headroom
                                            (v118: stack vs newlib heap collision when the USB
-                                           interrupt nests on the audio ISR) */
+                                           interrupt nests on the audio ISR); v145: 4 -> 2 = another
+                                           480 B for the stack (the FT8 decode stack overflow came
+                                           back at v144: tcount right under _ebss was overwritten,
+                                           ts.sysclock ticked every audio ISR -> clock race + flicker) */
 #define HH3D_CLASSIC_MAXH   120         /* classic waterfall-only area is up to 104 px high (SPECTRUM_BIG); modern single view 116 px since v131 */
 
 static uint16_t hh_scope_hgt[HH_SPEC_W];
@@ -263,7 +266,7 @@ static uint8_t hh_view_code(void);
    - if neither works: a small volatile RAM ring (32 QSOs). */
 #define HH_LOG_EEPROM_BASE   0x0800UL
 #define HH_LOG_EEPROM_CAP    256
-#define HH_LOG_RAM_CAP       32
+#define HH_LOG_RAM_CAP       16   /* v145: 32 -> 16 (512 B back to stack headroom; the 32-record RAM ring is only the last-resort QSO log) */
 #define HH_LOG_REC_SIZE      32
 #define HH_LOG_MAGIC         0x474C4F51UL        /* "QLOG" */
 
@@ -5872,28 +5875,22 @@ static void lm_cwdec_sig(char* sig, size_t n)
     snprintf(sig, n, "%u|%u|%d|%s", (unsigned)cw_decoder_config.speed, (unsigned)lit, (ts.txrx_mode == TRX_MODE_TX) ? 1 : 0, t);
 }
 
-/* two padded 36-char lines (opaque 8x12 cells) from the tail text: a short text sits left
-   aligned on the bottom line (line 1), the older 36 characters go to line 0; 72 chars tail */
-#define LM_CWDEC_CH 36
-static void lm_cwdec_lines(char* l0, char* l1)
+/* v146: the decoded text is ONE line in the big 16x24 font (operator: "la cw decoder decodarea
+   sa fie pe o linis astfel putem mari fontul un pic"): 18 characters x 16 px = 288 px fit in
+   the dark inset box (300 px inner width, 38 px high). A short text is left aligned and padded
+   with spaces (opaque cells, so a redraw overwrites the old line completely); longer text
+   shows the last 18 characters (the tail, newest at the right). */
+#define LM_CWDEC_CH 18
+#define LM_CWDEC_CHW 16                                 /* advance of the 16x24 font */
+#define LM_CWDEC_TX ((uint16_t)((LM_W - LM_CWDEC_CH * LM_CWDEC_CHW) / 2))   /* 16: centred 288 px line */
+static void lm_cwdec_line(char* out)
 {
     char t[80];
     lm_cwdec_tail(t, sizeof(t), NULL);
     const int len = (int)strlen(t);
     const int w = LM_CWDEC_CH;
-    char top[80], bot[80];
-    if (len > w) {
-        const char* src = (len > 2 * w) ? (t + (len - 2 * w)) : t;
-        const int sl = (int)strlen(src);
-        const int cut = sl - w;                         /* bot = last w chars, top = the w before them */
-        snprintf(bot, sizeof(bot), "%s", src + cut);
-        snprintf(top, sizeof(top), "%.*s", cut, src);
-    } else {
-        top[0] = 0;
-        snprintf(bot, sizeof(bot), "%s", t);
-    }
-    snprintf(l0, w + 1, "%-36s", top);
-    snprintf(l1, w + 1, "%-36s", bot);
+    if (len > w) snprintf(out, w + 1, "%s", t + (len - w));
+    else snprintf(out, w + 1, "%-*s", w, t);
 }
 
 /* v141: remembered state of the CW DECODE panel so the periodic refresh repaints ONLY the
@@ -5906,8 +5903,16 @@ static struct {
     uint8_t  speed;
     uint8_t  lit;            /* 0..10 level-bar segments */
     uint16_t spd_x;          /* x where the speed number started when last drawn */
-    char     l0[40], l1[40];
+    uint32_t lh;             /* v145/v146: FNV hash of the decoded text line (was 80 B of strings
+                                saved for the stack headroom; the overflow at v144 hit tcount under _ebss) */
 } lm_cwdec_drawn;
+
+static uint32_t lm_cwdec_hash(const char* s)
+{
+    uint32_t h = 2166136261u;
+    while (s != NULL && *s) { h ^= (uint8_t)*s++; h *= 16777619u; }
+    return h;
+}
 
 static int lm_cwdec_level(void)
 {
@@ -5951,16 +5956,14 @@ static void lm_draw_cwdec_panel(uint16_t y0, uint16_t h0)
             lm_fill((uint16_t)(bx + i * 9), (uint16_t)(y0 + 3), 7, 8, (i < lit) ? C->green : C->sep);
         }
     }
-    /* decoded text: dark inset box (like the photo) with two padded 36-char lines (8x12); the
-       box is taller since the header is a single line (rows y0+15..y0+52, lines centred) */
+    /* decoded text: dark inset box (like the photo) with ONE line in the big 16x24 font
+       (v146; rows y0+15..y0+52, the 24 px line centred at y0+22) */
     {
-        char l0[40], l1[40];
-        lm_cwdec_lines(l0, l1);
+        char line[40];
+        lm_cwdec_line(line);
         lm_round_panel((uint16_t)(x + 4), (uint16_t)(y0 + 15), (uint16_t)(w - 8), 38, 4, C->sep, C->specbg, C->card);
-        lm_text((uint16_t)(x + 6), (uint16_t)(y0 + 22), l0, C->text, C->specbg, HH_F_SMALL);
-        lm_text((uint16_t)(x + 6), (uint16_t)(y0 + 34), l1, C->text, C->specbg, HH_F_SMALL);
-        snprintf(lm_cwdec_drawn.l0, sizeof(lm_cwdec_drawn.l0), "%s", l0);
-        snprintf(lm_cwdec_drawn.l1, sizeof(lm_cwdec_drawn.l1), "%s", l1);
+        lm_text(LM_CWDEC_TX, (uint16_t)(y0 + 22), line, C->text, C->specbg, HH_F_BIG);
+        lm_cwdec_drawn.lh = lm_cwdec_hash(line);
     }
     lm_cwdec_drawn.valid = 1;
     lm_cwdec_drawn.y0 = y0;
@@ -6006,17 +6009,14 @@ static void lm_cwdec_refresh(uint16_t y0, uint16_t h0)
         lm_cwdec_drawn.speed = (uint8_t)cw_decoder_config.speed;
         lm_cwdec_drawn.spd_x = sx;
     }
-    /* decoded text: overwrite the opaque 36-char lines only when they changed */
+    /* decoded text: overwrite the opaque 18-char big line only when it changed */
     {
-        char l0[40], l1[40];
-        lm_cwdec_lines(l0, l1);
-        if (strcmp(l0, lm_cwdec_drawn.l0) != 0) {
-            lm_text((uint16_t)(x + 6), (uint16_t)(y0 + 22), l0, C->text, C->specbg, HH_F_SMALL);
-            snprintf(lm_cwdec_drawn.l0, sizeof(lm_cwdec_drawn.l0), "%s", l0);
-        }
-        if (strcmp(l1, lm_cwdec_drawn.l1) != 0) {
-            lm_text((uint16_t)(x + 6), (uint16_t)(y0 + 34), l1, C->text, C->specbg, HH_F_SMALL);
-            snprintf(lm_cwdec_drawn.l1, sizeof(lm_cwdec_drawn.l1), "%s", l1);
+        char line[40];
+        lm_cwdec_line(line);
+        const uint32_t hl = lm_cwdec_hash(line);
+        if (hl != lm_cwdec_drawn.lh) {
+            lm_text(LM_CWDEC_TX, (uint16_t)(y0 + 22), line, C->text, C->specbg, HH_F_BIG);
+            lm_cwdec_drawn.lh = hl;
         }
     }
 }
@@ -6934,9 +6934,11 @@ static void lm_draw_middle_force(void)
     const uint16_t ty = lm_title_y();
     const uint16_t sy = lm_spec_y();
     const uint16_t sb = lm_spec_bottom();
-    hh_begin();
-    lm_fill(0, ty, LM_W, (uint16_t)(sb - ty), C->bg);
-    hh_end();
+    /* v145: no blanking fill of the whole middle before the redraw. Every element below paints
+       its complete rectangle opaquely (title band, scope / waterfall / CW panel / FT8 view or
+       the DISABLED box, ruler), so the old lm_fill(bg) over 120 px was only a visible flash:
+       the operator saw the whole screen "refreshing" when the VOL/RFG/WPM encoder popup faded
+       (every volume adjustment) in USB, CW, broadcast - everywhere. */
     lm_draw_title();
     if (lmfm.on) {
         /* v137: main-screen FT8/FT4 view (audio spectrum + waterfall + decode table) */
@@ -8382,6 +8384,116 @@ static bool lm_mode_is_current(uint8_t kind)
     }
 }
 
+/* ---------------------------------------------------------------- band plan (v145)
+   Mode <-> frequency segment linkage on every ham band (IARU R1 practice, YO5BDL):
+   - choosing a mode (chooser page, band+mode page, long press on the mode pill = cycle) jumps
+     the dial into that mode's segment of the current band when it is outside it: CW -> CW
+     segment, USB/LSB -> phone segment; already inside the segment = frequency untouched;
+   - turning the VFO from USB/LSB into the CW segment switches the mode to CW, and turning
+     from CW into the phone segment switches back to LSB (below 10 MHz) or USB (above); the
+     CW sideband follows the current CW offset setting (RadioManagement_CalculateCWSidebandMode).
+   Segments [lo, hi] in Hz; 0 = no such segment (30m phone in R1, 60m / 23cm / Gen untouched). */
+typedef struct {
+    uint8_t  band_mode;
+    uint32_t cw_lo, cw_hi, cw_def;
+    uint32_t ssb_lo, ssb_hi, ssb_def;
+} lm_plan_t;
+
+static const lm_plan_t lm_plan_tab[] = {
+    { BAND_MODE_160,   1810000,   1838000,   1830000,   1843000,   2000000,   1850000 },
+    { BAND_MODE_80,    3500000,   3570000,   3560000,   3600000,   3800000,   3650000 },
+    { BAND_MODE_40,    7000000,   7040000,   7030000,   7050000,   7200000,   7100000 },
+    { BAND_MODE_30,    10100000,  10130000,  10120000,  0,         0,         0       },
+    { BAND_MODE_20,    14000000,  14070000,  14060000,  14112000,  14350000,  14200000 },
+    { BAND_MODE_17,    18068000,  18095000,  18090000,  18105000,  18168000,  18130000 },
+    { BAND_MODE_15,    21000000,  21070000,  21060000,  21110000,  21450000,  21300000 },
+    { BAND_MODE_12,    24890000,  24915000,  24910000,  24930000,  24990000,  24950000 },
+    { BAND_MODE_10,    28000000,  28070000,  28060000,  28190000,  29700000,  28500000 },
+    { BAND_MODE_6,     50000000,  50100000,  50090000,  50100000,  52000000,  50150000 },
+    { BAND_MODE_4,     70000000,  70100000,  70090000,  70100000,  70500000,  70150000 },
+    { BAND_MODE_2,     144000000, 144150000, 144050000, 144150000, 144400000, 144300000 },
+    { BAND_MODE_70,    432000000, 432100000, 432050000, 432100000, 432500000, 432200000 },
+    { BAND_MODE_630,   472000,    479000,    475500,    0,         0,         0       },
+    { BAND_MODE_2200,  135700,    137800,    136500,    0,         0,         0       },
+};
+#define LM_PLAN_N ((int)(sizeof(lm_plan_tab) / sizeof(lm_plan_tab[0])))
+
+static struct {
+    uint32_t last_f;
+    uint8_t  primed;
+} lm_plan_st;
+
+static const lm_plan_t* lm_plan_get(uint8_t band_mode)
+{
+    for (int i = 0; i < LM_PLAN_N; i++)
+        if (lm_plan_tab[i].band_mode == band_mode) return &lm_plan_tab[i];
+    return NULL;
+}
+
+/* plan of the ham band containing f (NULL for generic / rx-only bands and non-ham frequencies) */
+static const lm_plan_t* lm_plan_current(uint32_t f)
+{
+    if (f < 100000UL) return NULL;
+    const BandInfo* b = RadioManagement_GetBand(f);
+    if (b == NULL || b->size == 0 || b->rx_only) return NULL;
+    if (!RadioManagement_FreqIsInBand(b, f)) return NULL;
+    return lm_plan_get((uint8_t)b->band_mode);
+}
+
+/* after a mode was chosen by hand: jump into the chosen mode's segment when the dial is
+   outside it (all ham bands; AM/FM/SAM/DIGI and modes without a segment stay on frequency) */
+static void lm_plan_after_mode(uint8_t kind)
+{
+    if (ts.txrx_mode != TRX_MODE_RX) return;
+    if (UiDriver_IsAuxTuning() || lm_bcast_listening()) return;
+    const uint32_t f = df.tune_new;
+    const lm_plan_t* p = lm_plan_current(f);
+    if (p == NULL) return;
+    uint32_t tgt = 0;
+    if (kind == LM_MODE_CWL || kind == LM_MODE_CWU) {
+        if (p->cw_lo != 0 && (f < p->cw_lo || f > p->cw_hi)) tgt = p->cw_def;
+    } else if (kind == LM_MODE_LSB || kind == LM_MODE_USB) {
+        if (p->ssb_lo != 0 && (f < p->ssb_lo || f > p->ssb_hi)) tgt = p->ssb_def;
+    }
+    if (tgt == 0 || tgt == f) return;
+    const BandInfo* b = RadioManagement_GetBand(f);
+    if (b == NULL || !RadioManagement_FreqIsInBand(b, tgt)) return;
+    df.tune_new = tgt;
+    lm_plan_st.last_f = tgt;
+    lm_plan_st.primed = 1;
+}
+
+/* VFO tuning across the band: entering the CW segment from USB/LSB switches to CW, entering
+   the phone segment from CW switches back to LSB/USB (main screen, RX, no split, not while the
+   FT8 main view or broadcast listening owns the radio) */
+static void lm_plan_vfo_tick(void)
+{
+    if (!lm.active || lm.screen != LM_SCREEN_MAIN) return;
+    if (lmfm.on) return;
+    if (ts.txrx_mode != TRX_MODE_RX) return;
+    if (is_splitmode()) return;
+    if (UiDriver_IsAuxTuning() || lm_bcast_listening()) return;
+    const uint32_t f = df.tune_new;
+    if (!lm_plan_st.primed) { lm_plan_st.primed = 1; lm_plan_st.last_f = f; return; }
+    if (f == lm_plan_st.last_f) return;
+    lm_plan_st.last_f = f;
+    const lm_plan_t* p = lm_plan_current(f);
+    if (p == NULL) return;
+    const bool in_cw  = (p->cw_lo != 0) && (f >= p->cw_lo) && (f <= p->cw_hi);
+    const bool in_ssb = (p->ssb_lo != 0) && (f >= p->ssb_lo) && (f <= p->ssb_hi);
+    const uint8_t m = ts.dmod_mode;
+    if (in_cw && (m == DEMOD_USB || m == DEMOD_LSB)) {
+        ts.cw_lsb = RadioManagement_CalculateCWSidebandMode();
+        UiDriver_SetDemodMode(DEMOD_CW);
+        lm_plan_st.last_f = df.tune_new;            /* the CW offset shift may move the dial */
+        lm.scope_sig ^= 1u;
+    } else if (in_ssb && m == DEMOD_CW) {
+        UiDriver_SetDemodMode((f < 10000000UL) ? DEMOD_LSB : DEMOD_USB);
+        lm_plan_st.last_f = df.tune_new;
+        lm.scope_sig ^= 1u;
+    }
+}
+
 static void lm_apply_mode(uint8_t kind)
 {
     switch (kind) {
@@ -8396,6 +8508,7 @@ static void lm_apply_mode(uint8_t kind)
     case LM_MODE_PSK:  ts.digital_mode = DigitalMode_BPSK; UiDriver_SetDemodMode(DEMOD_DIGI); break;
     default: break;
     }
+    lm_plan_after_mode(kind);                       /* v145: jump into the mode's band-plan segment */
 }
 
 static uint16_t lm_band_grid(uint8_t rows, uint16_t* y0)
@@ -18265,6 +18378,7 @@ void UiModern_Tick(void)
         return;
     }
     lm_overlay_tick();                 /* v131 overlays: popup expiry, pending VFO steps, SWR sweep */
+    lm_plan_vfo_tick();                /* v145: VFO crossing a band-plan segment boundary switches CW <-> SSB */
     if (fsel.active) {
         /* v139: FT8/FT4 frequency list overlay on top of the FT8 main view: keep the decoder
            running (audio drained, slots decoded) but do not paint the main screen under it */
