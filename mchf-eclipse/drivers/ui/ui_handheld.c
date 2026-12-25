@@ -4305,15 +4305,18 @@ static uint8_t  lm_btn_wd_arr[LM_BTN_NUM];
 #define LM_BTN_H_CL         24
 
 /* mode-dependent bottom pills (v131): the MENU pill is gone (the physical MENU key opens the tile
-   menu). CW mode (v132: the WPM pill was replaced by the CW DECODE button): CW TUNE | CW DECODE |
-   SPLIT | VFO A/B | CW MSG - CW DECODE switches the CW decoder on/off (lit while on; the CW DECODE
-   panel replaces the waterfall box). Other modes (SSB/AM/FM): TUNE | SPLIT | VFO A/B. Widths follow
-   the labels (8x12 font, 8 px advance, 6 px padding); the spare width is shared evenly. */
+   menu). CW mode (v132: the WPM pill was replaced by the CW DECODE button; v151: the CW MSG pill
+   was replaced by SPAN and the CW DECODE label shortened to CW DEC so the 5 pills fit the row):
+   CW TUNE | CW DEC | SPLIT | VFO A/B | SPAN - CW DEC switches the CW decoder on/off (lit while
+   on; the CW DECODE panel replaces the waterfall box), SPAN cycles the spectrum span exactly
+   like the SSB pill (LM_BA_SPAN). CW MESSAGES stay reachable from the CW MSG tile of the tile
+   menu. Other modes (SSB/AM/FM): see the rows below. Widths follow the labels (8x12 font, 8 px
+   advance, 6 px padding); the spare width is shared evenly. */
 enum { LM_BA_CWTUNE = 0, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG, LM_BA_TUNE,
        LM_BA_FT8, LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG,
        LM_BA_FT8EXIT, LM_BA_BW, LM_BA_NB, LM_BA_NR, LM_BA_MICOMP, LM_BA_SPAN };
-static const char* const lm_btn_lab_cw[]  = { "CW TUNE", "CW DECODE", "SPLIT", "VFO A/B", "CW MSG" };
-static const uint8_t       lm_btn_act_cw[] = { LM_BA_CWTUNE, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG };
+static const char* const lm_btn_lab_cw[]  = { "CW TUNE", "CW DEC", "SPLIT", "VFO A/B", "SPAN" };
+static const uint8_t       lm_btn_act_cw[] = { LM_BA_CWTUNE, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_SPAN };
 /* v137: non-CW modes: one "FT8" pill starts/stops the FT8/FT4 decoder on the main screen
    (v135 had removed TUNE | SPLIT | VFO A/B); while the main-screen FT8 view is on the row
    becomes the FT8 button set like the FT8 page (protocol toggle, HOLD/CLEAR, MAP, MY INFO,
@@ -9221,7 +9224,8 @@ static void lm_button_action(int i, bool long_press)
         break;
     case LM_BA_CWDEC:   /* v132: CW decoder on/off (lit while on; the CW DECODE panel appears in
                            place of the waterfall box); WPM has no pill any more - turn the RIT
-                           encoder (the "WPM 22" popup shows it) */
+                           encoder (the "WPM 22" popup shows it). v151: pill label "CW DEC"
+                           (the old "CW DECODE" label was too wide for the row with SPAN) */
         ts.cw_decoder_enable = (uint8_t)((ts.cw_decoder_enable != 0) ? 0 : 1);
         ts.menu_var_changed = 1;
         if (ts.dmod_mode == DEMOD_CW) UiDriver_UpdateDemodSpecificDisplayAfterParamChange();
