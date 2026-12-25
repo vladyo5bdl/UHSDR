@@ -7278,6 +7278,7 @@ static void UiAction_ModeKeyPress(void)
 }
 
 void UiAction_ChangePowerLevel() {
+    if (UiModern_PowerKey()) return;                    /* v156: modern main screen: open the TX power chooser popup */
     uint8_t pl = ts.power_level;
 
     incr_wrap_uint8(&pl, 0, mchf_power_levelsInfo.count - 1);

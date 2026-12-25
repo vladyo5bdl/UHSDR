@@ -8663,6 +8663,18 @@ bool UiModern_KeyDSP(void)
     return true;
 }
 
+/* v156: physical power key (G3, short press) - on the modern main screen it opens / toggles the
+   TX power chooser popup (5W..0.1W), the same popup as the PWR pill tap, instead of cycling
+   through the levels; the long press (FULL power) stays unchanged */
+bool UiModern_PowerKey(void)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return false;
+    if (lovl.kind == LM_OVL_SWR) return true;         /* sweep owns the screen: swallow the key */
+    if (lm_fsel_busy()) return true;                  /* frequency list overlay open: swallow the key */
+    lm_pwr_open();                                    /* opens; a second press closes it again */
+    return true;
+}
+
 /* v132: the encoder BUTTONS on the modern main screen work like before v131 again (classic
    short press = next encoder function, hold = tune/assign state where the same knob selects
    the function, e.g. RIT for the encoder that acts as WPM, carousel if enabled): ui_driver.c
