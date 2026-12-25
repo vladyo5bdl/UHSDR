@@ -6200,6 +6200,15 @@ static void lm_mark_cols(float32_t mx, int* a, int* b)
     else { *a = i; *b = i; }
 }
 
+/* v153: Scope Light - the classic Display > Scope Light setting (FLAGS1_SCOPE_LIGHT_ENABLE, the
+   flag toggled by the old menu entry) is honoured by the modern main screen too: the scope
+   trace is drawn as a thin line through the sample points (no filled bars / gradient body),
+   like the classic light scope, and the title band reads "SPECTRUM SCOPE LIGHT". */
+static bool lm_scope_light(void)
+{
+    return (ts.flags1 & FLAGS1_SCOPE_LIGHT_ENABLE) != 0;
+}
+
 static uint32_t lm_scope_sig(void)
 {
     uint32_t s = 0x7654321u;
@@ -6208,6 +6217,7 @@ static uint32_t lm_scope_sig(void)
     s = (s * 33u) ^ ((uint32_t)sd.magnify << 3);
     s = (s * 33u) ^ ((uint32_t)sd.scope_size << 8) ^ ((uint32_t)sd.scope_ystart << 16);
     s = (s * 33u) ^ ((uint32_t)(lm_decoder_active() ? 1u : 0u) << 20) ^ ((uint32_t)ts.scope_speed << 21);
+    s = (s * 33u) ^ ((uint32_t)(lm_scope_light() ? 1u : 0u) << 22);   /* v153: Scope Light on/off */
     uint16_t nmk = sd.marker_num;
     if (nmk > SPECTRUM_MAX_MARKER) nmk = SPECTRUM_MAX_MARKER;
     s = (s * 33u) ^ (uint32_t)nmk;
@@ -6598,9 +6608,13 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
     if (cx0 < 0) cx0 = 0;
     if (cx0 > LM_W - ladv) cx0 = LM_W - ladv;
     UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, sy, H);
+    const bool light = lm_scope_light();                    /* v153: Scope Light trace (thin line, no bars) */
     for (uint16_t j = 0; j < H; j++) {
         uint16_t* row = lm_rowbuf;
         const uint16_t fill = pal->weak ? 0 : lm_scope_body_col(pal, (int)j, (int)H);   /* the app's height gradient, one colour per row */
+        /* v153 scope light: the line colour follows the row's height in the palette (flat colours:
+           one colour, rainbow / weak-signal gradients: the gradient itself), like the normal trace */
+        const uint16_t lcol = light ? lm_scope_trace_col(pal, (((int)H - 1 - (int)j) * 100) / (int)H) : 0;
         for (uint16_t x = 0; x < LM_W; x++) {
             const int h = (int)lm_col_h[x];
             uint16_t c;
@@ -6608,7 +6622,18 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
             else if (((x % 40) == 0) && x != 0 && (x % 80) != 0) c = pal->grid;
             else if ((int)x >= il && (int)x <= ir) c = (((int)x == il) || ((int)x == ir)) ? pal->passedge : pal->passbg;
             else c = pal->bg;
-            if ((int)j >= (int)H - h) {
+            if (light) {
+                /* Scope Light, like the classic light scope (UiSpectrum_DrawLine): column x carries
+                   the vertical segment that joins the sample point of column x-1 with its own
+                   sample point (sample row = H - h; a zero height sits on the bottom row) - the
+                   connected polyline gives the dotted line look, with no body fill underneath */
+                const int yc = (h > 0) ? ((int)H - h) : ((int)H - 1);
+                const int hp = (x > 0) ? (int)lm_col_h[x - 1] : h;
+                const int yp = (hp > 0) ? ((int)H - hp) : ((int)H - 1);
+                const int y0 = (yp < yc) ? yp : yc;
+                const int y1 = (yp < yc) ? yc : yp;
+                if ((int)j >= y0 && (int)j <= y1) c = lcol;
+            } else if ((int)j >= (int)H - h) {
                 if ((int)j == (int)H - h) c = lm_col_c[x];
                 else if (pal->trace2 && (int)j == (int)H - h + 1) c = hh_lerp565(pal->bodybase, lm_col_c[x], 205);
                 else c = pal->weak ? lm_col_b[x] : fill;
@@ -7130,7 +7155,15 @@ static void lm_draw_title(void)
     lm_fill(0, ty, LM_W, LM_TITLE_H, C->title);
     lm_fill(0, ty, LM_W, 1, C->cardbrd);
     lm_fill(0, (uint16_t)(ty + LM_TITLE_H - 1), LM_W, 1, C->rulbrd);
-    lm_text_c(0, ty, LM_W, "SPECTRUM SCOPE", C->btntxt, C->title, HH_F_SMALL);
+    if (lm_scope_light()) {
+        /* v153 Scope Light: the title band reads "SPECTRUM SCOPE LIGHT" (v153 photo). 20 chars in
+           the 8x12 font are 160 px (x 80..240) and would run into the opaque DSP tag field
+           (44..100), so the longer title is drawn in the 8x8 font (141 px) centred in the free
+           band between the DSP tag and the dBm/Hz readout (starts at x=247): x 104..244 */
+        lm_text_c(101, (uint16_t)(ty + 2), 146, "SPECTRUM SCOPE LIGHT", C->btntxt, C->title, HH_F_TINY);
+    } else {
+        lm_text_c(0, ty, LM_W, "SPECTRUM SCOPE", C->btntxt, C->title, HH_F_SMALL);
+    }
     hh_end();
     lm_draw_scope_dbm(true);
     lm_draw_dsp_tag(true);

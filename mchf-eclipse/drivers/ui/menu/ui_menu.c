@@ -6193,7 +6193,9 @@ static bool tile_classic_look_item(uint16_t number)
     case MENU_SCOPE_GRID_COLOUR:
     case MENU_SPECTRUM_FREQSCALE_COLOUR:
     case MENU_SPECTRUM_CENTER_LINE_COLOUR:
-    case MENU_SCOPE_LIGHT_ENABLE:
+    /* v153: MENU_SCOPE_LIGHT_ENABLE is NOT hidden any more - the modern main screen honours the
+       classic Scope Light flag (light line trace + "SPECTRUM SCOPE LIGHT" title), so the old
+       menu entry stays visible in the tile menu (Display group) while the modern screen is on */
     case MENU_SCOPE_GRATICULE:
     case MENU_SPECTRUM_SIZE:
     case MENU_METER_COLOUR_UP:
