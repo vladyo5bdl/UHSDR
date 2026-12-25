@@ -613,18 +613,20 @@ bool CatDriver_Ft817_EEPROM_RW_Func(bool readEEPROM, uint16_t addr, uint8_t* dat
             uint8_t powerlevel = 0;
             switch (ts.power_level)
             {
-            case PA_LEVEL_MINIMAL:
+            case PA_LEVEL_MINIMAL:  // 0.5 W (v154)
+            case PA_LEVEL_200MW:    // 0.2 W (v154)
+            case PA_LEVEL_100MW:    // 0.1 W (v154)
                 powerlevel = 3;
                 break;
-            case PA_LEVEL_LOW:
+            case PA_LEVEL_LOW:      // 1 W
                 powerlevel = 2;
                 break;
-            case PA_LEVEL_MEDIUM:
+            case PA_LEVEL_MEDIUM:   // 2 W
+            case PA_LEVEL_3W:       // 3 W (v154)
                 powerlevel = 1;
                 break;
             default:
-                // we report 5W and FULL as High
-                // TODO: or shall we merge two other power settings?
+                // FULL, 5 W and 4 W (v154) are reported as High
                 powerlevel = 0;
                 break;
             }

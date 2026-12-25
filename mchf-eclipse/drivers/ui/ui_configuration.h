@@ -778,7 +778,12 @@ void		UiConfiguration_UpdateMacroCap(void);
 #define EEPROM_MODERN_GRID                           918
 #define EEPROM_MODERN_LINE                           919
 
-#define EEPROM_FIRST_UNUSED                          920  // change this if new value ids are introduced, must be correct at any time
+/* v154: power levels 4 W / 3 W / 0.2 W / 0.1 W added (power_level_t indices changed): marker that
+   the stored ts.power_level / ts.tune_power_level use the new indices (0 = old config, remapped
+   once at load; 1 = current) */
+#define EEPROM_MODERN_PWRV2                          920
+
+#define EEPROM_FIRST_UNUSED                          921  // change this if new value ids are introduced, must be correct at any time
 
 #define MAX_VAR_ADDR (EEPROM_FIRST_UNUSED - 1)
 

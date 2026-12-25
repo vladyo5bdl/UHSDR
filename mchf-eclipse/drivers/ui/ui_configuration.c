@@ -80,7 +80,7 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     { ConfigEntry_UInt8, EEPROM_AUDIO_GAIN,&ts.rx_gain[RX_AUDIO_SPKR].value,AUDIO_GAIN_DEFAULT,0,AUDIO_GAIN_MAX},
     { ConfigEntry_UInt8, EEPROM_RX_CODEC_GAIN,&ts.rf_codec_gain,DEFAULT_RF_CODEC_GAIN_VAL,0,MAX_RF_CODEC_GAIN_VAL},
     { ConfigEntry_UInt8, EEPROM_NB_SETTING,&ts.dsp.nb_setting,0,0,MAX_NB_SETTING},
-    { ConfigEntry_UInt8, EEPROM_TX_POWER_LEVEL,&ts.power_level,PA_LEVEL_DEFAULT,0,PA_LEVEL_TUNE_KEEP_CURRENT},
+    { ConfigEntry_UInt8, EEPROM_TX_POWER_LEVEL,&ts.power_level,PA_LEVEL_DEFAULT,0,PA_LEVEL_100MW},   /* v154: max = 0.1 W level (PA_LEVEL_TUNE_KEEP_CURRENT is no power level) */
     { ConfigEntry_UInt8, EEPROM_CW_KEYER_SPEED,&ts.cw_keyer_speed,CW_KEYER_SPEED_DEFAULT,CW_KEYER_SPEED_MIN, CW_KEYER_SPEED_MAX},
     { ConfigEntry_UInt8, EEPROM_CW_KEYER_MODE,&ts.cw_keyer_mode,CW_KEYER_MODE_IAM_B, 0, CW_KEYER_MAX_MODE},
     { ConfigEntry_UInt8, EEPROM_CW_KEYER_WEIGHT,&ts.cw_keyer_weight,CW_KEYER_WEIGHT_DEFAULT, CW_KEYER_WEIGHT_MIN, CW_KEYER_WEIGHT_MAX},
@@ -417,6 +417,8 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     /* v150: GRID colour + CENTRE line colour (0 = AUTO, 1..10 = swatch) */
     { ConfigEntry_UInt8, EEPROM_MODERN_GRID, &ts.modern_grid_col, 0, 0, 10 },
     { ConfigEntry_UInt8, EEPROM_MODERN_LINE, &ts.modern_line_col, 0, 0, 10 },
+    /* v154: power level table v2 migration marker (0 = old indices stored, remapped at load; 1 = new) */
+    { ConfigEntry_UInt8, EEPROM_MODERN_PWRV2, &ts.power_levels_v2, 0, 0, 1 },
     // the entry below MUST be the last entry, and only at the last position Stop is allowed
     {
         ConfigEntry_Stop
@@ -1043,6 +1045,25 @@ void UiConfiguration_LoadEepromValues(bool load_freq_mode_defaults, bool load_ee
 
 
     UiConfiguration_ReadConfigEntries(load_eeprom_defaults, UiConfiguration_NeedsDefaultIndex());
+
+    /* v154: the power level table gained 4 W, 3 W, 0.2 W and 0.1 W between the old entries, so the
+       power_level_t indices changed (old: FULL 0, 5W 1, 2W 2, 1W 3, 0.5W 4, TUNE as TX PWR 5).
+       A configuration stored by older firmware still holds those old indices: remap ts.power_level
+       and ts.tune_power_level once. A virgin EEPROM (stored firmware version 0.0.0) and a factory
+       default load already carry the new defaults. The marker (EEPROM id 920) is saved with the
+       next configuration save (power down), so an interrupted first boot simply remaps again. */
+    if (ts.power_levels_v2 == 0)
+    {
+        if (!load_eeprom_defaults && UiConfiguration_CompareConfigBuildVersions(0,0,0) != 0)
+        {
+            static const uint8_t pwr_v2_map[6] = {
+                PA_LEVEL_FULL, PA_LEVEL_HIGH, PA_LEVEL_MEDIUM, PA_LEVEL_LOW, PA_LEVEL_MINIMAL, PA_LEVEL_TUNE_KEEP_CURRENT
+            };
+            if (ts.power_level < 5) ts.power_level = pwr_v2_map[ts.power_level];
+            if (ts.tune_power_level < 6) ts.tune_power_level = pwr_v2_map[ts.tune_power_level];
+        }
+        ts.power_levels_v2 = 1;
+    }
 
     // ------------------------------------------------------------------------------------
     // Try to read Band and Mode saved values, but read freq-limit-settings before

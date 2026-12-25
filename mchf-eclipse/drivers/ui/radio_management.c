@@ -516,9 +516,13 @@ static const power_level_desc_t mchf_rf_power_levels[] =
 {
         { .id = PA_LEVEL_FULL,   .mW = 0,    }, // we use 0 to indicate max power
         { .id = PA_LEVEL_HIGH,   .mW = 5000, },
+        { .id = PA_LEVEL_4W,     .mW = 4000, },   // v154: 4 W (drive factor sqrt(4/5) = 0.894)
+        { .id = PA_LEVEL_3W,     .mW = 3000, },   // v154: 3 W (0.775)
         { .id = PA_LEVEL_MEDIUM, .mW = 2000, },
         { .id = PA_LEVEL_LOW,    .mW = 1000, },
         { .id = PA_LEVEL_MINIMAL,.mW =  500, },
+        { .id = PA_LEVEL_200MW,  .mW =  200, },   // v154: 0.2 W (0.200)
+        { .id = PA_LEVEL_100MW,  .mW =  100, },   // v154: 0.1 W (0.141; well above TX_POWER_FACTOR_MIN 0.03)
 };
 
 

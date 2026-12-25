@@ -94,13 +94,20 @@ inline bool RadioManagement_TcxoIsFahrenheit(void)
 
 // PA power level setting enumeration
 // this order MUST match the order of entries in power_levels in radio_management.c !
+// v154: the ladder is FULL, 5 W, 4 W, 3 W, 2 W, 1 W, 0.5 W, 0.2 W, 0.1 W (the operator's list:
+// "5/4/3/2/1/0.5/0.2/0.1"). The indices changed against v153 and older - stored configurations
+// are remapped once in UiConfiguration_LoadEepromValues (marker ts.power_levels_v2).
 typedef enum
 {
     PA_LEVEL_FULL = 0,
-    PA_LEVEL_HIGH,
-    PA_LEVEL_MEDIUM,
-    PA_LEVEL_LOW,
-    PA_LEVEL_MINIMAL,
+    PA_LEVEL_HIGH,        // 5 W
+    PA_LEVEL_4W,          // 4 W   (v154)
+    PA_LEVEL_3W,          // 3 W   (v154)
+    PA_LEVEL_MEDIUM,      // 2 W
+    PA_LEVEL_LOW,         // 1 W
+    PA_LEVEL_MINIMAL,     // 0.5 W
+    PA_LEVEL_200MW,       // 0.2 W (v154)
+    PA_LEVEL_100MW,       // 0.1 W (v154)
     PA_LEVEL_TUNE_KEEP_CURRENT
 } power_level_t;
 

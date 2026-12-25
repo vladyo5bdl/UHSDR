@@ -979,7 +979,9 @@ static const char* hh_param_short(uint8_t p)
 
 /* ---------------------------------------------------------------- drawing */
 
-/* TX power setting as shown in the classic PW box: FULL, 5W, 2W, 1W, 0.5W (tapping PWR cycles it) */
+/* TX power setting as shown in the classic PW box: FULL, 5W, 4W, 3W, 2W, 1W, 0.5W, 0.2W, 0.1W
+   (v154: the modern screen opens the TX power chooser popup on a tap of the PWR pill; the
+   handheld portrait screen keeps cycling through the same table) */
 static void hh_power_text(char* out, size_t n, uint16_t* col)
 {
     char pstr[8];
@@ -1000,7 +1002,7 @@ static void hh_cycle_power(void)
 {
     uint8_t pl = (uint8_t)ts.power_level;
     pl++;
-    if (pl >= mchf_power_levelsInfo.count) pl = 0;      /* FULL -> 5W -> 2W -> 1W -> 0.5W -> FULL */
+    if (pl >= mchf_power_levelsInfo.count) pl = 0;      /* FULL -> 5W -> 4W -> 3W -> 2W -> 1W -> 0.5W -> 0.2W -> 0.1W -> FULL */
     RadioManagement_SetPowerLevel(ts.band_effective, (power_level_t)pl);
 }
 
@@ -6553,6 +6555,7 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
         lm_scope_hold_h = H;
         lm_scope_hold_valid = 0;
     }
+    const bool light = lm_scope_light();                    /* v153: Scope Light (v154: crop look) */
     for (uint16_t x = 0; x < LM_W; x++) {
         int sx = (int)x + cs;
         if (sx < 0) sx = -sx - 1;
@@ -6563,8 +6566,10 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
         int hpx = (hgt * ((int)H - 1) + ssz / 2) / ssz;
         if (hgt > 0 && hpx < 1) hpx = 1;
         if (hpx > (int)H) hpx = (int)H;
-        /* temporal smoothing (anti-flicker): quick rise, slower fall, no single-frame noise jitter */
-        if (lm_scope_hold_valid) {
+        /* temporal smoothing (anti-flicker): quick rise, slower fall, no single-frame noise jitter.
+           v154 Scope Light: NOT applied - the light line follows the raw sample heights of every
+           frame, like the classic light scope (spiky trace of the reference crop) */
+        if (lm_scope_hold_valid && !light) {
             const int prev = (int)lm_scope_hold[x];
             const int d = hpx - prev;
             if (d > 0) hpx = prev + (d * 3 + 4) / 8;          /* rise ~37 % per frame */
@@ -6581,7 +6586,7 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
             lm_col_b[x] = hh_lerp565(pal->bodybase, col, pal->body_k ? pal->body_k : 120);   /* softer body: less bright area redrawn */
         }
     }
-    lm_scope_hold_valid = 1;
+    lm_scope_hold_valid = light ? 0 : 1;
     /* span labels (-<khz>k / 0 / +<khz>k): baked into the same bulk stream as the scope rows, so
        they are never erased between frames (the old post-stream text redraw blinked) */
     char llbl[10], rlbl[10];
@@ -6608,44 +6613,52 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
     if (cx0 < 0) cx0 = 0;
     if (cx0 > LM_W - ladv) cx0 = LM_W - ladv;
     UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, sy, H);
-    const bool light = lm_scope_light();                    /* v153: Scope Light trace (thin line, no bars) */
+    /* v154 Scope Light trace colour: ONE flat bright colour for the whole line (the palette's top
+       colour: the selected scope colour for the flat palettes, white for RAINBOW, the "hi" stop
+       for the weak-signal gradients) - like the pale line of the reference crop */
+    const uint16_t light_col = light ? lm_scope_trace_col(pal, 100) : 0;
     for (uint16_t j = 0; j < H; j++) {
         uint16_t* row = lm_rowbuf;
         const uint16_t fill = pal->weak ? 0 : lm_scope_body_col(pal, (int)j, (int)H);   /* the app's height gradient, one colour per row */
-        /* v153 scope light: the line colour follows the row's height in the palette (flat colours:
-           one colour, rainbow / weak-signal gradients: the gradient itself), like the normal trace */
-        const uint16_t lcol = light ? lm_scope_trace_col(pal, (((int)H - 1 - (int)j) * 100) / (int)H) : 0;
         for (uint16_t x = 0; x < LM_W; x++) {
             const int h = (int)lm_col_h[x];
             uint16_t c;
-            if (j < (uint16_t)sizeof(hgrid) && hgrid[j]) c = pal->grid;
-            else if (((x % 40) == 0) && x != 0 && (x % 80) != 0) c = pal->grid;
-            else if ((int)x >= il && (int)x <= ir) c = (((int)x == il) || ((int)x == ir)) ? pal->passedge : pal->passbg;
-            else c = pal->bg;
             if (light) {
-                /* Scope Light, like the classic light scope (UiSpectrum_DrawLine): column x carries
-                   the vertical segment that joins the sample point of column x-1 with its own
-                   sample point (sample row = H - h; a zero height sits on the bottom row) - the
-                   connected polyline gives the dotted line look, with no body fill underneath */
+                /* v154 Scope Light (reference crop): plain background - NO grid lines - only the
+                   subtle passband tint; the trace is a 2 px thick bright line through the sample
+                   points: column x carries the vertical segment that joins the sample point of
+                   column x-1 with its own sample (sample row = H - h, a zero height sits on the
+                   bottom row) - the connected polyline gives the continuous line look, with no
+                   body fill underneath (classic light scope, UiSpectrum_DrawLine) */
+                c = ((int)x >= il && (int)x <= ir && il != ir) ? pal->passbg : pal->bg;
                 const int yc = (h > 0) ? ((int)H - h) : ((int)H - 1);
                 const int hp = (x > 0) ? (int)lm_col_h[x - 1] : h;
                 const int yp = (hp > 0) ? ((int)H - hp) : ((int)H - 1);
                 const int y0 = (yp < yc) ? yp : yc;
                 const int y1 = (yp < yc) ? yc : yp;
-                if ((int)j >= y0 && (int)j <= y1) c = lcol;
-            } else if ((int)j >= (int)H - h) {
-                if ((int)j == (int)H - h) c = lm_col_c[x];
-                else if (pal->trace2 && (int)j == (int)H - h + 1) c = hh_lerp565(pal->bodybase, lm_col_c[x], 205);
-                else c = pal->weak ? lm_col_b[x] : fill;
+                const int yt = (y0 > 0) ? (y0 - 1) : 0;         /* 2 px thick: one extra row on top */
+                if ((int)j >= yt && (int)j <= y1) c = light_col;
+            } else {
+                if (j < (uint16_t)sizeof(hgrid) && hgrid[j]) c = pal->grid;
+                else if (((x % 40) == 0) && x != 0 && (x % 80) != 0) c = pal->grid;
+                else if ((int)x >= il && (int)x <= ir) c = (((int)x == il) || ((int)x == ir)) ? pal->passedge : pal->passbg;
+                else c = pal->bg;
+                if ((int)j >= (int)H - h) {
+                    if ((int)j == (int)H - h) c = lm_col_c[x];
+                    else if (pal->trace2 && (int)j == (int)H - h + 1) c = hh_lerp565(pal->bodybase, lm_col_c[x], 205);
+                    else c = pal->weak ? lm_col_b[x] : fill;
+                }
             }
-            if (j >= 11) {
+            /* v154: in light mode the marker / centre line runs over the full height (no span labels
+               baked in the top rows any more); normal mode keeps the top rows free for the labels */
+            if (light || j >= 11) {
                 for (int i = 0; i < nmk; i++) {
                     if ((int)x == mka[i] || (int)x == mkb[i]) { c = pal->mark; break; }   /* 0 / carrier line on top */
                 }
             }
             row[x] = c;
         }
-        if ((int)j < 8) {
+        if (!light && (int)j < 8) {
             lm_rowbuf_text(row, lx, (int)j, llbl, C->label, pal->bg, lf);
             lm_rowbuf_text(row, cx0, (int)j, "0", C->text, pal->bg, lf);
             lm_rowbuf_text(row, rx, (int)j, rlbl, C->label, pal->bg, lf);
@@ -7428,6 +7441,7 @@ static void lm_draw_buttons(bool force)
 #define LM_OVL_ENCPOP 1
 #define LM_OVL_WIN    2
 #define LM_OVL_SWR    3
+#define LM_OVL_PWR    4      /* v154: TX power chooser popup (tap the PWR pill in the top bar) */
 #define LM_WIN_BW     1
 #define LM_WIN_DSP    2
 #define LM_WIN_NB     3      /* v141: NB popup (SSB pill): noise blanker on/off + level */
@@ -7472,6 +7486,8 @@ typedef struct {
     uint32_t sw_freq[LM_SWR_PTS];
     uint32_t sw_t0, sw_guard;
     uint32_t sw_orig;              /* dial frequency before the sweep (restored at the end) */
+    /* v154: TX power chooser popup (LM_OVL_PWR): ts.sysclock when it was opened (auto fade) */
+    uint32_t pwr_tick;
     /* VFO encoder detents collected in the audio ISR while a window is open */
     volatile int16_t pend_vfo;
     volatile uint8_t pend_dirty;
@@ -7618,7 +7634,7 @@ static void lm_encpop_update(uint8_t enc, bool force)
 static void lm_encpop_show(uint8_t enc)
 {
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
-    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR) return;     /* a modal popup owns the screen */
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR || lovl.kind == LM_OVL_PWR) return;     /* a modal popup owns the screen */
     if (enc > 2) return;
     lovl.ep_tick = ts.sysclock;
     /* force = false: after a fade lovl.kind is NONE, so the first call still draws the full
@@ -7884,8 +7900,9 @@ static void lm_win_open(uint8_t kind)
     if (lovl.kind == LM_OVL_SWR) return;
     if (lovl.kind == LM_OVL_WIN && lovl.win_kind == kind) { lm_win_close(); return; }   /* same key = close */
     /* (re)draw the spectrum underneath first when switching between the two windows or when an
-       encoder popup was up: the old popup/window may reach outside the new window's rectangle */
-    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_ENCPOP) lm_draw_middle_force();
+       encoder popup / the v154 power chooser was up: the old popup/window may reach outside the
+       new window's rectangle */
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_ENCPOP || lovl.kind == LM_OVL_PWR) lm_draw_middle_force();
     lovl.kind = LM_OVL_WIN;
     lovl.win_kind = kind;
     lovl.win_sel = 0;
@@ -8094,6 +8111,109 @@ static bool lm_win_touch(int px, int py, bool long_press)
         lm_win_tap_toggle((uint8_t)row);
     }
     return true;
+}
+
+/* ---------------------------------------------------- TX power chooser popup (v154)
+
+   Operator's request: "5/4/3/2/1/0.5/0.2/0.1 si sa fie cu un popup pe ecran" - the discrete
+   levels of the mchf_rf_power_levels[] ladder (5 W, 4 W, 3 W, 2 W, 1 W, 0.5 W, 0.2 W, 0.1 W)
+   as a 2 x 4 grid of buttons in a small card over the spectrum area. Opened by tapping the
+   PWR pill in the top bar (was: cycle through the levels); a tap on a button sets that power
+   level (RadioManagement_SetPowerLevel), closes the popup and updates the top bar; a tap
+   anywhere else (or the ~4 s timeout) closes it. FULL (max power) stays reachable in the
+   classic UI / the classic power key - the popup offers the 8 levels asked for. */
+#define LM_PWR_N        8
+#define LM_PWR_COLS     4
+#define LM_PWR_CW       66      /* button cell 66 x 34 */
+#define LM_PWR_CH       34
+#define LM_PWR_GAP      6
+#define LM_PWR_PAD      8
+#define LM_PWR_TH       16      /* title strip */
+#define LM_PWR_CARD_W   (2 * LM_PWR_PAD + LM_PWR_COLS * LM_PWR_CW + (LM_PWR_COLS - 1) * LM_PWR_GAP)   /* 298 */
+#define LM_PWR_CARD_H   (LM_PWR_TH + 8 + 2 * LM_PWR_CH + LM_PWR_GAP + 8)                               /* 106 */
+#define LM_PWR_TIMEOUT  400u    /* ~4 s (ts.sysclock = 10 ms ticks) */
+
+static const uint8_t lm_pwr_levels[LM_PWR_N] = {
+    PA_LEVEL_HIGH, PA_LEVEL_4W, PA_LEVEL_3W, PA_LEVEL_MEDIUM,
+    PA_LEVEL_LOW, PA_LEVEL_MINIMAL, PA_LEVEL_200MW, PA_LEVEL_100MW
+};
+static const char* const lm_pwr_labels[LM_PWR_N] = { "5W", "4W", "3W", "2W", "1W", "0.5W", "0.2W", "0.1W" };
+
+static void lm_pwr_geom(uint16_t* cx, uint16_t* cy)
+{
+    const uint16_t sy = lm_spec_y(), sb = lm_spec_bottom();
+    *cx = (uint16_t)((LM_W - LM_PWR_CARD_W) / 2);
+    *cy = (uint16_t)(sy + ((sb - sy > LM_PWR_CARD_H) ? ((sb - sy - LM_PWR_CARD_H) / 2) : 0));
+}
+
+static void lm_pwr_cell_rect(uint8_t i, uint16_t* x, uint16_t* y)
+{
+    uint16_t cx, cy;
+    lm_pwr_geom(&cx, &cy);
+    const uint8_t r = (uint8_t)(i / LM_PWR_COLS), c = (uint8_t)(i % LM_PWR_COLS);
+    *x = (uint16_t)(cx + LM_PWR_PAD + c * (LM_PWR_CW + LM_PWR_GAP));
+    *y = (uint16_t)(cy + LM_PWR_TH + 8 + r * (LM_PWR_CH + LM_PWR_GAP));
+}
+
+static void lm_pwr_close(void)
+{
+    if (lovl.kind != LM_OVL_PWR) return;
+    lovl.kind = LM_OVL_NONE;
+    lm_draw_middle_force();
+}
+
+static void lm_pwr_draw(void)
+{
+    const lm_cols_t* C = lm_cols_main();
+    uint16_t cx, cy;
+    lm_pwr_geom(&cx, &cy);
+    hh_begin();
+    lm_round_panel(cx, cy, LM_PWR_CARD_W, LM_PWR_CARD_H, 7, C->cardbrd, C->card, C->bg);
+    lm_fill((uint16_t)(cx + 4), (uint16_t)(cy + 3), (uint16_t)(LM_PWR_CARD_W - 8), 14, C->title);
+    lm_text_c(cx, (uint16_t)(cy + 4), LM_PWR_CARD_W, "TX POWER", C->value, C->title, HH_F_SMALL);
+    hh_end();
+    for (uint8_t i = 0; i < LM_PWR_N; i++) {
+        uint16_t bx, by;
+        lm_pwr_cell_rect(i, &bx, &by);
+        const bool sel = ((uint8_t)ts.power_level == lm_pwr_levels[i]);
+        const uint16_t brd = sel ? C->value : C->btnbrd;
+        const uint16_t fil = sel ? C->value : C->btn;      /* current level: solid amber like a lit pill */
+        const uint16_t fg = sel ? C->bg : C->btntxt;
+        lm_round_panel(bx, by, LM_PWR_CW, LM_PWR_CH, 5, brd, fil, C->card);
+        lm_text_c(bx, (uint16_t)(by + (LM_PWR_CH - 12) / 2), LM_PWR_CW, lm_pwr_labels[i], fg, fil, HH_F_SMALL);
+    }
+}
+
+/* button cell under the point (0..LM_PWR_N-1) or -1 */
+static int lm_pwr_hit(int px, int py)
+{
+    for (uint8_t i = 0; i < LM_PWR_N; i++) {
+        uint16_t bx, by;
+        lm_pwr_cell_rect(i, &bx, &by);
+        if (px >= (int)bx && px < (int)bx + LM_PWR_CW && py >= (int)by && py < (int)by + LM_PWR_CH) return (int)i;
+    }
+    return -1;
+}
+
+/* apply button cell i: set the power level, close the popup, refresh the top bar (PWR text) */
+static void lm_pwr_set(uint8_t i)
+{
+    if (i >= LM_PWR_N) return;
+    RadioManagement_SetPowerLevel(ts.band_effective, (power_level_t)lm_pwr_levels[i]);
+    lm_pwr_close();
+    lm_draw_top(true);
+}
+
+/* open the chooser (PWR pill tap); a second tap on the pill closes it again */
+static void lm_pwr_open(void)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
+    if (lovl.kind == LM_OVL_SWR) return;
+    if (lovl.kind == LM_OVL_PWR) { lm_pwr_close(); return; }
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_ENCPOP) lm_draw_middle_force();   /* clear the old popup under */
+    lovl.kind = LM_OVL_PWR;
+    lovl.pwr_tick = ts.sysclock;
+    lm_pwr_draw();
 }
 
 /* ---------------------------------------------------- SWR sweep (v140: 17 points x 10 kHz, +/-80 kHz) */
@@ -8430,6 +8550,12 @@ static void lm_overlay_tick(void)
             lovl.kind = LM_OVL_NONE;
             lm_draw_middle_force();
         }
+    } else if (lovl.kind == LM_OVL_PWR) {
+        /* v154: the power chooser fades after ~4 s (the card sits over the frozen spectrum) */
+        if ((uint32_t)(ts.sysclock - lovl.pwr_tick) > LM_PWR_TIMEOUT) {
+            lovl.kind = LM_OVL_NONE;
+            lm_draw_middle_force();
+        }
     } else if (lovl.kind == LM_OVL_SWR) {
         lm_swr_tick();
     }
@@ -8438,6 +8564,14 @@ static void lm_overlay_tick(void)
 /* touch on the main screen while an overlay is up: true = consumed */
 static bool lm_overlay_touch(int px, int py, bool long_press)
 {
+    if (lovl.kind == LM_OVL_PWR) {
+        /* v154: tap a level button = set that power level and close; any other tap (the PWR pill
+           again, outside the card, the pill row) closes the chooser */
+        const int hit = lm_pwr_hit(px, py);
+        if (hit >= 0) lm_pwr_set((uint8_t)hit);
+        else lm_pwr_close();
+        return true;
+    }
     if (lovl.kind == LM_OVL_SWR) {
         if (lovl.sw_running) lm_swr_abort();
         else { lovl.kind = LM_OVL_NONE; lm_draw_middle_force(); }
@@ -8531,7 +8665,7 @@ bool UiModern_KeyDSP(void)
 void UiModern_EncoderTurned(uint8_t enc)
 {
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
-    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR) return;
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR || lovl.kind == LM_OVL_PWR) return;
     if (lm_fsel_busy()) return;                       /* v139: no VOL/RFG popup over the frequency list */
     lm_encpop_show(enc);
 }
@@ -9587,8 +9721,9 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
         }
         return;
     }
-    /* status bar: PWR value cycles the TX power; antenna/band opens the band chooser;
-       the BCN indicator (while the CW beacon is armed) reopens the CW BEACON page */
+    /* status bar: PWR value opens the v154 TX power chooser popup (5/4/3/2/1/0.5/0.2/0.1 W);
+       antenna/band opens the band chooser; the BCN indicator (while the CW beacon is armed)
+       reopens the CW BEACON page */
     if (py < LM_PANEL_Y) {
         if (lm_style_blue()) {
             if (cwb.armed && px >= 96 && px < 126) {
@@ -9596,14 +9731,12 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
                 return;
             }
             if (px >= 31 && px < 95) {
-                hh_cycle_power();
-                lm_draw_top(true);
+                lm_pwr_open();
             }
             return;
         }
         if (px >= 122 && px < 178) {
-            hh_cycle_power();
-            lm_draw_top(true);
+            lm_pwr_open();
             return;
         }
         if (px >= 178 && px < 222) {
@@ -13417,7 +13550,7 @@ static const uint8_t lm_wspr_btn_w[LM_WSPR_BTN_NUM] = { 36, 36, 56, 84, 48, 48 }
 /* dBm choices with their approximate power in watts (what the operator selects and reports) */
 static const struct { uint8_t dbm; const char* w; } lm_wspr_dbms[] = {
     { 37, "5W" }, { 36, "4W" }, { 35, "3W" }, { 33, "2W" }, { 30, "1W" },
-    { 27, "0.5W" }, { 24, "0.25W" }, { 20, "0.1W" },
+    { 27, "0.5W" }, { 24, "0.25W" }, { 23, "0.2W" }, { 20, "0.1W" },   /* v154: 23 dBm = 0.2 W */
 };
 #define LM_WSPR_DBM_N ((int)(sizeof(lm_wspr_dbms) / sizeof(lm_wspr_dbms[0])))
 #define LM_WSPR_DBM_DEF 0                      /* 37 dBm = 5 W */
@@ -13489,10 +13622,16 @@ static uint8_t lm_wspr_dbm_for_power(void)
 {
     uint32_t mw = 0;
     if (ts.power_level < mchf_power_levelsInfo.count) mw = mchf_power_levelsInfo.levels[ts.power_level].mW;
-    if (mw == 0u || mw >= 4000u) return 0u;     /* FULL or 5 W -> 37 dBm / 5W */
+    /* v154: indices follow the lm_wspr_dbms[] table (dBm 37, 36, 35, 33, 30, 27, 24, 23, 20) */
+    if (mw == 0u || mw >= 4500u) return 0u;     /* FULL or 5 W -> 37 dBm / 5W */
+    if (mw >= 3500u) return 1u;                 /* 4 W -> 36 dBm / 4W */
+    if (mw >= 2500u) return 2u;                 /* 3 W -> 35 dBm / 3W */
     if (mw >= 1800u) return 3u;                 /* 2 W -> 33 dBm / 2W */
     if (mw >= 900u) return 4u;                  /* 1 W -> 30 dBm / 1W */
-    return 5u;                                  /* 0.5 W -> 27 dBm / 0.5W */
+    if (mw >= 400u) return 5u;                  /* 0.5 W -> 27 dBm / 0.5W */
+    if (mw >= 220u) return 6u;                  /* 0.25 W -> 24 dBm / 0.25W */
+    if (mw >= 150u) return 7u;                  /* 0.2 W -> 23 dBm / 0.2W */
+    return 8u;                                  /* 0.1 W -> 20 dBm / 0.1W */
 }
 
 /* state-only follow (no drawing): used when the page is opened, before the full redraw */

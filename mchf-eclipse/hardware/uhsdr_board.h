@@ -785,6 +785,7 @@ typedef struct TransceiverState
     uint8_t modern_scope_col; // scope colour 0..16 (EEPROM id 916): GREEN, BLUE, RED, YELLOW, MAGENTA, WHITE, CYAN, ORANGE, LIME, PINK, RAINBOW, TEAL, VIOLET, GOLD, MINT, FIRE, ICE
     uint8_t modern_grid_col;  // v150: scope grid colour 0 = AUTO (dim tint of the trace colour), 1..10 = lm_misc_rgb swatch (EEPROM id 918)
     uint8_t modern_line_col;  // v150: centre/marker line colour 0 = AUTO (orange-red), 1..10 = lm_misc_rgb swatch (EEPROM id 919)
+    uint8_t power_levels_v2;  // v154: 0 = configuration written before the 4W/3W/0.2W/0.1W power levels existed (remap once), 1 = current power_level_t indices (EEPROM id 920)
     uint16_t modern_myinfo[12]; // FT8/FT4 MY INFO record (24 bytes as 12 x 16-bit config vars, EEPROM ids 779..790)
     uint8_t modern_ui_style; // modern main screen style: 1 = classic navy-blue look (photo/v12 style, default), 0 = dark grey/amber look (EEPROM id 326)
     uint16_t cw_msg_w[CW_MSG_COUNT * CW_MSG_LEN / 2]; // CW keyer messages of the modern UI (CW_MSG_COUNT x CW_MSG_LEN chars, 2 chars per word), EEPROM ids 791..910
