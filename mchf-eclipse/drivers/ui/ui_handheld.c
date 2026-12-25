@@ -4218,7 +4218,7 @@ typedef struct {
     uint8_t  top_tx_seen, top_bcn_seen;
     char     dbm_sig[16];
     char     clock_sig[12];
-    char     freq_sig[48];
+    char     freq_sig[64];
     char     mode_sig[24];
     /* per-chip signatures / previous rectangles: only the changed chip is redrawn (no flicker) */
     char     bw_sig[24], st_sig[20], agc_sig[24], dsp_sig[24];
@@ -4245,6 +4245,7 @@ typedef struct {
     uint8_t  freq_n_seen;
     uint8_t  freq_sp_seen;
     uint8_t  freq_vfo_seen;
+    uint8_t  freq_tx_seen;          /* v155: TX state the frequency digits were drawn with (TX = red, RX = white) */
     uint16_t pill_w_seen;           /* mode pill width when the frequency row was last laid out */
     uint8_t  chip_lit;              /* chip shown as a solid amber pill (just tapped): 0 none, 1 BW, 2 AGC, 3 DSP */
     uint32_t chip_lit_tick;         /* ts.sysclock when it was lit (auto-off after ~2.5 s) */
@@ -5737,6 +5738,7 @@ static void lm_draw_freq_area(void)
     const lm_cols_t* C = lm_cols_main();
     uint32_t f = hh_display_freq();
     const bool sp = is_splitmode();
+    const bool tx = (ts.txrx_mode == TRX_MODE_TX);     /* v155: TX = frequency digits red, RX = white */
     uint32_t txf = hh_split_tx_freq();
     uint32_t step = (uint32_t)df.tuning_step;
     char mode_s[12];
@@ -5745,11 +5747,14 @@ static void lm_draw_freq_area(void)
     if (ml > 4) ml = 4;
     const uint16_t new_pill_w = (uint16_t)(ml * 8 + 12);
     const char* bname = lm_band_name();
-    char sig[56];
-    snprintf(sig, sizeof(sig), "%d|%lu|%lu|%u|%lu|%u|%s", sp ? 1 : 0, (unsigned long)f, (unsigned long)txf,
-             (unsigned)is_vfo_b(), (unsigned long)step, (unsigned)new_pill_w, sp ? "" : bname);
+    char sig[64];
+    snprintf(sig, sizeof(sig), "%d|%lu|%lu|%u|%lu|%u|%s|%u", sp ? 1 : 0, (unsigned long)f, (unsigned long)txf,
+             (unsigned)is_vfo_b(), (unsigned long)step, (unsigned)new_pill_w, sp ? "" : bname, tx ? 1u : 0u);
     if (strcmp(sig, lm.freq_sig) == 0) return;
     snprintf(lm.freq_sig, sizeof(lm.freq_sig), "%s", sig);
+    const bool tx_changed = (tx != (lm.freq_tx_seen != 0));
+    lm.freq_tx_seen = tx ? 1u : 0u;
+    const uint16_t freq_col = tx ? C->red : C->text;
     const int n = lm_freq_digits(f);
     const bool layout_changed = (sp != (lm.freq_sp_seen != 0)) ||
                                 (!sp && (n != (int)lm.freq_n_seen || new_pill_w != lm.pill_w_seen));
@@ -5791,12 +5796,13 @@ static void lm_draw_freq_area(void)
                 lm_text(lm_mhz_x, 50, "MHz", C->label, C->bg, HH_F_SMALL);
             }
         }
-        /* only the digits that actually changed are redrawn while tuning (no whole-block redraw) */
+        /* only the digits that actually changed are redrawn while tuning (no whole-block redraw);
+           v155: a TX/RX change repaints all digits in the new colour (red while transmitting) */
         for (int i = 0; i < (int)lm_freq_n; i++) {
-            if (!layout_changed && chars[i] == lm.freq_chars[i]) continue;
+            if (!layout_changed && !tx_changed && chars[i] == lm.freq_chars[i]) continue;
             int k = (int)lm_freq_k[i];
             uint16_t x = lm_freq_x[i];
-            lm_draw_freq_digit(x, LM_FREQ_Y, (uint8_t)(chars[i] - '0'), C->text, C->bg);
+            lm_draw_freq_digit(x, LM_FREQ_Y, (uint8_t)(chars[i] - '0'), freq_col, C->bg);
             if (layout_changed && k > 0 && (k % 3) == 0) {
                 lm_fill((uint16_t)(x + LM_FREQ_CW + 4), (uint16_t)(LM_FREQ_Y + 20), 2, 2, C->label);
             }
@@ -5856,9 +5862,11 @@ static void lm_draw_freq_area(void)
             uint16_t* row = lm_rowbuf;
             for (int k = 0; k < LM_W; k++) row[k] = C->bg;
             if (j < 24) {
-                /* 16x24 frequencies on rows 0..23 (same height/position as the normal digits) */
+                /* 16x24 frequencies on rows 0..23 (same height/position as the normal digits);
+                   v155: while transmitting the TX frequency (right block) turns red, the RX one
+                   and both in RX stay white */
                 lm_row_text_big_adv(row, LM_W, xl_frq, j, b1, C->text, C->bg, adv);
-                lm_row_text_big_adv(row, LM_W, xr_frq, j, b2, C->text, C->bg, adv);
+                lm_row_text_big_adv(row, LM_W, xr_frq, j, b2, tx ? C->red : C->text, C->bg, adv);
             }
             const int lj = j - ly;
             if (lj >= 0 && lj < 12) {
@@ -9514,6 +9522,7 @@ static void lm_draw_all(void)
     lm.freq_n_seen = 0xFF;
     lm.freq_sp_seen = 0xFF;
     lm.freq_vfo_seen = 0xFF;
+    lm.freq_tx_seen = 0xFF;
     lm.pill_w_seen = 0xFFFF;
     lm.meter_tx_seen = 0xFF;
     lm.underline_x = 0xFFFF;
