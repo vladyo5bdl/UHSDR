@@ -413,7 +413,10 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     { ConfigEntry_UInt8, EEPROM_MODERN_GAMMA, &ts.lcd_gamma_preset, 0, 0, 2 },
     /* COLOURS page predefined lists (21.12): waterfall palette + scope colour (defaults: RAINBOW / RAINBOW) */
     { ConfigEntry_UInt8, EEPROM_MODERN_WFPAL, &ts.modern_wf_pal, 3, 0, 8 },
-    { ConfigEntry_UInt8, EEPROM_MODERN_SCOPE, &ts.modern_scope_col, 10, 0, 10 },
+    { ConfigEntry_UInt8, EEPROM_MODERN_SCOPE, &ts.modern_scope_col, 10, 0, 16 },   /* v150: 17 scope colours (was 0..10) */
+    /* v150: GRID colour + CENTRE line colour (0 = AUTO, 1..10 = swatch) */
+    { ConfigEntry_UInt8, EEPROM_MODERN_GRID, &ts.modern_grid_col, 0, 0, 10 },
+    { ConfigEntry_UInt8, EEPROM_MODERN_LINE, &ts.modern_line_col, 0, 0, 10 },
     // the entry below MUST be the last entry, and only at the last position Stop is allowed
     {
         ConfigEntry_Stop

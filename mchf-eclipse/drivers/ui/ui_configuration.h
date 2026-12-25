@@ -765,14 +765,20 @@ void		UiConfiguration_UpdateMacroCap(void);
 #define EEPROM_MODERN_BRIGHT                         913
 #define EEPROM_MODERN_GAMMA                          914
 
-/* modern COLOURS page predefined lists (21.12): waterfall palette 0..8 and scope colour 0..10 */
+/* modern COLOURS page predefined lists (21.12): waterfall palette 0..8 and scope colour 0..16
+   (v150: + TEAL, VIOLET, GOLD, MINT, FIRE, ICE) */
 #define EEPROM_MODERN_WFPAL                          915
 #define EEPROM_MODERN_SCOPE                          916
 
 /* waterfall noise cleaning (22.12): 0 WEAK, 1 MEDIUM, 2 HARD */
 #define EEPROM_WATERFALL_NOISE                       917
 
-#define EEPROM_FIRST_UNUSED                          918  // change this if new value ids are introduced, must be correct at any time
+/* v150: modern COLOURS page - scope grid colour and centre/marker line colour, both
+   0 = AUTO, 1..10 = swatch of the shared lm_misc_rgb list */
+#define EEPROM_MODERN_GRID                           918
+#define EEPROM_MODERN_LINE                           919
+
+#define EEPROM_FIRST_UNUSED                          920  // change this if new value ids are introduced, must be correct at any time
 
 #define MAX_VAR_ADDR (EEPROM_FIRST_UNUSED - 1)
 

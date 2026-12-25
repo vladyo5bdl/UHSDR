@@ -782,7 +782,9 @@ typedef struct TransceiverState
     uint8_t modern_col_preset; // legacy modern colour preset 0..6 (EEPROM id 318) - no longer read since 21.12 (predefined lists below)
     uint16_t modern_col_custom[8]; // legacy custom RGB565 colours (EEPROM ids 316, 319..325) - no longer read since 21.12
     uint8_t modern_wf_pal; // legacy waterfall palette preset 0..8 (EEPROM id 915) - no longer read since 22.12: the waterfall has ONE fixed palette (the weak/DX ramp)
-    uint8_t modern_scope_col; // scope colour 0..10 (EEPROM id 916): GREEN, BLUE, RED, YELLOW, MAGENTA, WHITE, CYAN, ORANGE, LIME, PINK, RAINBOW
+    uint8_t modern_scope_col; // scope colour 0..16 (EEPROM id 916): GREEN, BLUE, RED, YELLOW, MAGENTA, WHITE, CYAN, ORANGE, LIME, PINK, RAINBOW, TEAL, VIOLET, GOLD, MINT, FIRE, ICE
+    uint8_t modern_grid_col;  // v150: scope grid colour 0 = AUTO (dim tint of the trace colour), 1..10 = lm_misc_rgb swatch (EEPROM id 918)
+    uint8_t modern_line_col;  // v150: centre/marker line colour 0 = AUTO (orange-red), 1..10 = lm_misc_rgb swatch (EEPROM id 919)
     uint16_t modern_myinfo[12]; // FT8/FT4 MY INFO record (24 bytes as 12 x 16-bit config vars, EEPROM ids 779..790)
     uint8_t modern_ui_style; // modern main screen style: 1 = classic navy-blue look (photo/v12 style, default), 0 = dark grey/amber look (EEPROM id 326)
     uint16_t cw_msg_w[CW_MSG_COUNT * CW_MSG_LEN / 2]; // CW keyer messages of the modern UI (CW_MSG_COUNT x CW_MSG_LEN chars, 2 chars per word), EEPROM ids 791..910
