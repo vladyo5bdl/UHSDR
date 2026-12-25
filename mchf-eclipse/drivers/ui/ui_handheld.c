@@ -4141,6 +4141,13 @@ void UiHandheld_OnMenuExit(void)
 #define LM_FREQ_PILL_RIGHT  314     /* right edge of the mode pill (old FILn text removed) */
 #define LM_PILL_HIT_X0      (LM_FREQ_PILL_RIGHT - 48)   /* touch zone of the mode pill (widest pill = 44 px) */
 #define LM_STEP_LINE_Y      66
+/* v152: single-line split view metrics (split = "RX A 14060.250   TX B 14061.000" on one row):
+   RX/TX labels in the 8x12 bold font (4 chars = 32 px), frequencies in the 16x24 font with a
+   tightened 13 px advance (the 16x24 glyph ink ends at column 12 of the 16 px cell, so 9-char
+   kHz frequencies like 14060.250 are 8*13+13 = 117 px wide - two fit with their labels) */
+#define LM_SPLIT_MARGIN     3       /* left/right margin of the split line */
+#define LM_SPLIT_LBL_W      32      /* "RX A" / "TX B" width in the 8x12 bold font */
+#define LM_SPLIT_LBL_GAP    3       /* label -> frequency gap */
 /* frequency underline: rows 66..67.
    Grey style (modern_ui_style = 0): chip row 1: pill/clear 68..77, text 69..76; chip row 2:
    pill/clear 78..87, text 79..86; title band ("SPECTRUM SCOPE" delimiter) 88..99; spectrum:
@@ -5693,7 +5700,34 @@ static void lm_draw_freq_digit(uint16_t x, uint16_t y, uint8_t d, uint16_t fg, u
     hh_end();
 }
 
-/* frequency area: big digits or the two split rows. Background cleared only when the layout
+/* v152: split line helper - one text row of the 16x24 font (HH_F_BIG) with a custom advance.
+   The glyph ink stays inside columns 0..12 of the 16 px cell (digits: 2..12), so with advance
+   13 the cells never touch; for very long frequencies (advance < 13) the cell is clipped to
+   the advance so a glyph never overwrites the previous one. */
+static void lm_row_text_big_adv(uint16_t* row, int rw, int x0, int jr, const char* s,
+                                uint16_t fg, uint16_t bg, int adv)
+{
+    if (row == NULL || s == NULL || jr < 0 || jr >= 24 || adv < 6) return;
+    const sFONT* cf = UiLcdHy28_Font(HH_F_BIG);
+    if (cf == NULL || cf->table == NULL || cf->BitCount != 1) return;
+    const uint8_t* ch = (const uint8_t*)cf->table;
+    const int gw = (int)cf->Width;              /* 16 */
+    const int draww = (adv < gw) ? adv : gw;
+    for (int i = 0; s[i] != 0; i++) {
+        const int gx = x0 + i * adv;
+        if (gx >= rw) break;
+        unsigned char sym = (unsigned char)s[i];
+        if (sym < 0x20u || sym >= cf->maxCode) sym = ' ';
+        const uint8_t* g = ch + (size_t)(sym - 0x20u) * (size_t)cf->Height * 2u;
+        const uint32_t interim = ((uint32_t)g[jr * 2 + 1] << 8) | (uint32_t)g[jr * 2];
+        for (int k = 0; k < draww; k++) {
+            const int px = gx + k;
+            if (px >= 0 && px < rw) row[px] = ((interim >> k) & 1u) ? fg : bg;
+        }
+    }
+}
+
+/* frequency area: big digits or the split line. Background cleared only when the layout
    changes (digit count / split); otherwise glyph cells are redrawn opaque in place = no
    flicker while tuning. Amber underline under the digit matching the tuning step. */
 static void lm_draw_freq_area(void)
@@ -5727,7 +5761,9 @@ static void lm_draw_freq_area(void)
     snprintf(lm.band_seen, sizeof(lm.band_seen), "%s", bname);
 
     hh_begin();
-    if (layout_changed) {
+    if (layout_changed && !sp) {
+        /* v152: the split branch below writes the whole 320 x 26 block as ONE bulk window
+           (background included), so the pre-clear is only needed when leaving split */
         lm_fill(0, LM_FREQ_Y, LM_W, (uint16_t)(LM_STEP_LINE_Y + 2 - LM_FREQ_Y), C->bg);
     }
     if (!sp) {
@@ -5782,18 +5818,54 @@ static void lm_draw_freq_area(void)
         }
         lm.underline_x = ux;
     } else {
-        /* split: two rows RX A/B and TX B/A; tap the TX row = swap VFO */
-        char b1[20], b2[20], l1[8], l2[8], f1[16], f2[16];
-        hh_fmt_freq_dots(f, b1, sizeof(b1));
-        hh_fmt_freq_dots(txf, b2, sizeof(b2));
+        /* v152: split on ONE line: RX A 14060.250   TX B 14061.000 (RX B / TX A after swapping),
+           in the 16x24 font with a tightened advance + the 8x12 labels. The whole 320 x 26
+           frequency block (background + labels + both frequencies) is composed in lm_rowbuf
+           and written as ONE bulk window, so tuning or swapping VFO redraws it in place with
+           no clear-then-draw flicker. Tap the left half (RX) = band chooser, right half (TX)
+           = swap VFO. */
+        char b1[16], b2[16], l1[8], l2[8];
+        snprintf(b1, sizeof(b1), "%lu.%03lu", (unsigned long)(f / 1000u), (unsigned long)(f % 1000u));
+        snprintf(b2, sizeof(b2), "%lu.%03lu", (unsigned long)(txf / 1000u), (unsigned long)(txf % 1000u));
         snprintf(l1, sizeof(l1), "RX %c", is_vfo_b() ? 'B' : 'A');
         snprintf(l2, sizeof(l2), "TX %c", is_vfo_b() ? 'A' : 'B');
-        lm_pad_field(f1, sizeof(f1), b1, 12);
-        lm_pad_field(f2, sizeof(f2), b2, 12);
-        lm_text(6, 43, l1, C->value, C->bg, HH_F_SMALL);
-        lm_text((uint16_t)(6 + 5 * 8), 43, f1, C->text, C->bg, HH_F_SMALL);
-        lm_text(6, 55, l2, C->cyan, C->bg, HH_F_SMALL);
-        lm_text((uint16_t)(6 + 5 * 8), 55, f2, C->text, C->bg, HH_F_SMALL);
+        const int nl1 = (int)strlen(b1), nl2 = (int)strlen(b2);
+        int maxlen = (nl1 > nl2) ? nl1 : nl2;
+        if (maxlen < 4) maxlen = 4;
+        /* 9-char frequencies (all HF/6m: 14060.250) use advance 13; longer ones (e.g. 2m
+           via transverter) squeeze the advance so both still fit in the 320 px row */
+        int adv = 13;
+        if (maxlen > 9) {
+            const int avail = LM_W - 2 * LM_SPLIT_MARGIN - 2 * (LM_SPLIT_LBL_W + LM_SPLIT_LBL_GAP) - 2 * 13;
+            adv = avail / (2 * (maxlen - 1));
+            if (adv < 8) adv = 8;
+            if (adv > 13) adv = 13;
+        }
+        const int w2 = (nl2 - 1) * adv + 13;
+        const int xl_lab = LM_SPLIT_MARGIN;
+        const int xl_frq = xl_lab + LM_SPLIT_LBL_GAP + LM_SPLIT_LBL_W;
+        const int xr_lab = LM_W - LM_SPLIT_MARGIN - (LM_SPLIT_LBL_GAP + LM_SPLIT_LBL_W + w2);
+        const int xr_frq = xr_lab + LM_SPLIT_LBL_GAP + LM_SPLIT_LBL_W;
+        const uint16_t y0 = LM_FREQ_Y;
+        const uint16_t bh = (uint16_t)(LM_STEP_LINE_Y + 2 - LM_FREQ_Y);     /* 26 rows */
+        const int ly = ((int)bh - 12) / 2 - 2;                              /* 5: 8x12 labels, ink centred on the digit ink */
+        UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, y0, bh);
+        for (int j = 0; j < (int)bh; j++) {
+            uint16_t* row = lm_rowbuf;
+            for (int k = 0; k < LM_W; k++) row[k] = C->bg;
+            if (j < 24) {
+                /* 16x24 frequencies on rows 0..23 (same height/position as the normal digits) */
+                lm_row_text_big_adv(row, LM_W, xl_frq, j, b1, C->text, C->bg, adv);
+                lm_row_text_big_adv(row, LM_W, xr_frq, j, b2, C->text, C->bg, adv);
+            }
+            const int lj = j - ly;
+            if (lj >= 0 && lj < 12) {
+                lm_row_text_font(row, LM_W, xl_lab, 0, lj, l1, C->value, C->bg, HH_F_SMALL);
+                lm_row_text_font(row, LM_W, xr_lab, 0, lj, l2, C->cyan, C->bg, HH_F_SMALL);
+            }
+            UiLcdHy28_BulkPixel_PutBuffer(row, LM_W);
+        }
+        UiLcdHy28_BulkPixel_CloseWrite();
         lm.underline_x = 0xFFFF;
         lm.freq_chars[0] = 0;
     }
@@ -9535,7 +9607,8 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
             return;
         }
         if (is_splitmode()) {
-            if (py >= 54) UiAction_ToggleVfoAB();
+            /* v152: split is one line - left half (RX A/B) = band chooser, right half (TX) = swap VFO */
+            if (px >= LM_W / 2) UiAction_ToggleVfoAB();
             else lm_band_open();
             lm_draw_freq_area();
             return;
