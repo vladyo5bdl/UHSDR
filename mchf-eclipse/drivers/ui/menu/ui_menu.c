@@ -2385,26 +2385,27 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
                                               MAGNIFY_DEFAULT,
                                               1
                                              );
+        /* v149: the item is called SPAN and shows the span in kHz (was "x1..x32" Magnify) */
         switch(sd.magnify)
         {
         case 1:
-            txt_ptr = " x2";
+            txt_ptr = "24k";
             break;
         case 2:
-            txt_ptr = " x4";
+            txt_ptr = "12k";
             break;
         case 3:
-            txt_ptr = " x8";
+            txt_ptr = " 6k";
             break;
         case 4:
-            txt_ptr = "x16";
+            txt_ptr = " 3k";
             break;
         case 5:
-            txt_ptr = "x32";
+            txt_ptr = "1.5k";
             break;
         case 0:
         default:
-            txt_ptr = " x1";
+            txt_ptr = "48k";
             break;
         }
         UiDriver_SpectrumChangeLayoutParameters();

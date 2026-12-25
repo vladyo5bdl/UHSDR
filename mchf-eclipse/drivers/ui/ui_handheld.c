@@ -4311,17 +4311,20 @@ static uint8_t  lm_btn_wd_arr[LM_BTN_NUM];
    the labels (8x12 font, 8 px advance, 6 px padding); the spare width is shared evenly. */
 enum { LM_BA_CWTUNE = 0, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG, LM_BA_TUNE,
        LM_BA_FT8, LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG,
-       LM_BA_FT8EXIT, LM_BA_BW, LM_BA_NB, LM_BA_NR, LM_BA_MICOMP };
+       LM_BA_FT8EXIT, LM_BA_BW, LM_BA_NB, LM_BA_NR, LM_BA_MICOMP, LM_BA_SPAN };
 static const char* const lm_btn_lab_cw[]  = { "CW TUNE", "CW DECODE", "SPLIT", "VFO A/B", "CW MSG" };
 static const uint8_t       lm_btn_act_cw[] = { LM_BA_CWTUNE, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG };
 /* v137: non-CW modes: one "FT8" pill starts/stops the FT8/FT4 decoder on the main screen
    (v135 had removed TUNE | SPLIT | VFO A/B); while the main-screen FT8 view is on the row
    becomes the FT8 button set like the FT8 page (protocol toggle, HOLD/CLEAR, MAP, MY INFO,
    open the full decoder page = LOG) + v139: EXIT = leave the FT8 view (same as the FT8 pill
-   toggle: decoder stopped, normal spectrum/waterfall back and the row returns to "FT8"). */
+   toggle: decoder stopped, normal spectrum/waterfall back and the row returns to "FT8").
+   v149: the operator gave up the FT8 pill: the single pill of the non-CW/non-SSB modes is now
+   SPAN (spectrum/waterfall span, see LM_BA_SPAN). FT8/FT4 decoding stays available from the
+   FT8/FT4 tile of the tile menu. */
 #define LM_BTN_N_OTH 1
-static const char* const lm_btn_lab_oth[]  = { "FT8" };
-static const uint8_t       lm_btn_act_oth[] = { LM_BA_FT8 };
+static const char* const lm_btn_lab_oth[]  = { "SPAN" };
+static const uint8_t       lm_btn_act_oth[] = { LM_BA_SPAN };
 #define LM_BTN_N_FT8 6
 static const char* const lm_btn_lab_ft8[]  = { "FT8/FT4", "HOLD/CLR", "MAP", "MY INFO", "LOG", "EXIT" };
 static const uint8_t       lm_btn_act_ft8[] = { LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG, LM_BA_FT8EXIT };
@@ -4333,8 +4336,12 @@ static const uint8_t       lm_btn_act_ft8[] = { LM_BA_FT8PROTO, LM_BA_HOLDCLR, L
    both can be adjusted. Any small encoder or the VFO knob adjusts the selected row; tap a row
    to select it (NB/NR row: tap toggles the function), tap outside or the same pill closes. */
 #define LM_BTN_N_SSB 5
-static const char* const lm_btn_lab_ssb[]  = { "FT8", "BW", "NB", "NR", "MIC-COMP" };
-static const uint8_t       lm_btn_act_ssb[] = { LM_BA_FT8, LM_BA_BW, LM_BA_NB, LM_BA_NR, LM_BA_MICOMP };
+/* v149: the operator gave up the FT8 pill in SSB: it is replaced by SPAN - the Touch menu
+   "Spectrum Magnify" setting sd.magnify (renamed SPAN there too): tap cycles the span
+   48k | 24k | 12k | 6k | 3k | 1.5k, long press = back to the full 48 kHz span; lit while
+   zoomed in (span < 48 kHz) */
+static const char* const lm_btn_lab_ssb[]  = { "SPAN", "BW", "NB", "NR", "MIC-COMP" };
+static const uint8_t       lm_btn_act_ssb[] = { LM_BA_SPAN, LM_BA_BW, LM_BA_NB, LM_BA_NR, LM_BA_MICOMP };
 static uint8_t lm_btn_cur_n;
 static uint8_t lm_btn_cur_act[LM_BTN_NUM];
 static char    lm_btn_cur_lab[LM_BTN_NUM][14];
@@ -7084,6 +7091,18 @@ static void lm_refresh_spectrum(void)
 
 /* ------------------------------------------------------------ bottom buttons */
 
+/* v149: SPAN pill label = "SPAN <span>k". sd.magnify (Touch menu > SPAN, formerly Spectrum
+   Magnify) selects 1x..32x -> the scope/waterfall shows 48 kHz / 2^magnify around the dial:
+   48k, 24k, 12k, 6k, 3k, 1.5k. The IQ stream is 48 kHz, so 1x (48k) is the widest span. */
+static const char* const lm_span_txt[MAGNIFY_NUM] = { "48k", "24k", "12k", "6k", "3k", "1.5k" };
+
+static void lm_span_label(char* out, size_t n)
+{
+    uint8_t m = sd.magnify;
+    if (m >= (uint8_t)MAGNIFY_NUM) m = MAGNIFY_MIN;
+    snprintf(out, n, "SPAN %s", lm_span_txt[m]);
+}
+
 static void lm_btn_layout(void)
 {
     /* pick the label/action set of the current mode, compute the widths from the text
@@ -7101,6 +7120,7 @@ static void lm_btn_layout(void)
     for (uint8_t i = 0; i < n; i++) {
         /* v137: the FT8 protocol button shows the current protocol (FT8 / FT4), like the page */
         if (!cw && lmfm.on && i == 0) snprintf(lm_btn_cur_lab[i], sizeof(lm_btn_cur_lab[i]), "%s", Ft8_RxIsFt4() ? "FT4" : "FT8");
+        else if (acts[i] == LM_BA_SPAN) lm_span_label(lm_btn_cur_lab[i], sizeof(lm_btn_cur_lab[i]));   /* v149: SPAN 48k .. SPAN 1.5k */
         else snprintf(lm_btn_cur_lab[i], sizeof(lm_btn_cur_lab[i]), "%s", labs[i]);
         lm_btn_cur_act[i] = acts[i];
         w[i] = (uint16_t)(strlen(lm_btn_cur_lab[i]) * 8 + 6);
@@ -7325,6 +7345,7 @@ static bool lm_pill_lit(uint8_t a, bool snap_armed, bool split_on, bool tune_on)
     case LM_BA_FT8:      return lmfm.on != 0;
     case LM_BA_FT8PROTO: return (lmfm.on != 0) && Ft8_RxIsFt4();
     case LM_BA_HOLDCLR:  return lmfm.hold != 0;
+    case LM_BA_SPAN:     return sd.magnify != 0;     /* v149: lit while zoomed in (span < 48 kHz) */
     case LM_BA_BW:       return (lovl.kind == LM_OVL_WIN) && (lovl.win_kind == LM_WIN_BW);
     case LM_BA_NB:       return lm_nb_is_on();
     case LM_BA_NR:       return lm_nr_is_on();
@@ -9075,6 +9096,23 @@ static void lm_button_action(int i, bool long_press)
        the VFO knob). BW = filter window; NB = noise blanker (on/off + level); NR = noise
        reduction (on/off + strength); MIC-COMP = both rows: mic gain + compressor level. The
        pill of the open popup is lit; tapping the same pill again closes it. */
+    case LM_BA_SPAN:    /* v149: SPAN pill = the Touch menu SPAN setting (sd.magnify, formerly
+                           Spectrum Magnify): tap cycles 48k -> 24k -> 12k -> 6k -> 3k -> 1.5k -> 48k
+                           with the same engine setup as the menu/touch zoom (new zoom filters +
+                           spectrum re-init), long press = back to the full 48 kHz span */
+        if (long_press) {
+            if (sd.magnify != MAGNIFY_MIN) {
+                sd.magnify = MAGNIFY_MIN;
+                UiDriver_SpectrumChangeLayoutParameters();
+                ts.menu_var_changed = 1;
+            }
+        } else {
+            sd.magnify = (uint8_t)(((uint16_t)sd.magnify + 1u) % (uint16_t)MAGNIFY_NUM);
+            UiDriver_SpectrumChangeLayoutParameters();
+            ts.menu_var_changed = 1;
+        }
+        lm_draw_buttons(false);
+        break;
     case LM_BA_BW:
         lm_win_open(LM_WIN_BW);
         lm_draw_buttons(false);
