@@ -2319,7 +2319,11 @@ static int hh_ruler_labels(hh_rlabel_t* lab, uint16_t* out_clr)
     *out_clr = HH_COL_TEXT;         /* fixed bright labels (always readable on the black strip) */
     float32_t freq = (float32_t)RadioManagement_GetRXDialFrequency();
     if (ts.dmod_mode == DEMOD_CW) freq += (float32_t)RadioManagement_GetCWDialOffset();
-    if (sd.magnify == 0 || ts.iq_freq_mode == FREQ_IQ_CONV_SLIDE) freq += (float32_t)AudioDriver_GetTranslateFreq();
+    /* v158: 48k dial-centred FFT on the touch screens (see lm_ruler_labels) + marker centring */
+    if ((sd.magnify == 0 || ts.iq_freq_mode == FREQ_IQ_CONV_SLIDE) && !UiSpectrum_DialCentredSpectrum()) {
+        freq += (float32_t)AudioDriver_GetTranslateFreq();
+    }
+    freq += (float32_t)UiSpectrum_MarkerCentreOffset();
     freq += hh_center_shift() * sd.hz_per_pixel;
     if (sd.magnify < 3) freq = roundf(freq / 1000.0f);
     else if (sd.magnify < 5) freq = roundf(freq / 100.0f) / 10.0f;
@@ -6858,7 +6862,13 @@ static int lm_ruler_labels(hh_rlabel_t* lab)
 {
     float32_t freq = (float32_t)RadioManagement_GetRXDialFrequency();
     if (ts.dmod_mode == DEMOD_CW) freq += (float32_t)RadioManagement_GetCWDialOffset();
-    if (sd.magnify == 0 || ts.iq_freq_mode == FREQ_IQ_CONV_SLIDE) freq += (float32_t)AudioDriver_GetTranslateFreq();
+    /* v158: at 48k the modern/handheld screens run the FFT on the translated IQ (dial-centred),
+       the classic screen on the LO-centred raw IQ (centre = dial + translate) */
+    if ((sd.magnify == 0 || ts.iq_freq_mode == FREQ_IQ_CONV_SLIDE) && !UiSpectrum_DialCentredSpectrum()) {
+        freq += (float32_t)AudioDriver_GetTranslateFreq();
+    }
+    /* v158: the engine data is centred on dial + marker offset (CW: sidetone) at every span */
+    freq += (float32_t)UiSpectrum_MarkerCentreOffset();
     /* same integer column shift as the scope/waterfall data, so the labels sit exactly on the
        columns of the displayed spectrum */
     freq += (float32_t)hh_shift_i(lm_center_shift()) * sd.hz_per_pixel;
@@ -12893,6 +12903,11 @@ static int16_t lmc_pend_steps;              /* VFO encoder detents (audio ISR) -
 static void lm_colors_preview(const lm_pal_t* p)
 {
     const int W = 308, H = LM_CO_PV_H;
+    /* v158: the preview follows the active scope look (Scope Light): the operator changed the
+       GRID colour while Scope Light was on and nothing happened - Scope Light draws NO grid
+       lines by design (v154), so the preview now shows the same gridless light scope as the
+       main screen and the GRID row only shows its effect in normal scope mode */
+    const bool light = lm_scope_light();
     uint8_t hs[308];
     for (int x = 0; x < W; x++) {
         int hpx = (H / 2) + (int)((float)(H * 2 / 5) * sinf((float)x * 0.061f) * sinf((float)x * 0.017f + 0.7f)
@@ -12909,6 +12924,7 @@ static void lm_colors_preview(const lm_pal_t* p)
             if (gy > 0 && gy < H) hgrid[gy] = 1;
         }
     }
+    const uint16_t light_col = light ? lm_scope_trace_col(p, 100) : 0;
     hh_begin();
     UiLcdHy28_BulkPixel_OpenWrite(6, (uint16_t)W, LM_CO_PV_Y, (uint16_t)H);
     for (int j = 0; j < H; j++) {
@@ -12916,16 +12932,27 @@ static void lm_colors_preview(const lm_pal_t* p)
         for (int x = 0; x < W; x++) {
             const int hpx = (int)hs[x];
             uint16_t c;
-            if (j < (int)sizeof(hgrid) && hgrid[j]) c = p->grid;
-            else if (((x % 40) == 0) && x != 0 && (x % 80) != 0) c = p->grid;
-            else if (x >= 120 && x <= 200) c = (x == 120 || x == 200) ? p->passedge : p->passbg;
-            else c = p->bg;
-            if (j >= H - hpx) {
-                const int t = (hpx * 100) / H;
-                const uint16_t col = lm_scope_trace_col(p, t);
-                if (j == H - hpx) c = col;
-                else if (p->trace2 && j == H - hpx + 1) c = hh_lerp565(p->bodybase, col, 205);
-                else c = p->weak ? hh_lerp565(p->bodybase, col, p->body_k ? p->body_k : 120) : fill;
+            if (light) {
+                c = (x >= 120 && x <= 200) ? ((x == 120 || x == 200) ? p->passedge : p->passbg) : p->bg;
+                const int yc = (hpx > 0) ? (H - hpx) : (H - 1);
+                const int hp = (x > 0) ? (int)hs[x - 1] : hpx;
+                const int yp = (hp > 0) ? (H - hp) : (H - 1);
+                const int y0 = (yp < yc) ? yp : yc;
+                const int y1 = (yp < yc) ? yc : yp;
+                const int yt = (y0 > 0) ? (y0 - 1) : 0;
+                if (j >= yt && j <= y1) c = light_col;
+            } else {
+                if (j < (int)sizeof(hgrid) && hgrid[j]) c = p->grid;
+                else if (((x % 40) == 0) && x != 0 && (x % 80) != 0) c = p->grid;
+                else if (x >= 120 && x <= 200) c = (x == 120 || x == 200) ? p->passedge : p->passbg;
+                else c = p->bg;
+                if (j >= H - hpx) {
+                    const int t = (hpx * 100) / H;
+                    const uint16_t col = lm_scope_trace_col(p, t);
+                    if (j == H - hpx) c = col;
+                    else if (p->trace2 && j == H - hpx + 1) c = hh_lerp565(p->bodybase, col, 205);
+                    else c = p->weak ? hh_lerp565(p->bodybase, col, p->body_k ? p->body_k : 120) : fill;
+                }
             }
             if ((x == 153 || x == 154) && j >= 1) c = p->mark;
             lm_rowbuf[x] = c;

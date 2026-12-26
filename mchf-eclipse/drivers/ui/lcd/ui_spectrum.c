@@ -42,6 +42,33 @@ typedef struct
 
 SpectrumAreas_t slayout;
 
+/* v158: tuning line in the middle of the scope at every SPAN.
+   The classic screen shows the 48k span LO-centred (the dial sits +12 kHz right of the centre
+   with the default frequency translation). The modern landscape and handheld portrait screens
+   centre the display on the tuning/marker line (sd.marker_pos[0]) instead, at every span:
+     - UiSpectrum_DialCentredSpectrum(): the engine FFT is fed with the translated IQ (0 Hz =
+       dial) at every magnify level INCLUDING 48k (the raw LO-centred IQ was only used at 48k);
+     - UiSpectrum_MarkerCentreOffset(): in CW the marker (signal frequency) sits a sidetone
+       away from the dial, so the FFT is additionally mixed onto the marker: the zoom FFT
+       (audio_driver.c: AudioDriver_SpectrumZoomProcessSamples) and the 48k collector
+       (AudioDriver_SpectrumDialCentredCollect) apply -offset, and the pixel parameters below
+       put rx_carrier_pos (dial) at centre - offset so that marker_pos[0] lands exactly in the
+       middle. 0 in SSB/AM/FM (marker = dial) and when several markers exist (RTTY/PSK). */
+bool UiSpectrum_DialCentredSpectrum(void)
+{
+    if (!(UiModern_IsActive() || UiHandheld_IsActive())) return false;
+    if (ts.iq_freq_mode == FREQ_IQ_CONV_SLIDE) return false;       /* slide mode keeps its own geometry */
+    return true;
+}
+
+int32_t UiSpectrum_MarkerCentreOffset(void)
+{
+    if (!UiSpectrum_DialCentredSpectrum()) return 0;
+    if (sd.marker_num != 1) return 0;
+    if (ts.dmod_mode != DEMOD_CW) return 0;
+    return (ts.cw_lsb ? -1 : 1) * (int32_t)ts.cw_sidetone_freq;
+}
+
 // full area =      x[const]=58,                y[const]= 128,                          w[const]= 262,                  h[const]=94
 // draw area =      x[const]=full_area.x +2,    y[const]=full_area.y + 2,               w[const]=full_area.w - (2 + 2), h[const]=full_area.h - (2 + 2)
 // title area =     x[const]=draw_area.x,       y[const]=draw_area.y,                   w[const]=draw_area.w,           h[var]=big?0:16
@@ -216,8 +243,20 @@ static void UiSpectrum_UpdateSpectrumPixelParameters(void)
     static uint16_t old_rtty_shift = 0;
     static uint8_t old_digital_mode = 0xFF;
     static int32_t old_iq_freq_delta = -20000;
+    static bool old_dial_centred = false;
+    static int32_t old_marker_off = 1;
 
     static bool force_update = true;
+
+    /* v158: a change of the centring mode / CW marker offset moves the FFT data centre */
+    const bool dial_centred = UiSpectrum_DialCentredSpectrum();
+    const int32_t marker_off = UiSpectrum_MarkerCentreOffset();
+    if (dial_centred != old_dial_centred || marker_off != old_marker_off)
+    {
+        old_dial_centred = dial_centred;
+        old_marker_off = marker_off;
+        force_update = true;
+    }
 
     if (sd.magnify != old_magnify || force_update)
     {
@@ -237,16 +276,25 @@ static void UiSpectrum_UpdateSpectrumPixelParameters(void)
         old_iq_freq_mode = ts.iq_freq_mode;
         force_update = true;
 
-        if(!sd.magnify)     // is magnify mode on?
+        if(!sd.magnify)     // 48k span
         {
-            sd.rx_carrier_pos = slayout.scope.w/2 - 0.5 - (AudioDriver_GetTranslateFreq()/sd.hz_per_pixel);
+            if (dial_centred) {
+                /* v158: modern/handheld screens: the FFT runs on the translated IQ (0 Hz = dial)
+                   mixed onto the marker -> data centre = dial + marker_off */
+                sd.rx_carrier_pos = slayout.scope.w/2 - 0.5 - ((float32_t)marker_off/sd.hz_per_pixel);
+            } else {
+                /* classic: LO-centred raw IQ, the dial sits -translate away from the centre */
+                sd.rx_carrier_pos = slayout.scope.w/2 - 0.5 - (AudioDriver_GetTranslateFreq()/sd.hz_per_pixel);
+            }
         }
         else        // magnify mode is on
         {
             if (ts.iq_freq_mode == FREQ_IQ_CONV_SLIDE) {
                 sd.rx_carrier_pos = slayout.scope.w/2 - 0.5 - (AudioDriver_GetTranslateFreq()/sd.hz_per_pixel);
             } else {
-                sd.rx_carrier_pos = slayout.scope.w/2 -0.5;                                // line is always in center in "magnify" mode
+                /* v158: zoom data centred on dial + marker_off (marker_off = 0 in classic -> dial
+                   in the centre; modern/handheld CW: the marker/signal is centred) */
+                sd.rx_carrier_pos = slayout.scope.w/2 - 0.5 - ((float32_t)marker_off/sd.hz_per_pixel);
             }
         }
     }
@@ -2210,8 +2258,20 @@ static void UiSpectrum_CalculateDBm()
         // frequency translation off, IF = 0 Hz OR
         // in all magnify cases (2x up to 32x) the posbin is in the centre of the spectrum display
 
-        const int32_t bin_offset = (sd.magnify != 0 && ts.iq_freq_mode != FREQ_IQ_CONV_SLIDE) ? 0 : (- (buff_len_int * AudioDriver_GetTranslateFreq( )) / (2 * IQ_SAMPLE_RATE));
-        const int32_t posbin = buff_len_int / 4 + bin_offset * (1 << sd.magnify);  // right in the middle!
+        int32_t posbin = buff_len_int / 4;
+        if (UiSpectrum_DialCentredSpectrum())
+        {
+            /* v158: modern/handheld screens: the FFT data is centred on dial + marker offset
+               (all spans, incl. 48k) -> the dial (0 Hz reference of the filter passband) sits
+               marker_off below the data centre (in bins of the current zoom level) */
+            const int32_t marker_off = UiSpectrum_MarkerCentreOffset();
+            posbin -= (int32_t)lroundf((float32_t)marker_off * (float32_t)buff_len_int * (float32_t)(1 << sd.magnify) / (float32_t)(2 * IQ_SAMPLE_RATE));
+        }
+        else
+        {
+            const int32_t bin_offset = (sd.magnify != 0 && ts.iq_freq_mode != FREQ_IQ_CONV_SLIDE) ? 0 : (- (buff_len_int * AudioDriver_GetTranslateFreq( )) / (2 * IQ_SAMPLE_RATE));
+            posbin += bin_offset * (1 << sd.magnify);  // right in the middle!
+        }
 
 
         // calculate upper and lower limit for determination of signal strength

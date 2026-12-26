@@ -20,5 +20,9 @@ typedef enum
 } freq_shift_dir_t;
 
 void FreqShift(float32_t* i_buffer, float32_t* q_buffer, size_t blockSize, int32_t shift);
+/* v158: second, independent shifter (own NCO state) used by the spectrum engine to centre the
+   zoom FFT on the tuning/marker line (modern landscape / handheld screens). Must never be
+   called with the same buffers as FreqShift's state, and only from the audio ISR. */
+void FreqShiftZoom(float32_t* i_buffer, float32_t* q_buffer, size_t blockSize, int32_t shift);
 
 #endif

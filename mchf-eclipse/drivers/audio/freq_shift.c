@@ -205,3 +205,27 @@ void FreqShift(float32_t* i_buffer, float32_t* q_buffer, size_t blockSize, int32
         FreqShift_Approx(&nco_approx, i_buffer, q_buffer, blockSize, dir);
     }
 }
+
+/**
+ * v158: independent frequency shifter for the spectrum zoom path. FreqShift() keeps a single
+ * static NCO (it is called with the translation frequency every audio block), so the zoom
+ * centring (sidetone-sized offsets, CW marker) uses this second instance with its own state.
+ * Phase continuity does not matter here (only FFT magnitudes are taken from its output).
+ */
+void FreqShiftZoom(float32_t* i_buffer, float32_t* q_buffer, size_t blockSize, int32_t shift)
+{
+    static int32_t conversion_freq = 0;
+    static bool conversion_valid = false;
+    static fs_nco_approx_t nco_approx;
+
+    assert(blockSize <= IQ_BLOCK_SIZE);
+
+    int32_t new_conversion_freq = abs(shift);
+    if (!conversion_valid || conversion_freq != new_conversion_freq)
+    {
+        conversion_valid = true;
+        conversion_freq = new_conversion_freq;
+        FreqShift_Approx_Prepare(&nco_approx, (float32_t)new_conversion_freq, IQ_SAMPLE_RATE_F);
+    }
+    FreqShift_Approx(&nco_approx, i_buffer, q_buffer, blockSize, shift > 0);
+}

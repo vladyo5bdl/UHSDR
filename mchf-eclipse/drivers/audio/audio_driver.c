@@ -1854,7 +1854,7 @@ void AudioDriver_IQPhaseAdjust(uint16_t txrx_mode, float32_t* i_buffer, float32_
  * @param iq_puf_b pair of i/q buffers
  * @param blockSize how many samples in a single iq buffer, target gets 2*blockSize samples
  */
-static void AudioDriver_SpectrumCopyIqBuffers(iq_buffer_t* iq_puf_b, const size_t blockSize)
+static void AudioDriver_SpectrumCopyIqBuffers(const iq_buffer_t* iq_puf_b, const size_t blockSize)
 {
     for(int i = 0; i < blockSize; i++)
     {
@@ -1903,6 +1903,37 @@ static void AudioDriver_SpectrumNoZoomProcessSamples(iq_buffer_t* iq_puf_b, cons
  * @param iq_buf_p iq data with frequency of interest centered! (after frequency shift) at IQ_SAMEPLE_RATE
  * @param blockSize IQ sample count
  */
+/* v158: scratch buffer for the spectrum centring mix (audio ISR context only) */
+static iq_buffer_t spectrum_centre_buf;
+
+/* v158: 48k span of the modern landscape / handheld screens: the spectrum ring buffer is fed
+   with the translated IQ (0 Hz = dial, already in iq_buf_p) instead of the raw LO-centred IQ,
+   mixed onto the marker (marker_off) - so the tuning line is centred in the scope at 48k too.
+   The classic screen keeps the LO-centred raw IQ (AudioDriver_SpectrumNoZoomProcessSamples). */
+static void AudioDriver_SpectrumDialCentredCollect(iq_buffer_t* iq_buf_p, const uint16_t blockSize)
+{
+    if (sd.magnify != 0 || sd.reading_ringbuffer != false || sd.fft_iq_len == 0)
+    {
+        return;
+    }
+    const int32_t marker_off = UiSpectrum_MarkerCentreOffset();
+    const iq_buffer_t* src = iq_buf_p;
+    if (marker_off != 0)
+    {
+        for (uint16_t i = 0; i < blockSize; i++)
+        {
+            spectrum_centre_buf.i_buffer[i] = iq_buf_p->i_buffer[i];
+            spectrum_centre_buf.q_buffer[i] = iq_buf_p->q_buffer[i];
+        }
+        FreqShiftZoom(spectrum_centre_buf.i_buffer, spectrum_centre_buf.q_buffer, blockSize, -marker_off);
+        src = &spectrum_centre_buf;
+    }
+    AudioDriver_SpectrumCopyIqBuffers(src, blockSize);
+    /* FFT data centre: translated IQ centre (LO - translate = dial, incl. RIT / CW dial offset
+       already contained in ts.tune_freq) + marker offset */
+    sd.FFT_frequency = (uint32_t)((int32_t)ts.tune_freq - AudioDriver_GetTranslateFreq() + marker_off);
+}
+
 static void AudioDriver_SpectrumZoomProcessSamples(iq_buffer_t* iq_buf_p,  const uint16_t blockSize)
 {
     if(sd.reading_ringbuffer == false && sd.fft_iq_len > 0)
@@ -1928,6 +1959,22 @@ static void AudioDriver_SpectrumZoomProcessSamples(iq_buffer_t* iq_buf_p,  const
 
             iq_buffer_t decim_iq_buf;
 
+            /* v158: modern/handheld screens centre the zoom on the tuning/marker line: in CW the
+               marker is the sidetone away from the dial, so mix the translated IQ onto the
+               marker before the zoom filters (own NCO instance, the audio path is untouched) */
+            const int32_t marker_off = UiSpectrum_MarkerCentreOffset();
+            iq_buffer_t* zoom_src = iq_buf_p;
+            if (marker_off != 0)
+            {
+                for (uint16_t i = 0; i < blockSize; i++)
+                {
+                    spectrum_centre_buf.i_buffer[i] = iq_buf_p->i_buffer[i];
+                    spectrum_centre_buf.q_buffer[i] = iq_buf_p->q_buffer[i];
+                }
+                FreqShiftZoom(spectrum_centre_buf.i_buffer, spectrum_centre_buf.q_buffer, blockSize, -marker_off);
+                zoom_src = &spectrum_centre_buf;
+            }
+
             // lowpass Filtering
             // Mag 2x - 12k lowpass --> 24k bandwidth
             // Mag 4x - 6k lowpass --> 12k bandwidth
@@ -1936,8 +1983,8 @@ static void AudioDriver_SpectrumZoomProcessSamples(iq_buffer_t* iq_buf_p,  const
             // Mag 32x - 750Hz lowpass --> 1k5 bandwidth
 
             // 1st attempt - use low processor power biquad lowpass filters with 4 stages each
-            arm_biquad_cascade_df1_f32 (&IIR_biquad_Zoom_FFT_I, iq_buf_p->i_buffer,decim_iq_buf.i_buffer, blockSize);
-            arm_biquad_cascade_df1_f32 (&IIR_biquad_Zoom_FFT_Q, iq_buf_p->q_buffer,decim_iq_buf.q_buffer, blockSize);
+            arm_biquad_cascade_df1_f32 (&IIR_biquad_Zoom_FFT_I, zoom_src->i_buffer,decim_iq_buf.i_buffer, blockSize);
+            arm_biquad_cascade_df1_f32 (&IIR_biquad_Zoom_FFT_Q, zoom_src->q_buffer,decim_iq_buf.q_buffer, blockSize);
 
             // decimation
             arm_fir_decimate_f32(&DECIMATE_ZOOM_FFT_I, decim_iq_buf.i_buffer, decim_iq_buf.i_buffer, blockSize);
@@ -1949,7 +1996,9 @@ static void AudioDriver_SpectrumZoomProcessSamples(iq_buffer_t* iq_buf_p,  const
             if (ts.iq_freq_mode == FREQ_IQ_CONV_SLIDE) {
                 sd.FFT_frequency = ts.tune_freq;
             } else {
-                sd.FFT_frequency = ts.tune_freq + AudioDriver_GetTranslateFreq();
+                /* v158: the zoom FFT centre is the translated IQ centre (LO - translate = dial)
+                   plus the marker offset the IQ was mixed onto */
+                sd.FFT_frequency = (uint32_t)((int32_t)ts.tune_freq - AudioDriver_GetTranslateFreq() + marker_off);
             }
 
             // TODO: also insert sample collection for snap carrier here
@@ -2790,8 +2839,16 @@ static void AudioDriver_RxProcessor(IqSample_t * const srcCodec, AudioSample_t *
 
         // at this point we have phase corrected IQ @ IQ_SAMPLE_RATE, unshifted in adb.iq_buf.i_buffer, adb.iq_buf.q_buffer
 
-        // Spectrum display sample collect for magnify == 0
-        AudioDriver_SpectrumNoZoomProcessSamples(&adb.iq_buf, blockSize);
+        /* v158: modern landscape / handheld screens feed the FFT with the translated IQ (0 Hz =
+           dial) at every span, so the tuning line sits in the middle of the scope; the classic
+           screen keeps the LO-centred raw IQ for the 48k span */
+        const bool dial_centred_spec = UiSpectrum_DialCentredSpectrum();
+
+        // Spectrum display sample collect for magnify == 0 (classic: LO-centred raw IQ)
+        if (!dial_centred_spec)
+        {
+            AudioDriver_SpectrumNoZoomProcessSamples(&adb.iq_buf, blockSize);
+        }
 
 
         if(iq_freq_mode)            // is receive frequency conversion to be done?
@@ -2805,6 +2862,13 @@ static void AudioDriver_RxProcessor(IqSample_t * const srcCodec, AudioSample_t *
             }
         } else {
             AudioDriver_SpectrumZoomProcessSamples(&adb.iq_buf, blockSize);
+        }
+
+        /* v158: modern/handheld 48k span: the translated IQ (dial at 0 Hz, mixed onto the marker)
+           feeds the spectrum ring buffer */
+        if (dial_centred_spec)
+        {
+            AudioDriver_SpectrumDialCentredCollect(&adb.iq_buf, blockSize);
         }
 
         // at this point we have phase corrected IQ @ IQ_SAMPLE_RATE, with our RX frequency in the center (i.e. at 0 Hertz Shift)

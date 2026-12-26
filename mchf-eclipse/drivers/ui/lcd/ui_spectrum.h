@@ -44,6 +44,12 @@ void UiSpectrum_InitCwSnapDisplay (bool visible);
    measurement; cancel = drop the armed snap and reset the average */
 void UiSpectrum_SnapArm(void);
 void UiSpectrum_SnapCancel(void);
+/* v158: tuning line in the middle of the scope at every SPAN (modern landscape / handheld
+   portrait screens): the spectrum FFT is fed with the translated IQ (0 Hz = dial) at every
+   zoom level including 48k (instead of the LO-centred raw IQ at 48k) and the engine data is
+   centred on the marker: dial + UiSpectrum_MarkerCentreOffset() (CW: the sidetone offset). */
+bool UiSpectrum_DialCentredSpectrum(void);
+int32_t UiSpectrum_MarkerCentreOffset(void);
 void UiSpectrum_ResetSpectrum(void);
 /* v141: 64-entry RGB565 waterfall palette (0 = weakest .. 63 = strongest) of one of the classic
    "Wfall Colours" schemes (WFALL_*). Used by the classic waterfall and, so that the Display >
