@@ -97,6 +97,16 @@ void UiModern_ToggleTileMenu(void);
 bool UiModern_KeyBW(void);          /* physical BW key (G4): open/toggle the BW (+SIDETONE in CW) window */
 bool UiModern_KeyDSP(void);         /* physical DSP key (G2): open/toggle the DSP window (NR/A-NOTCH/NOTCH/PEAK) */
 bool UiModern_PowerKey(void);       /* v156: physical power key (G3, short press): open/toggle the TX power popup on the modern main screen */
+/* v159: modern boot/splash screen (drawn at power-up, ui_driver.c UiDriver_StartUpScreen*):
+   dark slate background, rounded card with the device name, the MODERN UI version pill, the
+   progress bar and the licence footer. UiModern_BootInit() paints the static screen and returns
+   the first y of the message area; UiModern_BootLog() writes one (possibly multi-line) message
+   there and returns the next y; UiModern_BootProgress() draws the bar + percentage (0..100);
+   UiModern_BootBanner() replaces the bar area with the red "boot delay" banner. */
+uint16_t UiModern_BootInit(void);
+uint16_t UiModern_BootLog(uint16_t y, const char* txt, bool error);
+void UiModern_BootProgress(int pct);
+void UiModern_BootBanner(const char* txt);
 /* a small encoder (0..2) was rotated: show the "VOL 12" / "RFG 15" / "WPM 22" popup */
 void UiModern_EncoderTurned(uint8_t enc);
 /* VFO encoder while a window is open (called from the audio ISR): collects the detents, true = consumed */

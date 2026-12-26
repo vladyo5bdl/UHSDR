@@ -6891,7 +6891,8 @@ void UiDriver_StartupScreen_LogIfProblem(bool isProblem, const char* txt)
 {
 	if (isProblem)
 	{
-		startUpScreen_nextLineY = UiLcdHy28_PrintTextCentered(ts.Layout->StartUpScreen_START.x,startUpScreen_nextLineY,320,txt,Black,Red3,0);
+		/* v159: modern boot screen: red message line(s) in the card's message area */
+		startUpScreen_nextLineY = UiModern_BootLog(startUpScreen_nextLineY, txt, true);
 		startUpError = true;
 	}
 }
@@ -6934,67 +6935,25 @@ static void UiDriver_FirmwareVersionUpdateConfig(void)
  */
 void UiDriver_StartUpScreenInit()
 {
-	char   tx[100];
-	uint32_t clr;
-	// Clear all
 	UiLcdHy28_LcdClear(Black);
-	uint16_t nextY = ts.Layout->StartUpScreen_START.y;
-	uint16_t posX  = ts.Layout->StartUpScreen_START.x;
-#ifndef SDR_AMBER
-	snprintf(tx,100,"%s",DEVICE_STRING);
-#else
-	snprintf(tx,100,"%s","AMBER Transceiver");
-#endif
-	nextY = UiLcdHy28_PrintTextCentered(posX, nextY, 320, tx, Cyan, Black, 1);
-
-#ifdef TRX_HW_LIC
-	snprintf(tx,100,"Hardware License: %s",TRX_HW_LIC);
-	nextY = UiLcdHy28_PrintTextCentered(posX, nextY + 3, 320, tx, White,Black, 0);
-#endif
-#ifdef TRX_HW_CREATOR
-	nextY = UiLcdHy28_PrintTextCentered(posX, nextY, 320, TRX_HW_CREATOR, White,Black, 0);
-#endif
-#ifdef SDR_AMBER
-	nextY = UiLcdHy28_PrintTextCentered(posX, nextY, 320, "UB8JDC Korenev Yuri, ub8jdc@mail.ru", White,Black, 0);
-#endif
-
-	snprintf(tx,100,"%s%s","UHSDR Vers. ",UiMenu_GetSystemInfo(&clr,INFO_FW_VERSION));
-//	nextY = UiLcdHy28_PrintTextCentered(ts.Layout->StartUpScreen_START.x, nextY + 8, 320, tx, Yellow, Black, 1);
-	nextY = UiLcdHy28_PrintTextCentered(posX, nextY + 8, 320, tx, Yellow, Black, 0);
-	snprintf(tx,100,"MODERN UI  %s", UHSDR_MODERN_UI_VERSION);
-	nextY = UiLcdHy28_PrintTextCentered(posX, nextY + 2, 320, tx, Cyan, Black, 0);
-	nextY = UiLcdHy28_PrintTextCentered(posX, nextY + 3, 320, "Firmware License: " UHSDR_LICENCE "\n" UHSDR_REPO, White, Black, 0);
-
-	// show important error status
-	startUpScreen_nextLineY = nextY + 8; // reset y coord to first line of error messages
-
+	/* v159: modern boot screen (ui_handheld.c): slate-navy background, rounded card with the
+	   device name, the "MODERN UI <version>" pill, the progress bar and the licence footer.
+	   Returns the first row of the card's message area (boot errors / notices). */
+	startUpScreen_nextLineY = UiModern_BootInit();
+	startUpError = false;
 	UiLcdHy28_BacklightEnable(true);
-
 }
 
-/* boot progress bar of the normal start-up hold: an outlined bar fills from 0 to 100% in
-   ~30 ms steps with the percentage in a fixed right-aligned field next to it. Replaces the old
-   "...starting up normally..." text (22.12: "crezi ca putem scapa de scrisul ala de boot
-   starting up normaly? si sa il facem cu o bara care se incarca de la 0 la 100%?"). */
+/* boot progress bar of the normal start-up hold (0..100 % in ~30 ms steps). Since v159 drawn
+   by the modern boot screen (UiModern_BootProgress: rounded track, cyan->green gradient fill,
+   percentage line above the bar instead of the old outlined bar with the % right of it). */
 static void UiDriver_StartUpProgressBar(uint16_t y, uint32_t duration_ms)
 {
-	const uint16_t bx = 32, bw = 216, bh = 16;      /* bar outline: x 32..247, 16 px high */
-	const uint16_t px = 256;                        /* "100%" field right of the bar (256..287) */
+	(void)y;                                        /* fixed position on the modern boot screen */
 	uint32_t step_ms = duration_ms / 100u;
 	if (step_ms < 10u) step_ms = 10u;
-	UiLcdHy28_DrawEmptyRect(bx, y, bh, bw, Cyan);   /* (x, y, height, width, colour) */
 	for (int p = 0; p <= 100; p++) {
-		if (p > 0) {
-			const uint16_t fw = (uint16_t)(((uint32_t)(bw - 2u) * (uint32_t)p) / 100u);
-			const uint16_t prev = (uint16_t)(((uint32_t)(bw - 2u) * (uint32_t)(p - 1)) / 100u);
-			if (fw > prev) {
-				UiLcdHy28_DrawFullRect((uint16_t)(bx + 1u + prev), (uint16_t)(y + 1u),
-				                       (uint16_t)(bh - 2u), (uint16_t)(fw - prev), Green);
-			}
-		}
-		char t[8];
-		snprintf(t, sizeof(t), "%3d%%", p);
-		UiLcdHy28_PrintText(px, (uint16_t)(y + (bh - 12u) / 2u), t, White, Black, 0);
+		UiModern_BootProgress(p);
 		HAL_Delay(step_ms);
 	}
 	HAL_Delay(150u);
@@ -7003,7 +6962,6 @@ static void UiDriver_StartUpProgressBar(uint16_t y, uint32_t duration_ms)
 void UiDriver_StartUpScreenFinish() {
 	const char* txp;
 	char   tx[100];
-	uint32_t clr, fg_clr;
 	uint32_t hold_time;
 
 	bool osc_present_problem = osc->isPresent() == false;
@@ -7044,29 +7002,21 @@ void UiDriver_StartUpScreenFinish() {
 	if (UiDriver_FirmwareVersionCheck()) {
 		hold_time = 10000; // 10s
 		txp = "Firmware change detected!\nPlease review settings!";
-		startUpScreen_nextLineY = UiLcdHy28_PrintTextCentered(ts.Layout->StartUpScreen_START.x,startUpScreen_nextLineY + 10,320,txp,White,Black,0);
+		/* v159: amber notice lines in the modern boot screen's message area */
+		startUpScreen_nextLineY = UiModern_BootLog((uint16_t)(startUpScreen_nextLineY + 10), txp, false);
 
 		UiDriver_FirmwareVersionUpdateConfig();
 	}
 
 	if (startUpError == true) {
 		hold_time = 15000; // 15s
-		txp = "Boot Delay because of Errors or Warnings";
-		clr = Red3;
-		fg_clr = Black;
-		UiLcdHy28_PrintTextCentered(
-		    ts.Layout->StartUpScreen_START.x,
-		    startUpScreen_nextLineY + 10,
-		    320,
-		    txp,
-		    fg_clr, clr,
-		    0
-		 );
+		/* v159: red banner in the progress-bar area of the modern boot screen */
+		UiModern_BootBanner("Boot delay: errors or warnings");
 		HAL_Delay(hold_time);
 	} else {
 		/* normal start-up: animated 0..100% progress bar instead of the old
 		   "...starting up normally..." text */
-		UiDriver_StartUpProgressBar((uint16_t)(startUpScreen_nextLineY + 10), 3000);
+		UiDriver_StartUpProgressBar(0, 3000);
 	}
 
 #ifdef USE_DISP_480_320

@@ -29,6 +29,7 @@
 
 #include "uhsdr_board.h"
 #include "hardware/uhsdr_board_config.h"
+#include "src/uhsdr_version.h"     /* v159: MODERN UI version tag / licence / repo on the boot screen */
 #include "ui_lcd_hy28.h"
 #include "ui_lcd_hy28_fonts.h"
 #include "ui_driver.h"
@@ -4914,6 +4915,138 @@ static uint16_t lm_text_c(uint16_t x, uint16_t y, uint16_t w, const char* s, uin
     uint16_t tw = lm_text_w(s, font);
     uint16_t sx = x + ((w > tw) ? (uint16_t)((w - tw) / 2) : 0);
     return lm_text(sx, y, s, fg, bg, font);
+}
+
+/* =====================================================================================
+ **   v159: MODERN BOOT SCREEN (power-up splash, drawn before either main screen starts).
+ **   Same slate-navy look as the modern UI palette (LM_COL_*): background, one rounded card
+ **   with the device name, a pill "MODERN UI  <version>" (amber + cyan), a percentage line, a
+ **   rounded progress bar (cyan -> green gradient fill) and the message area for boot errors
+ **   (red lines) / notices (amber). Below the card: firmware version, licence and repo in dim
+ **   text. The old screen was the classic black UHSDR splash with a column of coloured text
+ **   lines. Coordinates are on the 320x240 panel.
+ ** ===================================================================================== */
+#define BOOT_W            320
+#define BOOT_H            240
+#define BOOT_CARD_X       16
+#define BOOT_CARD_Y       36
+#define BOOT_CARD_W       288
+#define BOOT_CARD_H       168
+#define BOOT_TITLE_Y      50
+#define BOOT_SUB_Y        80
+#define BOOT_PILL_X       36
+#define BOOT_PILL_Y       96
+#define BOOT_PILL_W       248
+#define BOOT_PILL_H       24
+#define BOOT_PCT_Y        126
+#define BOOT_BAR_X        52
+#define BOOT_BAR_Y        142
+#define BOOT_BAR_W        216
+#define BOOT_BAR_H        12
+#define BOOT_LOG_Y        162
+#define BOOT_LOG_DY       10
+#define BOOT_LOG_BOTTOM   (BOOT_CARD_Y + BOOT_CARD_H - 10)   /* last allowed glyph top row inside the card */
+
+uint16_t UiModern_BootInit(void)
+{
+    uint32_t clr = 0;
+    const char* fw = UiMenu_GetSystemInfo(&clr, INFO_FW_VERSION);
+    char line[64];
+
+    lm_fill(0, 0, BOOT_W, BOOT_H, LM_COL_BG);
+    lm_round_panel(BOOT_CARD_X, BOOT_CARD_Y, BOOT_CARD_W, BOOT_CARD_H, 12, LM_COL_CARDBRD, LM_COL_CARD, LM_COL_BG);
+
+    /* device name: big 16x24 title + tracked 8x8 subtitle */
+    lm_text_c(0, BOOT_TITLE_Y, BOOT_W, TRX_NAME, LM_COL_TEXT, LM_COL_CARD, HH_F_BIG);
+    lm_text_c(0, BOOT_SUB_Y, BOOT_W, "T R A N S C E I V E R", LM_COL_LABEL, LM_COL_CARD, HH_F_TINY);
+
+    /* version pill: "MODERN UI" (amber 8x12 bold) + firmware tag (cyan 8x8) */
+    lm_round_panel(BOOT_PILL_X, BOOT_PILL_Y, BOOT_PILL_W, BOOT_PILL_H, 12, LM_COL_BTNBRD, LM_COL_TITLE, LM_COL_CARD);
+    {
+        const char* tag1 = "MODERN UI";
+        const char* tag2 = UHSDR_MODERN_UI_VERSION;
+        const int w1 = (int)lm_text_w(tag1, HH_F_SMALL);
+        const int w2 = (int)lm_text_w(tag2, HH_F_TINY);
+        const int gap = 10;
+        const int x0 = BOOT_PILL_X + (BOOT_PILL_W - (w1 + gap + w2)) / 2;
+        if (x0 > BOOT_PILL_X + 4) {
+            lm_text((uint16_t)x0, (uint16_t)(BOOT_PILL_Y + 6), tag1, LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
+            lm_text((uint16_t)(x0 + w1 + gap), (uint16_t)(BOOT_PILL_Y + 8), tag2, LM_COL_CYAN, LM_COL_TITLE, HH_F_TINY);
+        } else {
+            /* very long tag: 8x8 font only */
+            snprintf(line, sizeof(line), "MODERN UI  %s", tag2);
+            lm_text_c(BOOT_PILL_X, (uint16_t)(BOOT_PILL_Y + 8), BOOT_PILL_W, line, LM_COL_VALUE, LM_COL_TITLE, HH_F_TINY);
+        }
+    }
+
+    /* footer below the card: UHSDR version + licence, repository */
+    snprintf(line, sizeof(line), "UHSDR %s   %s", fw, UHSDR_LICENCE);
+    lm_text_c(0, 212, BOOT_W, line, LM_COL_DIMTXT, LM_COL_BG, HH_F_TINY);
+    lm_text_c(0, 223, BOOT_W, UHSDR_REPO, LM_COL_DIMTXT, LM_COL_BG, HH_F_TINY);
+
+    /* empty progress bar + 0 % */
+    UiModern_BootProgress(0);
+    return BOOT_LOG_Y;
+}
+
+/* one or more message lines ('\n' separated) in the card's message area; error = red,
+   otherwise amber notice. Returns the next free y. */
+uint16_t UiModern_BootLog(uint16_t y, const char* txt, bool error)
+{
+    if (txt == NULL) return y;
+    const uint16_t fg = error ? LM_COL_RED : LM_COL_VALUE;
+    const char* p = txt;
+    while (*p != 0) {
+        char part[64];
+        int n = 0;
+        while (*p != 0 && *p != '\n' && n < (int)sizeof(part) - 1) part[n++] = *p++;
+        if (*p == '\n') p++;
+        part[n] = 0;
+        if (n == 0) continue;
+        if (y > BOOT_LOG_BOTTOM) break;
+        lm_text_c(BOOT_CARD_X, y, BOOT_CARD_W, part, fg, LM_COL_CARD, HH_F_TINY);
+        y = (uint16_t)(y + BOOT_LOG_DY);
+    }
+    return y;
+}
+
+/* progress bar (0..100): rounded track + cyan -> green gradient fill and the percentage line
+   above it; the bar is written in ONE bulk window per step (no flicker at 100 steps / 3 s) */
+void UiModern_BootProgress(int pct)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    char t[8];
+    snprintf(t, sizeof(t), "%3d%%", pct);
+    lm_text_c(0, BOOT_PCT_Y, BOOT_W, t, LM_COL_VALUE, LM_COL_CARD, HH_F_SMALL);
+    const int x = BOOT_BAR_X, y = BOOT_BAR_Y, w = BOOT_BAR_W, h = BOOT_BAR_H, r = h / 2;
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite((uint16_t)x, (uint16_t)w, (uint16_t)y, (uint16_t)h);
+    for (int j = 0; j < h; j++) {
+        const int d = (j < h - 1 - j) ? j : (h - 1 - j);
+        const int ins = (d < r) ? (int)hh_round_inset(r, d) : 0;
+        const int inner = w - 2 * ins;
+        const int fw = (inner * pct + 50) / 100;
+        for (int k = 0; k < w; k++) {
+            uint16_t c;
+            if (k < ins || k >= w - ins) c = LM_COL_CARD;
+            else if (k < ins + fw) c = hh_lerp565(LM_COL_CYAN, LM_COL_GREEN, ((k - ins) * 256) / (inner > 1 ? inner - 1 : 1));
+            else c = LM_COL_TRACK;
+            lm_rowbuf[k] = c;
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, (uint32_t)w);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+/* red "boot delay" banner in the bar area (when errors/warnings were logged) */
+void UiModern_BootBanner(const char* txt)
+{
+    /* clear the percentage + bar zone with the card colour, then the rounded red pill */
+    lm_fill(BOOT_CARD_X + 2, (uint16_t)(BOOT_PCT_Y - 2), BOOT_CARD_W - 4, 36, LM_COL_CARD);
+    lm_round_panel(40, (uint16_t)(BOOT_PCT_Y + 4), 240, 20, 10, LM_COL_RED, LM_COL_TXBG, LM_COL_CARD);
+    lm_text_c(40, (uint16_t)(BOOT_PCT_Y + 10), 240, txt, LM_COL_TEXT, LM_COL_TXBG, HH_F_TINY);
 }
 
 static uint16_t lm_text_r(uint16_t xr, uint16_t y, const char* s, uint16_t fg, uint16_t bg, uint8_t font)
