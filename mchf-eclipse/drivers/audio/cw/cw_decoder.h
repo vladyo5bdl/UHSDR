@@ -50,6 +50,9 @@ extern cw_config_t cw_decoder_config;
 
 
 void CwDecode_RxProcessor(float32_t * const src, int16_t blockSize);
+/* v157: reset the decoder state when it is switched ON (drop the states buffered while it was
+   off, restart the timing averages) - call it only while ts.cw_decoder_enable is still 0 */
+void CwDecoder_Reset(void);
 void CwDecode_Filter_Set(void);
 //void CW_Decoder_WPM_display_erase(void);
 void CwDecoder_WpmDisplayUpdate(bool force_update);

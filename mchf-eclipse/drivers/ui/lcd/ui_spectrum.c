@@ -1997,6 +1997,29 @@ void UiSpectrum_CwSnapDisplay (float32_t delta)
 }
 
 
+/* v157: snap (CW TUNE / classic F2) state and averaging filter. The filter used to start from
+   a static 10 MHz (or from whatever was left there by an earlier snap on another band); in CW
+   the calculation only runs while a CW pulse is present, so the first 6 measurements were
+   pulled towards that stale value and the radio retuned tens of kHz away from the carrier
+   (e.g. below the band edge, "14050 -> 1399x"). Now the filter is (re)started from the first
+   measurement after snap is armed, and cancelling snap resets it as well. */
+static uint8_t   snap_counter = 0;
+static float32_t snap_freq_old = 0.0f;
+static bool      snap_freq_valid = false;
+
+void UiSpectrum_SnapArm(void)
+{
+    snap_counter = 0;
+    snap_freq_valid = false;           /* first measurement initialises the filter */
+}
+
+void UiSpectrum_SnapCancel(void)
+{
+    snap_counter = 0;
+    snap_freq_valid = false;
+    sc.snap = false;
+}
+
 void UiSpectrum_CalculateSnap(float32_t Lbin, float32_t Ubin, int posbin, float32_t bin_BW)
 {
 	// SNAP is used to estimate the frequency of a carrier and subsequently tune the Rx frequency to that carrier frequency
@@ -2012,7 +2035,6 @@ void UiSpectrum_CalculateSnap(float32_t Lbin, float32_t Ubin, int posbin, float3
 		// in the CW decoder section
 		// OR if we are in AM/SAM/Digi BPSK mode
 	{
-	    static float32_t freq_old = 10000000.0;
 	    float32_t help_freq = df.tune_old;
 	    // 1. lowpass filter all the relevant bins over 2 to 20 FFTs (?)
 	    // lowpass filtering already exists in the spectrum/waterfall display driver
@@ -2082,11 +2104,11 @@ void UiSpectrum_CalculateSnap(float32_t Lbin, float32_t Ubin, int posbin, float3
 
     help_freq = help_freq + delta;
     // do we need a lowpass filter?
-    help_freq = 0.2 * help_freq + 0.8 * freq_old;
+    if (!snap_freq_valid) { snap_freq_old = help_freq; snap_freq_valid = true; }   /* v157: start from the measured carrier */
+    help_freq = 0.2 * help_freq + 0.8 * snap_freq_old;
     ads.snap_carrier_freq = (ulong) (help_freq);
-    freq_old = help_freq;
+    snap_freq_old = help_freq;
 
-	static uint8_t snap_counter = 0;
 #if	defined(STM32F7) || defined(STM32H7)
 	const int SNAP_COUNT_MAX = 10;
 #else

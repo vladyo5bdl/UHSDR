@@ -5181,6 +5181,13 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
 //     case MENU_CW_DECODER:
 	else if(select==MENU_CW_DECODER)
 	{
+         /* v157: switching the CW decoder ON from the menu starts from a clean decoder state
+            (same as the modern CW DEC pill; see CwDecoder_Reset). Reset while it is still
+            OFF, i.e. before the value is flipped to 1 */
+         if (var > 0 && ts.cw_decoder_enable == 0)
+         {
+             CwDecoder_Reset();
+         }
          var_change = UiDriverMenuItemChangeUInt8(var, mode, &ts.cw_decoder_enable,
                  0,
                  1,

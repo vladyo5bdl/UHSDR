@@ -161,6 +161,37 @@ static cw_times_t cw_times;
 // audio signal buffer
 static float32_t raw_signal_buffer[CW_DECODER_BLOCKSIZE_MAX];  //cw_decoder_config.blocksize];
 
+/* v157: state of InitializationFunc / DataRecognitionFunc moved to file scope so that
+   CwDecoder_Reset() can restart the decoder cleanly when it is switched on */
+static int16_t init_startpos, init_progress;
+static bool    init_initializing = FALSE;
+static bool    rec_processed;
+
+void CwDecoder_Reset(void)
+{
+    sig_outcount = sig_incount;            /* drop the states recorded while the decoder was off */
+    cur_outcount = sig_outcount;
+    last_outcount = sig_outcount;
+    data_len = 0;
+    code = 0;
+    b.initialized = FALSE;
+    b.dash = FALSE;
+    b.wspace = FALSE;
+    b.timeout = FALSE;
+    b.overload = FALSE;
+    init_initializing = FALSE;
+    init_startpos = sig_outcount;
+    init_progress = sig_outcount;
+    rec_processed = FALSE;
+    cw_times.pulse_avg = 0;
+    cw_times.dot_avg = 0;
+    cw_times.dash_avg = 0;
+    cw_times.symspace_avg = 0;
+    cw_times.cwspace_avg = 0;
+    cw_times.w_space = 0;
+    cw_decoder_config.speed = 0;
+}
+
 
 // RINGBUFFER HELPER MACROS START
 #define ring_idx_wrap_upper(value,size) (((value) >= (size)) ? (value) - (size) : (value))
@@ -431,18 +462,17 @@ void CwDecode_RxProcessor(float32_t * const src, int16_t blockSize)
 
 static void InitializationFunc(void)
 {
-	static int16_t startpos, progress;   // Progress counter, size = SIG_BUFSIZE
-	static bool initializing = FALSE; // Bool for first time init of progress counter
+	/* v157: init_startpos / init_progress / init_initializing are file scope now (CwDecoder_Reset) */
 	int16_t processed;              // Number of states that have been processed
 	float32_t t;                     // We do timing calculations in floating point
 	// to gain a little bit of precision when low
 	// sampling rate
 	// Set up progress counter at beginning of initialize
-	if (initializing == FALSE)
+	if (init_initializing == FALSE)
 	{
-		startpos = sig_outcount;        // We start at last processed mark/space
-		progress = sig_outcount;
-		initializing = TRUE;
+		init_startpos = sig_outcount;        // We start at last processed mark/space
+		init_progress = sig_outcount;
+		init_initializing = TRUE;
 		cw_times.pulse_avg = 0;                         // Reset CW timing variables to 0
 		cw_times.dot_avg = 0;
 		cw_times.dash_avg = 0;
@@ -453,20 +483,20 @@ static void InitializationFunc(void)
 	//    Board_RedLed(LED_STATE_ON);
 
 	// Determine number of states waiting to be processed
-	processed = ring_distanceFromTo(startpos,progress);
+	processed = ring_distanceFromTo(init_startpos,init_progress);
 
 	if (processed >= CW_INIT_READY_STATES)
 	{
 		b.initialized = TRUE;                  // Indicate we're done and return
-		initializing = FALSE;          // Allow for correct setup of progress if
+		init_initializing = FALSE;          // Allow for correct setup of progress if
 		// InitializaitonFunc is invoked a second time
 		// Board_RedLed(LED_STATE_OFF);
 	}
-	if (progress != sig_incount)                      // Do we have a new state?
+	if (init_progress != sig_incount)                      // Do we have a new state?
 	{
-		t = sig[progress].time;
+		t = sig[init_progress].time;
 
-		if (sig[progress].state)                               // Is it a pulse?
+		if (sig[init_progress].state)                               // Is it a pulse?
 		{
 			if (processed > CW_INIT_STABLE_STATES)                  // getting stable
 			{
@@ -523,7 +553,7 @@ static void InitializationFunc(void)
 			}
 		}
 
-		progress = ring_idx_increment(progress,CW_SIG_BUFSIZE);                                // Increment progress counter
+		init_progress = ring_idx_increment(init_progress,CW_SIG_BUFSIZE);                                // Increment progress counter
 	}
 }
 
@@ -595,7 +625,7 @@ float32_t spikeCancel(float32_t t)
 bool DataRecognitionFunc(bool* new_char_p)
 {
 	bool not_done = FALSE;                  // Return value
-	static bool processed;
+	/* v157: rec_processed is file scope now (CwDecoder_Reset) */
 
 	*new_char_p = FALSE;
 
@@ -619,7 +649,7 @@ bool DataRecognitionFunc(bool* new_char_p)
 			// Is it a Mark (keydown)?
 			if (is_markstate == true)
 			{
-				processed = FALSE; // Indicate that incoming character is not processed
+				rec_processed = FALSE; // Indicate that incoming character is not processed
 
 				// Determine if Dot or Dash (e.q. 4.10)
 				if ((cw_times.pulse_avg - t) >= 0)                         // It is a Dot
@@ -696,7 +726,7 @@ bool DataRecognitionFunc(bool* new_char_p)
 					}
 				}
 				// Process the character
-				if (full_char_detected == true && processed == FALSE)
+				if (full_char_detected == true && rec_processed == FALSE)
 				{
 					*new_char_p = TRUE; // Indicate there is a new char to be processed
 				}
@@ -708,9 +738,9 @@ bool DataRecognitionFunc(bool* new_char_p)
 	else if (cur_time > (10 * cw_times.dash_avg))
 	{
 		// If current state is Key up and Long key up then  Char finalized
-		if (sig[sig_incount].state == false && processed == false)
+		if (sig[sig_incount].state == false && rec_processed == false)
 		{
-			processed = TRUE;
+			rec_processed = TRUE;
 			b.wspace = TRUE;
 			b.timeout = TRUE;
 			*new_char_p = TRUE;                         // Process the character

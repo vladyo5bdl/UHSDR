@@ -4390,6 +4390,8 @@ static bool UiDriver_CheckFrequencyEncoder()
 	{
 		// allow tuning only if in rx mode and allow freq lock only in RX Slide mode,
 
+	    const int delta_raw = delta_t;     /* raw ISR ticks (1500 Hz) since the previous detent */
+
 #ifdef FAST_FREQ_ENC
 	    delta_t *= 0.2; // pooling interval 2 ms instead of 10 ms
 	    if (delta_t > 60)
@@ -4400,7 +4402,7 @@ static bool UiDriver_CheckFrequencyEncoder()
 			enc_speed_avg = 0;    //when leaving speedy turning set avg_speed to 0
 		}
 
-		enc_speed = div(4000,delta_t).quot*pot_diff;  // app. 4000 tics per second -> calc. enc. speed.
+		enc_speed = (delta_t > 0) ? div(4000,delta_t).quot*pot_diff : ((pot_diff > 0) ? 500 : -500);  // app. 4000 tics per second -> calc. enc. speed.
 
 		if (enc_speed > 500)
 		{
@@ -4415,7 +4417,45 @@ static bool UiDriver_CheckFrequencyEncoder()
 
 		enc_multiplier = 1; //set standard speed
 
-		if ((ts.flags1 & FLAGS1_DYN_TUNE_ENABLE) || UiHandheld_IsActive() || UiModern_IsActive())   // dynamic tuning: classic flag or the handheld/modern screen (always)
+		if (UiHandheld_IsActive() || UiModern_IsActive())
+		{
+			/* v157: gentler, responsive tuning acceleration for the touch screens. Until v156 the
+			   classic dynamic tune was forced on there: its multipliers (10x / 40x / 100x on a
+			   slow 0.1 average) made the VFO run away - a quick turn to QSY overshot by tens of
+			   kHz ("14050 -> 14000") and the high multiplier lingered for ~10 detents after the
+			   knob slowed down ("the VFO slips"). Now the multiplier follows the real time
+			   between detents (delta_raw: ISR ticks at 1500 Hz):
+			       1x  normal / slow turning (one step per detent, precise)
+			       2x  fast   (detent every 50..95 ms, about 10..20 det/s)
+			       5x  faster (under 50 ms, about 20..35 det/s)
+			      10x  spin   (under 28 ms, over ~35 det/s)
+			   with hysteresis on the way down so the multiplier drops as soon as the knob slows
+			   (2x -> 1x above 140 ms, 5x -> 2x above 70 ms, 10x -> 5x above 38 ms): no lingering
+			   acceleration and no flicker at the thresholds. */
+			static uint8_t touch_dyn_mult = 1;
+			uint8_t m = touch_dyn_mult;
+			const int tus = (delta_raw * 2) / 3;       /* ms between two detents */
+			if (tus > 250) {
+				m = 1;                                 /* pause: start again at 1x */
+			} else if (m == 1) {
+				if (tus < 95) m = 2;
+			} else if (m == 2) {
+				if (tus < 50) m = 5;
+				else if (tus > 140) m = 1;
+			} else if (m == 5) {
+				if (tus < 28) m = 10;
+				else if (tus > 70) m = 2;
+			} else {                                   /* m == 10 (maximum) */
+				if (tus > 38) m = 5;
+			}
+			touch_dyn_mult = m;
+			enc_multiplier = m;
+			/* never jump more than 25 kHz per detent (10 kHz step: 2x max, 100 kHz step: 1x) */
+			while (enc_multiplier > 1 && ((int32_t)df.tuning_step * enc_multiplier) > 25000) {
+				enc_multiplier = (enc_multiplier == 10) ? 5 : ((enc_multiplier == 5) ? 2 : 1);
+			}
+		}
+		else if (ts.flags1 & FLAGS1_DYN_TUNE_ENABLE)   // classic dynamic tuning (the "Dynamic Tune" setting, default OFF)
 		{
 		    if (!(ts.expflags1 & EXPFLAGS1_SMOOTH_DYNAMIC_TUNE))        // Smooth dynamic tune is OFF
 			{
@@ -7053,6 +7093,7 @@ void UiDriver_StartUpScreenFinish() {
 
 // TODO: Make Atomic
 static void UiAction_ChangeSnap(void) {
+	UiSpectrum_SnapArm();   /* v157: restart the carrier average from the current dial (no stale 10 MHz / old band bias) */
 	sc.snap = 1;
 }
 
@@ -7969,6 +8010,12 @@ void UiDriver_ToggleMenuMode(void)
 void UiDriver_TriggerSnap(void)
 {
 	UiAction_ChangeSnap();
+}
+
+/* v157: second tap on the CW TUNE pill cancels an armed snap */
+void UiDriver_CancelSnap(void)
+{
+	UiSpectrum_SnapCancel();
 }
 
 void UiDriver_ToggleTuneMode(void)

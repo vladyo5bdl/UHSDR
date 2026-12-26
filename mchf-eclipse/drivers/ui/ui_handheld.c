@@ -4352,9 +4352,13 @@ static const uint8_t       lm_btn_act_ft8[] = { LM_BA_FT8PROTO, LM_BA_HOLDCLR, L
 /* v149: the operator gave up the FT8 pill in SSB: it is replaced by SPAN - the Touch menu
    "Spectrum Magnify" setting sd.magnify (renamed SPAN there too): tap cycles the span
    48k | 24k | 12k | 6k | 3k | 1.5k, long press = back to the full 48 kHz span; lit while
-   zoomed in (span < 48 kHz) */
-static const char* const lm_btn_lab_ssb[]  = { "SPAN", "BW", "NB", "NR", "MIC-COMP" };
-static const uint8_t       lm_btn_act_ssb[] = { LM_BA_SPAN, LM_BA_BW, LM_BA_NB, LM_BA_NR, LM_BA_MICOMP };
+   zoomed in (span < 48 kHz).
+   v157: operator order in USB/LSB: MIC-COMP | BW | NB | NR | SPAN ("deci pilurile is asa
+   MIC-COM BW NB NR SPAN") - MIC-COMP moved to the first pill, SPAN to the last. The IQ
+   stream of the mcHF is 48 kHz, so 48k stays the widest span (the IC-7300 values
+   50k/100k/250k/500k are beyond this hardware's bandwidth). */
+static const char* const lm_btn_lab_ssb[]  = { "MIC-COMP", "BW", "NB", "NR", "SPAN" };
+static const uint8_t       lm_btn_act_ssb[] = { LM_BA_MICOMP, LM_BA_BW, LM_BA_NB, LM_BA_NR, LM_BA_SPAN };
 static uint8_t lm_btn_cur_n;
 static uint8_t lm_btn_cur_act[LM_BTN_NUM];
 static char    lm_btn_cur_lab[LM_BTN_NUM][14];
@@ -9478,13 +9482,29 @@ static void lm_button_action(int i, bool long_press)
         lm_win_open(LM_WIN_MIC);
         lm_draw_buttons(false);
         break;
-    case LM_BA_CWTUNE:  /* CW TUNE / SNAP: zero-beat snap, same as the classic F2 key */
-        UiDriver_TriggerSnap();
+    case LM_BA_CWTUNE:  /* CW TUNE / SNAP: zero-beat snap, same as the classic F2 key.
+                           v157: the pill is a toggle now - while the snap is armed (pill lit)
+                           a second tap cancels it; without a CW pulse the armed snap used to
+                           stay lit forever (operator: "il apas o data si ramane cuplat ...
+                           apas inca odata sa se dezactiveze") */
+        if (sc.snap) {
+            UiDriver_CancelSnap();
+        } else {
+            UiDriver_TriggerSnap();
+        }
+        lm_draw_buttons(false);
         break;
     case LM_BA_CWDEC:   /* v132: CW decoder on/off (lit while on; the CW DECODE panel appears in
                            place of the waterfall box); WPM has no pill any more - turn the RIT
                            encoder (the "WPM 22" popup shows it). v151: pill label "CW DEC"
-                           (the old "CW DECODE" label was too wide for the row with SPAN) */
+                           (the old "CW DECODE" label was too wide for the row with SPAN).
+                           v157: switching ON starts from a clean decoder state: the states
+                           recorded while it was off are dropped and the timing averages are
+                           re-learned (before, the first characters after switching on came
+                           out of the stale buffer as a burst of garbage) */
+        if (ts.cw_decoder_enable == 0) {
+            CwDecoder_Reset();                 /* safe here: decoder still disabled */
+        }
         ts.cw_decoder_enable = (uint8_t)((ts.cw_decoder_enable != 0) ? 0 : 1);
         ts.menu_var_changed = 1;
         if (ts.dmod_mode == DEMOD_CW) UiDriver_UpdateDemodSpecificDisplayAfterParamChange();

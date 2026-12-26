@@ -40,6 +40,10 @@ void UiSpectrum_CalculateDisplayFilterBW(float32_t* width_pixel_, float32_t* lef
 void UiSpectrum_DisplayFilterBW(void);
 
 void UiSpectrum_InitCwSnapDisplay (bool visible);
+/* v157: snap (CW TUNE / F2) filter control: arm = restart the carrier average from the next
+   measurement; cancel = drop the armed snap and reset the average */
+void UiSpectrum_SnapArm(void);
+void UiSpectrum_SnapCancel(void);
 void UiSpectrum_ResetSpectrum(void);
 /* v141: 64-entry RGB565 waterfall palette (0 = weakest .. 63 = strongest) of one of the classic
    "Wfall Colours" schemes (WFALL_*). Used by the classic waterfall and, so that the Display >

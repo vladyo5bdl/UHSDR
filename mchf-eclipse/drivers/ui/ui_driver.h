@@ -214,6 +214,7 @@ void UiDriver_SetSplitMode(bool mode_active);
 /* actions used by the modern landscape main screen touch buttons (ui_handheld.c) */
 void UiDriver_ToggleMenuMode(void);   /* classic list menu on/off (handheld: long press VFO pill; F1 exits handheld mode) */
 void UiDriver_TriggerSnap(void);      /* same as F2: CW/PSK zero-beat snap */
+void UiDriver_CancelSnap(void);       /* v157: cancels an armed snap (CW TUNE pill second tap) */
 void UiDriver_ToggleTuneMode(void);   /* same as F5: tune carrier on/off */
 bool UiDriver_IsDspModeAllowed(uint8_t dsp_mode);   /* modern DSP window: may this DSP mode be activated now? */
 void UiDriver_ToggleTxDisable(void);   /* same as F5 long press: TX disable / practice mode */

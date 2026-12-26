@@ -84,6 +84,7 @@ void UiRotaryEncoderInit(uint8_t id)
     encSel[id].value_old      = 0;
     encSel[id].value_new          = ENCODER_RANGE;
     encSel[id].de_detent          = 0;
+    encSel[id].de_acc             = 0;
     encSel[id].tim                = encIO->tim;
     HAL_TIM_Encoder_Start(encIO->htim, TIM_CHANNEL_1 | TIM_CHANNEL_2);
 
@@ -205,6 +206,12 @@ int UiDriverEncoderRead(const uint32_t encId)
         if (no_change == false)
         {
             encSel[encId].de_detent+=abs(delta);// corrected detent behaviour
+            // v157: also accumulate the SIGNED counts of the detent. The frequency encoder is
+            // polled every ~2.7 ms (FAST_FREQ_ENC), so a bouncy / worn encoder delivers the 4
+            // counts of one detent in several polls and the last poll may be a bounce in the
+            // opposite direction. The old code reported only that last delta -> the VFO stepped
+            // BACK while turning forward ("the VFO slips / runs towards 13990 at cold start").
+            encSel[encId].de_acc += (int16_t)delta;
             // double counts are now processed - not count lost!
             if (encSel[encId].de_detent < USE_DETENTED_VALUE)
             {
@@ -219,7 +226,24 @@ int UiDriverEncoderRead(const uint32_t encId)
         // Encoder value to difference
         if (no_change == false)
         {
-            pot_diff = delta;
+            // v157: the direction of a completed detent is the NET direction of its counts.
+            // Clean encoders behave exactly as before (the last delta already has that sign);
+            // when the last delta opposes the net movement it is corrected to one step in the
+            // net direction, and a detent whose counts cancel out gives no step at all.
+            const int16_t acc = encSel[encId].de_acc;
+            if (acc == 0)
+            {
+                pot_diff = 0;
+            }
+            else if ((delta > 0) == (acc > 0))
+            {
+                pot_diff = delta;
+            }
+            else
+            {
+                pot_diff = (acc > 0) ? 1 : -1;
+            }
+            encSel[encId].de_acc = 0;
             encSel[encId].value_old = encSel[encId].value_new;
         }
     }

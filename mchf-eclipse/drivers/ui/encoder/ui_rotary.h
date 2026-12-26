@@ -37,6 +37,7 @@ typedef struct EncoderSelection
     uint16_t value_old;			// previous value
     uint16_t value_new;			// most current value
     uint8_t	de_detent;			// sw de-detent flag
+    int16_t de_acc;             // v157: signed sum of the counts inside the current detent
     TIM_TypeDef* tim;
 
 } EncoderSelection;
