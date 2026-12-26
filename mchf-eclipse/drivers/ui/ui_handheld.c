@@ -35,6 +35,7 @@
 #include "ui_driver.h"
 #include "ui_configuration.h"
 #include "ui_handheld.h"
+#include "ui_hudfont.h"            /* v161: anti-aliased HUD fonts (boot / power-off screens) */
 #include "radio_management.h"
 #include "audio_filter.h"
 #include "audio_driver.h"
@@ -365,8 +366,10 @@ bool UiHandheld_IsActive(void)
 
 bool UiHandheld_ClassicDrawBlocked(void)
 {
-    /* both the portrait handheld screen and the modern landscape main screen swallow the classic drawing */
-    return (UiHandheld_IsActive() || UiModern_IsActive()) && hh.draw_depth == 0;
+    /* both the portrait handheld screen and the modern landscape main screen swallow the classic drawing;
+       v161: also during power-down (ts.powering_down): the HUD power-off screen owns the display and the
+       classic UI (AGC meter, voltage, ...) must not draw over it before the supply is cut */
+    return hh.draw_depth == 0 && (UiHandheld_IsActive() || UiModern_IsActive() || ts.powering_down);
 }
 
 /* ------------------------------------------------- portrait low-level draw */
@@ -4918,124 +4921,508 @@ static uint16_t lm_text_c(uint16_t x, uint16_t y, uint16_t w, const char* s, uin
 }
 
 /* =====================================================================================
- **   v159: MODERN BOOT SCREEN (power-up splash, drawn before either main screen starts).
- **   Same slate-navy look as the modern UI palette (LM_COL_*): background, one rounded card
- **   with the device name, a pill "MODERN UI  <version>" (amber + cyan), a percentage line, a
- **   rounded progress bar (cyan -> green gradient fill) and the message area for boot errors
- **   (red lines) / notices (amber). Below the card: firmware version, licence and repo in dim
- **   text. The old screen was the classic black UHSDR splash with a column of coloured text
- **   lines. Coordinates are on the 320x240 panel.
+ **   v161: HUD BOOT / POWER-OFF SCREENS ("neon target" style after the operator's mock-up).
+ **   Both screens share the same look: deep-blue radial gradient with a faint grid,
+ **   concentric target rings and a hexagon, a top HUD bar with the antenna + battery icons
+ **   between two dashes, corner brackets and the footer "UHSDR 3.3.0 <dot> MODERN vNNN <dot>
+ **   GNU GPLv3" / repo. Boot: big "mcHF QRP", spaced "TRANSCEIVER", the operator callsign
+ **   from MY INFO ("DE <CALL>", amber), the percentage above a glowing pill progress bar and
+ **   the boot messages under it. Power-off: "Powering off", "73 DE <CALL>" (or "73 <dot> SEE
+ **   YOU SOON"), the status line (amber saving -> green saved / red failed / cyan not saving)
+ **   and the same percentage + progress bar.
+ **   Text uses the anti-aliased fonts in ui_hudfont.h (4-bit alpha, glyph 0x7E = middle dot);
+ **   there is no frame buffer, so every glyph pixel is blended over the HUD background
+ **   computed on the fly. All drawing runs inside hh_begin()/hh_end(): during
+ **   ts.powering_down the classic UI is swallowed by UiHandheld_ClassicDrawBlocked() and the
+ **   HUD still needs to draw.
  ** ===================================================================================== */
-#define BOOT_W            320
-#define BOOT_H            240
-#define BOOT_CARD_X       16
-#define BOOT_CARD_Y       36
-#define BOOT_CARD_W       288
-#define BOOT_CARD_H       168
-#define BOOT_TITLE_Y      50
-#define BOOT_SUB_Y        80
-#define BOOT_PILL_X       36
-#define BOOT_PILL_Y       96
-#define BOOT_PILL_W       248
-#define BOOT_PILL_H       24
-#define BOOT_PCT_Y        126
-#define BOOT_BAR_X        52
-#define BOOT_BAR_Y        142
-#define BOOT_BAR_W        216
-#define BOOT_BAR_H        12
-#define BOOT_LOG_Y        162
-#define BOOT_LOG_DY       10
-#define BOOT_LOG_BOTTOM   (BOOT_CARD_Y + BOOT_CARD_H - 10)   /* last allowed glyph top row inside the card */
+#define HUD_W             320
+#define HUD_H             240
+#define HUD_CX            160
+#define HUD_CY            104                   /* radial gradient / rings centre */
 
-uint16_t UiModern_BootInit(void)
+#define HUD_TITLE_Y       48                    /* "mcHF QRP" / "Powering off" (hud_title) */
+#define HUD_SUB_Y         81                    /* "T R A N S C E I V E R" / "73 ..." */
+#define HUD_CALL_Y        96                    /* boot: "DE <CALL>" */
+#define HUD_STATUS_Y      98                    /* power-off: status line */
+#define HUD_STATUS_X      60
+#define HUD_STATUS_W      200
+#define HUD_PCT_Y         119                   /* percentage above the bar */
+#define HUD_PCT_X         160
+#define HUD_PCT_CLRW      52
+#define HUD_BAR_X         46
+#define HUD_BAR_Y         138
+#define HUD_BAR_W         228
+#define HUD_BAR_H         14
+#define HUD_LOG_Y         160                   /* boot messages under the bar */
+#define HUD_LOG_DY        13
+#define HUD_LOG_LAST      186
+#define HUD_FOOT1_Y       202
+#define HUD_FOOT2_Y       217
+
+#define HUD_COL_BGC       HH_RGB565(34, 88, 162)    /* radial gradient centre */
+#define HUD_COL_BGE       HH_RGB565(7, 14, 34)      /* radial gradient edge */
+#define HUD_COL_GRID      HH_RGB565(84, 140, 214)
+#define HUD_COL_RING      HH_RGB565(104, 170, 244)
+#define HUD_COL_LINE      HH_RGB565(120, 180, 246)
+#define HUD_COL_TITLE     HH_RGB565(240, 247, 255)
+#define HUD_COL_SUB       HH_RGB565(160, 208, 250)
+#define HUD_COL_FOOT      HH_RGB565(176, 214, 252)
+#define HUD_COL_PCT       HH_RGB565(232, 244, 255)
+#define HUD_COL_AMBER     HH_RGB565(255, 198, 96)
+#define HUD_COL_RED       HH_RGB565(255, 112, 98)
+#define HUD_COL_GREEN     HH_RGB565(124, 232, 144)
+#define HUD_COL_CYAN      HH_RGB565(124, 218, 252)
+#define HUD_COL_GLOW      HH_RGB565(72, 172, 255)
+#define HUD_COL_BORDER    HH_RGB565(132, 206, 255)
+#define HUD_COL_TRACK     HH_RGB565(12, 30, 66)
+#define HUD_COL_FILL_A    HH_RGB565(28, 108, 208)
+#define HUD_COL_FILL_B    HH_RGB565(104, 222, 255)
+#define HUD_COL_EDGE      HH_RGB565(206, 246, 255)
+#define HUD_COL_BANBG     HH_RGB565(56, 16, 18)     /* red banner pill fill */
+
+static const char* hud_callsign(void);          /* operator callsign from MY INFO (defined below) */
+
+/* HUD background pixel: deep-blue radial gradient (brighter centre), faint grid (20 px),
+   three concentric target rings (r = 78 / 108 / 138) and a hexagon (R = 146), all centred
+   on (HUD_CX, HUD_CY). Integer math only: this is called for every pixel of every element
+   drawn on the HUD background (text, lines, icons, bar glow). */
+static uint16_t hud_bg_px(int x, int y)
 {
-    uint32_t clr = 0;
-    const char* fw = UiMenu_GetSystemInfo(&clr, INFO_FW_VERSION);
-    char line[64];
-
-    lm_fill(0, 0, BOOT_W, BOOT_H, LM_COL_BG);
-    lm_round_panel(BOOT_CARD_X, BOOT_CARD_Y, BOOT_CARD_W, BOOT_CARD_H, 12, LM_COL_CARDBRD, LM_COL_CARD, LM_COL_BG);
-
-    /* device name: big 16x24 title + tracked 8x8 subtitle */
-    lm_text_c(0, BOOT_TITLE_Y, BOOT_W, TRX_NAME, LM_COL_TEXT, LM_COL_CARD, HH_F_BIG);
-    lm_text_c(0, BOOT_SUB_Y, BOOT_W, "T R A N S C E I V E R", LM_COL_LABEL, LM_COL_CARD, HH_F_TINY);
-
-    /* version pill: "MODERN UI" (amber 8x12 bold) + firmware tag (cyan 8x8) */
-    lm_round_panel(BOOT_PILL_X, BOOT_PILL_Y, BOOT_PILL_W, BOOT_PILL_H, 12, LM_COL_BTNBRD, LM_COL_TITLE, LM_COL_CARD);
-    {
-        const char* tag1 = "MODERN UI";
-        const char* tag2 = UHSDR_MODERN_UI_VERSION;
-        const int w1 = (int)lm_text_w(tag1, HH_F_SMALL);
-        const int w2 = (int)lm_text_w(tag2, HH_F_TINY);
-        const int gap = 10;
-        const int x0 = BOOT_PILL_X + (BOOT_PILL_W - (w1 + gap + w2)) / 2;
-        if (x0 > BOOT_PILL_X + 4) {
-            lm_text((uint16_t)x0, (uint16_t)(BOOT_PILL_Y + 6), tag1, LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
-            lm_text((uint16_t)(x0 + w1 + gap), (uint16_t)(BOOT_PILL_Y + 8), tag2, LM_COL_CYAN, LM_COL_TITLE, HH_F_TINY);
-        } else {
-            /* very long tag: 8x8 font only */
-            snprintf(line, sizeof(line), "MODERN UI  %s", tag2);
-            lm_text_c(BOOT_PILL_X, (uint16_t)(BOOT_PILL_Y + 8), BOOT_PILL_W, line, LM_COL_VALUE, LM_COL_TITLE, HH_F_TINY);
-        }
+    const int dx = x - HUD_CX, dy = y - HUD_CY;
+    const int ax = (dx < 0) ? -dx : dx;
+    const int ay = (dy < 0) ? -dy : dy;
+    const int32_t r2 = ax * ax + ay * ay;
+    int t = (int)((r2 * 380) >> 16);                /* 0 centre .. 256 far corner */
+    if (t > 256) t = 256;
+    uint16_t c = hh_lerp565(HUD_COL_BGC, HUD_COL_BGE, t);
+    if ((x % 20) == 0 || ((y + 16) % 20) == 0) c = hh_lerp565(c, HUD_COL_GRID, 30);
+    if (r2 >= 5964 && r2 <= 6204) c = hh_lerp565(c, HUD_COL_RING, 62);        /* r = 78 */
+    else if (r2 >= 11514 && r2 <= 11814) c = hh_lerp565(c, HUD_COL_RING, 36); /* r = 108 */
+    else if (r2 >= 18924 && r2 <= 19164) c = hh_lerp565(c, HUD_COL_RING, 20); /* r = 138 */
+    {   /* hexagon: vertices left / right at +-146 px (rho = distance to the hex outline) */
+        const int rho1 = ax + ((ay * 592) >> 10);
+        const int rho2 = (ay * 1182) >> 10;
+        const int rho = (rho1 > rho2) ? rho1 : rho2;
+        if (rho >= 144 && rho <= 148) c = hh_lerp565(c, HUD_COL_RING, 24);
     }
-
-    /* footer below the card: UHSDR version + licence, repository */
-    snprintf(line, sizeof(line), "UHSDR %s   %s", fw, UHSDR_LICENCE);
-    lm_text_c(0, 212, BOOT_W, line, LM_COL_DIMTXT, LM_COL_BG, HH_F_TINY);
-    lm_text_c(0, 223, BOOT_W, UHSDR_REPO, LM_COL_DIMTXT, LM_COL_BG, HH_F_TINY);
-
-    /* empty progress bar + 0 % */
-    UiModern_BootProgress(0);
-    return BOOT_LOG_Y;
+    return c;
 }
 
-/* one or more message lines ('\n' separated) in the card's message area; error = red,
-   otherwise amber notice. Returns the next free y. */
+/* full-screen HUD background in one bulk window (row by row in lm_rowbuf) */
+static void hud_draw_bg(void)
+{
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite(0, HUD_W, 0, HUD_H);
+    for (int y = 0; y < HUD_H; y++) {
+        for (int x = 0; x < HUD_W; x++) lm_rowbuf[x] = hud_bg_px(x, y);
+        UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, HUD_W);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+/* horizontal / vertical 1-px line blended over the HUD background */
+static void hud_hline(int x0, int y, int len, uint16_t col, int alpha)
+{
+    if (len <= 0 || y < 0 || y >= HUD_H) return;
+    if (x0 < 0) { len += x0; x0 = 0; }
+    if (x0 + len > HUD_W) len = HUD_W - x0;
+    if (len <= 0) return;
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite((uint16_t)x0, (uint16_t)len, (uint16_t)y, 1);
+    for (int i = 0; i < len; i++) lm_rowbuf[i] = hh_lerp565(hud_bg_px(x0 + i, y), col, alpha);
+    UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, (uint32_t)len);
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+static void hud_vline(int x, int y0, int len, uint16_t col, int alpha)
+{
+    if (len <= 0 || x < 0 || x >= HUD_W) return;
+    if (y0 < 0) { len += y0; y0 = 0; }
+    if (y0 + len > HUD_H) len = HUD_H - y0;
+    if (len <= 0) return;
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite((uint16_t)x, 1, (uint16_t)y0, (uint16_t)len);
+    for (int i = 0; i < len; i++) lm_rowbuf[i] = hh_lerp565(hud_bg_px(x, y0 + i), col, alpha);
+    UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, (uint32_t)len);
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+/* erase a rectangle back to the clean HUD background (before redrawing a dynamic text line) */
+static void hud_clear_bg(int x, int y, int w, int h)
+{
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > HUD_W) w = HUD_W - x;
+    if (y + h > HUD_H) h = HUD_H - y;
+    if (w <= 0 || h <= 0) return;
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite((uint16_t)x, (uint16_t)w, (uint16_t)y, (uint16_t)h);
+    for (int j = 0; j < h; j++) {
+        for (int i = 0; i < w; i++) lm_rowbuf[i] = hud_bg_px(x + i, y + j);
+        UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, (uint32_t)w);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+/* ---- HUD anti-aliased text (ui_hudfont.h: 4-bit alpha, variable width) ---- */
+typedef struct {
+    const uint8_t*  bits;
+    const uint8_t*  w;
+    const uint8_t*  adv;
+    const int8_t*   lx;
+    const int8_t*   ty;
+    const uint16_t* off;
+    uint8_t         h;
+    uint8_t         first;
+    uint8_t         count;
+} hud_font_t;
+
+#define HUD_F_TITLE 0
+#define HUD_F_SMALL 1
+
+static const hud_font_t hud_fonts[2] = {
+    { hud_title_bits, hud_title_w, hud_title_adv, hud_title_lx, hud_title_ty, hud_title_off, hud_title_H, hud_title_FIRST, hud_title_COUNT },
+    { hud_small_bits, hud_small_w, hud_small_adv, hud_small_lx, hud_small_ty, hud_small_off, hud_small_H, hud_small_FIRST, hud_small_COUNT }
+};
+
+static int hud_glyph(const hud_font_t* ft, int c)
+{
+    if (c < (int)ft->first || c >= (int)ft->first + (int)ft->count) c = (int)ft->first;
+    return c - (int)ft->first;
+}
+
+/* ink bounds of a string relative to pen x = 0 (for exact centring) */
+static void hud_ink_bounds(const char* s, int f, int* lo, int* hi)
+{
+    const hud_font_t* ft = &hud_fonts[f];
+    int pen = 0, a = 0x7FFF, b = -0x7FFF;
+    if (s != NULL) {
+        while (*s != 0) {
+            const int idx = hud_glyph(ft, (unsigned char)*s++);
+            const int gw = ft->w[idx];
+            if (gw > 0) {
+                const int l = pen + ft->lx[idx];
+                const int r = l + gw - 1;
+                if (l < a) a = l;
+                if (r > b) b = r;
+            }
+            pen += ft->adv[idx];
+        }
+    }
+    if (b < a) { a = 0; b = 0; }
+    *lo = a;
+    *hi = b;
+}
+
+/* draw a string with its cell top at (x, y); each glyph is one bulk window, alpha blended
+   over the HUD background gradient (solid == true: over a solid pill colour instead) */
+static int hud_text_draw(int x, int y, const char* s, uint16_t fg, int f, bool solid, uint16_t solid_bg)
+{
+    const hud_font_t* ft = &hud_fonts[f];
+    const int fh = (int)ft->h;
+    int pen = x;
+    if (s == NULL) return pen;
+    while (*s != 0) {
+        const int idx = hud_glyph(ft, (unsigned char)*s++);
+        const int gw = ft->w[idx];
+        const int adv = ft->adv[idx];
+        if (gw > 0) {
+            const int gx = pen + ft->lx[idx];
+            const int ty = (int)ft->ty[idx];
+            const int gy = y + ty;
+            const int gh = fh - ty;
+            if (gx >= 0 && gx + gw <= HUD_W && gy >= 0 && gy + gh <= HUD_H) {
+                const int rb = (gw + 1) >> 1;
+                const uint8_t* base = ft->bits + ft->off[idx];
+                hh_begin();
+                UiLcdHy28_BulkPixel_OpenWrite((uint16_t)gx, (uint16_t)gw, (uint16_t)gy, (uint16_t)gh);
+                for (int r = 0; r < gh; r++) {
+                    const uint8_t* row = base + r * rb;
+                    for (int k = 0; k < gw; k++) {
+                        const int a = (k & 1) ? (row[k >> 1] & 0x0F) : (row[k >> 1] >> 4);
+                        const uint16_t bg = solid ? solid_bg : hud_bg_px(gx + k, gy + r);
+                        lm_rowbuf[k] = (a == 0) ? bg : ((a >= 15) ? fg : hh_lerp565(bg, fg, a * 17));
+                    }
+                    UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, (uint32_t)gw);
+                }
+                UiLcdHy28_BulkPixel_CloseWrite();
+                hh_end();
+            }
+        }
+        pen += adv;
+    }
+    return pen;
+}
+
+/* centred text on the HUD background */
+static void hud_text_c(int cx, int y, const char* s, uint16_t fg, int f)
+{
+    int lo, hi;
+    hud_ink_bounds(s, f, &lo, &hi);
+    hud_text_draw(cx - (lo + hi) / 2, y, s, fg, f, false, 0);
+}
+
+/* centred text over a solid colour (inside a filled pill) */
+static void hud_text_cs(int cx, int y, const char* s, uint16_t fg, int f, uint16_t solid_bg)
+{
+    int lo, hi;
+    hud_ink_bounds(s, f, &lo, &hi);
+    hud_text_draw(cx - (lo + hi) / 2, y, s, fg, f, true, solid_bg);
+}
+
+/* "((o))" antenna icon centred on (cx, cy) */
+static void hud_icon_ant(int cx, int cy)
+{
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite((uint16_t)(cx - 10), 21, (uint16_t)(cy - 10), 21);
+    for (int j = -10; j <= 10; j++) {
+        for (int i = -10; i <= 10; i++) {
+            const int d2 = i * i + j * j;
+            const int ax = (i < 0) ? -i : i;
+            const int ay = (j < 0) ? -j : j;
+            int a = 0;
+            if (d2 <= 3) a = 15;                                 /* centre dot */
+            else if (ax * 2 >= ay) {                             /* left / right arcs */
+                if (d2 >= 20 && d2 <= 27) a = 13;                /* inner arc, r ~ 4.8 */
+                else if (d2 >= 55 && d2 <= 66) a = 9;            /* outer arc, r ~ 7.7 */
+            }
+            const uint16_t bg = hud_bg_px(cx + i, cy + j);
+            lm_rowbuf[i + 10] = (a == 0) ? bg : hh_lerp565(bg, HUD_COL_LINE, a * 17);
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, 21);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+/* battery icon: 17x11 body with cut corners, nub on the right, two charge bars; top-left at (bx, by) */
+static void hud_icon_bat(int bx, int by)
+{
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite((uint16_t)bx, 20, (uint16_t)by, 11);
+    for (int j = 0; j < 11; j++) {
+        for (int i = 0; i < 20; i++) {
+            int a = 0;
+            if (((j == 0 || j == 10) && i >= 1 && i <= 15)
+                || ((i == 0 || i == 16) && j >= 1 && j <= 9)) a = 15;            /* outline */
+            else if (i >= 17 && i <= 18 && j >= 3 && j <= 7) a = 13;             /* nub */
+            else if ((i >= 2 && i <= 6) && j >= 2 && j <= 8) a = 11;             /* bar 1 */
+            else if ((i >= 8 && i <= 12) && j >= 2 && j <= 8) a = 11;            /* bar 2 */
+            const uint16_t bg = hud_bg_px(bx + i, by + j);
+            lm_rowbuf[i] = (a == 0) ? bg : hh_lerp565(bg, HUD_COL_LINE, a * 17);
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, 20);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+/* HUD frame: top bar (two dashes with end ticks, antenna + battery icons in the gap) and
+   the four corner brackets */
+static void hud_chrome(void)
+{
+    hud_hline(12, 17, 107, HUD_COL_LINE, 130);
+    hud_vline(118, 12, 6, HUD_COL_LINE, 130);
+    hud_hline(201, 17, 107, HUD_COL_LINE, 130);
+    hud_vline(201, 12, 6, HUD_COL_LINE, 130);
+    hud_icon_ant(146, 14);
+    hud_icon_bat(163, 9);
+    hud_hline(8, 7, 13, HUD_COL_LINE, 120);
+    hud_vline(8, 7, 13, HUD_COL_LINE, 120);
+    hud_hline(299, 7, 13, HUD_COL_LINE, 120);
+    hud_vline(311, 7, 13, HUD_COL_LINE, 120);
+    hud_hline(8, 232, 13, HUD_COL_LINE, 120);
+    hud_vline(8, 220, 13, HUD_COL_LINE, 120);
+    hud_hline(299, 232, 13, HUD_COL_LINE, 120);
+    hud_vline(311, 220, 13, HUD_COL_LINE, 120);
+}
+
+/* footer: "UHSDR 3.3.0 <dot> MODERN vNNN <dot> GNU GPLv3" + repository (the MODERN tag the
+   operator asked for sits right here between the firmware version and the licence) */
+static void hud_footer(void)
+{
+    char line[72];
+    uint32_t clr = 0;
+    const char* fw = UiMenu_GetSystemInfo(&clr, INFO_FW_VERSION);
+    snprintf(line, sizeof(line), "UHSDR %s \x7E %s \x7E %s", fw, UHSDR_MODERN_UI_SHORT, UHSDR_LICENCE);
+    hud_text_c(HUD_CX, HUD_FOOT1_Y, line, HUD_COL_FOOT, HUD_F_SMALL);
+    hud_text_c(HUD_CX, HUD_FOOT2_Y, UHSDR_REPO, HUD_COL_FOOT, HUD_F_SMALL);
+}
+
+/* pill (stadium) with 2 px border and outer glow, blended over the HUD background */
+static void hud_pill(int x, int y, int w, int h, uint16_t border, uint16_t fill, int glow)
+{
+    const float cx = (float)x + (float)w / 2.0f;
+    const float cy = (float)y + (float)h / 2.0f;
+    const float hw = (float)w / 2.0f;
+    const float hh = (float)h / 2.0f;
+    const float r = hh;
+    const int bx = x - 4, by = y - 4, bw = w + 8, bh = h + 8;
+    hh_begin();
+    UiLcdHy28_BulkPixel_OpenWrite((uint16_t)bx, (uint16_t)bw, (uint16_t)by, (uint16_t)bh);
+    for (int py = by; py < by + bh; py++) {
+        for (int px = bx; px < bx + bw; px++) {
+            const float qx = fabsf((float)px + 0.5f - cx) - (hw - r);
+            const float qy = fabsf((float)py + 0.5f - cy) - (hh - r);
+            const float ox = (qx > 0.0f) ? qx : 0.0f;
+            const float oy = (qy > 0.0f) ? qy : 0.0f;
+            const float m = (qx > qy) ? qx : qy;
+            const float sdf = sqrtf(ox * ox + oy * oy) + ((m < 0.0f) ? m : 0.0f) - r;
+            uint16_t c;
+            if (sdf > 3.5f) {
+                c = hud_bg_px(px, py);
+            } else if (sdf > 0.0f) {
+                const float g = 1.0f - sdf / 3.5f;
+                c = hh_lerp565(hud_bg_px(px, py), border, (int)(g * g * (float)glow));
+            } else if (sdf > -2.0f) {
+                c = border;
+            } else {
+                c = fill;
+            }
+            lm_rowbuf[px - bx] = c;
+        }
+        UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, (uint32_t)bw);
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+    hh_end();
+}
+
+/* boots the HUD splash: background + frame + title/subtitle + footer, returns the first y
+   of the message area under the progress bar; the callsign is added later by
+   UiModern_BootCallsign (config is loaded only after this runs) */
+uint16_t UiModern_BootInit(void)
+{
+    hud_draw_bg();
+    hud_chrome();
+    hud_text_c(HUD_CX, HUD_TITLE_Y, TRX_NAME, HUD_COL_TITLE, HUD_F_TITLE);
+    hud_text_c(HUD_CX, HUD_SUB_Y, "T R A N S C E I V E R", HUD_COL_SUB, HUD_F_SMALL);
+    hud_footer();
+    /* empty progress bar + 0 % */
+    UiModern_BootProgress(0);
+    return HUD_LOG_Y;
+}
+
+/* v161: operator callsign from MY INFO ("DE <CALL>", amber) on the boot screen. Called at
+   the start of UiDriver_StartUpScreenFinish: the configuration (ts.modern_myinfo) is loaded
+   only after UiModern_BootInit ran. Draws nothing when no callsign is configured. */
+void UiModern_BootCallsign(void)
+{
+    const char* call = hud_callsign();
+    if (call == NULL || call[0] == 0) return;
+    char line[24];
+    snprintf(line, sizeof(line), "DE %s", call);
+    hud_text_c(HUD_CX, HUD_CALL_Y, line, HUD_COL_AMBER, HUD_F_SMALL);
+}
+
+/* one or more message lines ('\n' separated) in the message area under the progress bar:
+   error = red, otherwise amber notice. Returns the next free y. */
 uint16_t UiModern_BootLog(uint16_t y, const char* txt, bool error)
 {
     if (txt == NULL) return y;
-    const uint16_t fg = error ? LM_COL_RED : LM_COL_VALUE;
+    const uint16_t fg = error ? HUD_COL_RED : HUD_COL_AMBER;
     const char* p = txt;
     while (*p != 0) {
-        char part[64];
+        char part[80];
         int n = 0;
         while (*p != 0 && *p != '\n' && n < (int)sizeof(part) - 1) part[n++] = *p++;
         if (*p == '\n') p++;
         part[n] = 0;
         if (n == 0) continue;
-        if (y > BOOT_LOG_BOTTOM) break;
-        lm_text_c(BOOT_CARD_X, y, BOOT_CARD_W, part, fg, LM_COL_CARD, HH_F_TINY);
-        y = (uint16_t)(y + BOOT_LOG_DY);
+        if (y > HUD_LOG_LAST) break;
+        hud_text_c(HUD_CX, y, part, fg, HUD_F_SMALL);
+        y = (uint16_t)(y + HUD_LOG_DY);
     }
     return y;
 }
 
-/* progress bar (0..100): rounded track + cyan -> green gradient fill and the percentage line
-   above it; the bar is written in ONE bulk window per step (no flicker at 100 steps / 3 s).
-   Shared by the boot screen (v159) and the power-off save progress (v160). */
-static void lm_progress_draw(int pct)
+/* percentage line above the bar: clear a fixed band first (the digit count and the glyph
+   widths change with the value) then draw "NN%" centred in the HUD font */
+static void hud_pct_draw(int pct)
 {
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
     char t[8];
-    snprintf(t, sizeof(t), "%3d%%", pct);
-    lm_text_c(0, BOOT_PCT_Y, BOOT_W, t, LM_COL_VALUE, LM_COL_CARD, HH_F_SMALL);
-    const int x = BOOT_BAR_X, y = BOOT_BAR_Y, w = BOOT_BAR_W, h = BOOT_BAR_H, r = h / 2;
+    snprintf(t, sizeof(t), "%d%%", pct);
+    hud_clear_bg(HUD_PCT_X - HUD_PCT_CLRW / 2, HUD_PCT_Y, HUD_PCT_CLRW, hud_small_H);
+    hud_text_c(HUD_PCT_X, HUD_PCT_Y, t, HUD_COL_PCT, HUD_F_SMALL);
+}
+
+/* glowing pill progress bar (0..100): outer cyan glow, 2 px bright border, dark track and a
+   cyan gradient fill pill with a white-hot leading edge; one bulk window per frame (no
+   flicker). Shared by the boot screen and the power-off save progress. */
+static void hud_bar(int pct)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    const int x = HUD_BAR_X, y = HUD_BAR_Y, w = HUD_BAR_W, h = HUD_BAR_H;
+    const int r = h / 2;                               /* pill end radius (7) */
+    const float cx = (float)(x + w / 2);
+    const float cy = (float)(y + h / 2);
+    const float hw = (float)w / 2.0f;
+    const float hh = (float)h / 2.0f;
+    const int inner_w = w - 4;                         /* inside the 2 px border */
+    const int fw = (inner_w * pct + 50) / 100;
+    const int fill_x0 = x + 2;
+    const float f_hw = (float)fw / 2.0f;
+    const float f_cx = (float)fill_x0 + f_hw;
+    float f_r = (float)(r - 2);
+    if (f_hw < f_r) f_r = f_hw;
+    const int bx = x - 4, by = y - 4, bw = w + 8, bh = h + 8;
     hh_begin();
-    UiLcdHy28_BulkPixel_OpenWrite((uint16_t)x, (uint16_t)w, (uint16_t)y, (uint16_t)h);
-    for (int j = 0; j < h; j++) {
-        const int d = (j < h - 1 - j) ? j : (h - 1 - j);
-        const int ins = (d < r) ? (int)hh_round_inset(r, d) : 0;
-        const int inner = w - 2 * ins;
-        const int fw = (inner * pct + 50) / 100;
-        for (int k = 0; k < w; k++) {
+    UiLcdHy28_BulkPixel_OpenWrite((uint16_t)bx, (uint16_t)bw, (uint16_t)by, (uint16_t)bh);
+    for (int py = by; py < by + bh; py++) {
+        int v = (py - y) * 256 / h;                    /* 0 top .. 256 bottom of the bar */
+        if (v < 0) v = 0;
+        if (v > 256) v = 256;
+        for (int px = bx; px < bx + bw; px++) {
+            const float qx = fabsf((float)px + 0.5f - cx) - (hw - (float)r);
+            const float qy = fabsf((float)py + 0.5f - cy) - (hh - (float)r);
+            const float ox = (qx > 0.0f) ? qx : 0.0f;
+            const float oy = (qy > 0.0f) ? qy : 0.0f;
+            const float m = (qx > qy) ? qx : qy;
+            const float sdf = sqrtf(ox * ox + oy * oy) + ((m < 0.0f) ? m : 0.0f) - (float)r;
             uint16_t c;
-            if (k < ins || k >= w - ins) c = LM_COL_CARD;
-            else if (k < ins + fw) c = hh_lerp565(LM_COL_CYAN, LM_COL_GREEN, ((k - ins) * 256) / (inner > 1 ? inner - 1 : 1));
-            else c = LM_COL_TRACK;
-            lm_rowbuf[k] = c;
+            if (sdf > 3.5f) {
+                c = hud_bg_px(px, py);
+            } else if (sdf > 0.0f) {
+                const float g = 1.0f - sdf / 3.5f;
+                c = hh_lerp565(hud_bg_px(px, py), HUD_COL_GLOW, (int)(g * g * 128.0f));
+            } else if (sdf > -2.0f) {
+                /* 2 px border, brighter at the top */
+                c = hh_lerp565(HUD_COL_BORDER, HH_RGB565(84, 156, 238), v);
+            } else {
+                int is_fill = 0;
+                if (fw > 0) {
+                    const float fx = fabsf((float)px + 0.5f - f_cx) - (f_hw - f_r);
+                    const float fy = fabsf((float)py + 0.5f - cy) - ((float)(r - 2) - f_r);
+                    const float fox = (fx > 0.0f) ? fx : 0.0f;
+                    const float foy = (fy > 0.0f) ? fy : 0.0f;
+                    const float fm = (fx > fy) ? fx : fy;
+                    const float fsdf = sqrtf(fox * fox + foy * foy) + ((fm < 0.0f) ? fm : 0.0f) - f_r;
+                    is_fill = (fsdf <= 0.0f);
+                }
+                if (is_fill) {
+                    const int fxr = (px - fill_x0) * 256 / (inner_w > 1 ? inner_w - 1 : 1);
+                    uint16_t fc = hh_lerp565(HUD_COL_FILL_A, HUD_COL_FILL_B, (fxr > 256) ? 256 : fxr);
+                    if (fw >= 8 && px > fill_x0 + fw - 14) {       /* white-hot leading edge */
+                        int e = (px - (fill_x0 + fw - 14)) * 18;
+                        if (e > 200) e = 200;
+                        fc = hh_lerp565(fc, HUD_COL_EDGE, e);
+                    }
+                    c = fc;
+                } else {
+                    /* track: slightly lighter towards the top */
+                    c = hh_lerp565(HUD_COL_TRACK, HH_RGB565(22, 54, 108), (v < 110) ? (110 - v) : 0);
+                }
+            }
+            lm_rowbuf[px - bx] = c;
         }
-        UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, (uint32_t)w);
+        UiLcdHy28_BulkPixel_PutBuffer(lm_rowbuf, (uint32_t)bw);
     }
     UiLcdHy28_BulkPixel_CloseWrite();
     hh_end();
@@ -5043,71 +5430,71 @@ static void lm_progress_draw(int pct)
 
 void UiModern_BootProgress(int pct)
 {
-    lm_progress_draw(pct);
+    hud_pct_draw(pct);
+    hud_bar(pct);
 }
 
-/* red "boot delay" banner in the bar area (when errors/warnings were logged) */
+/* red "boot delay" banner in place of the percentage + progress bar (errors/warnings logged) */
 void UiModern_BootBanner(const char* txt)
 {
-    /* clear the percentage + bar zone with the card colour, then the rounded red pill */
-    lm_fill(BOOT_CARD_X + 2, (uint16_t)(BOOT_PCT_Y - 2), BOOT_CARD_W - 4, 36, LM_COL_CARD);
-    lm_round_panel(40, (uint16_t)(BOOT_PCT_Y + 4), 240, 20, 10, LM_COL_RED, LM_COL_TXBG, LM_COL_CARD);
-    lm_text_c(40, (uint16_t)(BOOT_PCT_Y + 10), 240, txt, LM_COL_TEXT, LM_COL_TXBG, HH_F_TINY);
+    /* clear the percentage + bar zone (including the old bar glow) to the clean background */
+    hud_clear_bg(38, 115, 244, 44);
+    hud_pill(36, 123, 248, 26, HUD_COL_RED, HUD_COL_BANBG, 120);
+    if (txt != NULL) {
+        hud_text_cs(HUD_CX, 129, txt, HUD_COL_TITLE, HUD_F_SMALL, HUD_COL_BANBG);
+    }
 }
 
 /* =====================================================================================
- **   v160: MODERN POWER-OFF SCREEN (drawn by UiDriver_PowerDownCleanup while the settings
- **   are saved, replaces the old blue-on-black "Powering off... / Saving settings to Flash
- **   Memory / Saving settings finished" text lines). Same slate card geometry as the boot
- **   screen: title "Powering off" (16x24), amber "7 3 - S E E  Y O U  S O O N" line, the
- **   status pill (amber SAVING -> green SETTINGS SAVED / red SAVE FAILED / cyan NOT SAVING)
- **   and the UHSDR / licence / repo footer.
+ **   v161: HUD POWER-OFF SCREEN (drawn by UiDriver_PowerDownCleanup while the settings are
+ **   saved): same HUD look as the boot splash - "Powering off", "73 DE <CALL>" from MY INFO
+ **   (or "73 <dot> SEE YOU SOON" when no callsign is set), the status line (amber SAVING ->
+ **   green SETTINGS SAVED / red SAVE FAILED / cyan NOT SAVING), the percentage + glowing
+ **   progress bar and the footer with the MODERN version tag.
  ** ===================================================================================== */
 void UiModern_PowerOffStatus(int kind, const char* txt)
 {
-    uint16_t fg = LM_COL_VALUE;
+    uint16_t fg = HUD_COL_AMBER;
     switch (kind) {
-    case UI_PWROFF_OK:   fg = LM_COL_GREEN; break;
-    case UI_PWROFF_ERR:  fg = LM_COL_RED;   break;
-    case UI_PWROFF_INFO: fg = LM_COL_CYAN;  break;
-    default:             fg = LM_COL_VALUE; break;
+    case UI_PWROFF_OK:   fg = HUD_COL_GREEN; break;
+    case UI_PWROFF_ERR:  fg = HUD_COL_RED;   break;
+    case UI_PWROFF_INFO: fg = HUD_COL_CYAN;  break;
+    default:             fg = HUD_COL_AMBER; break;
     }
-    /* same pill slot as the boot screen's version pill: border + fill + centred 8x12 text */
-    lm_round_panel(BOOT_PILL_X, BOOT_PILL_Y, BOOT_PILL_W, BOOT_PILL_H, 12, LM_COL_BTNBRD, LM_COL_TITLE, LM_COL_CARD);
+    /* wipe the status line (text width changes) back to the clean HUD background, then draw */
+    hud_clear_bg(HUD_STATUS_X, HUD_STATUS_Y, HUD_STATUS_W, hud_small_H);
     if (txt != NULL) {
-        lm_text_c(BOOT_PILL_X, (uint16_t)(BOOT_PILL_Y + 6), BOOT_PILL_W, txt, fg, LM_COL_TITLE, HH_F_SMALL);
+        hud_text_c(HUD_CX, HUD_STATUS_Y, txt, fg, HUD_F_SMALL);
     }
 }
 
 void UiModern_PowerOffScreen(bool saving)
 {
-    uint32_t clr = 0;
-    const char* fw = UiMenu_GetSystemInfo(&clr, INFO_FW_VERSION);
-    char line[64];
+    char line[24];
+    const char* call = hud_callsign();
 
-    lm_fill(0, 0, BOOT_W, BOOT_H, LM_COL_BG);
-    lm_round_panel(BOOT_CARD_X, BOOT_CARD_Y, BOOT_CARD_W, BOOT_CARD_H, 12, LM_COL_CARDBRD, LM_COL_CARD, LM_COL_BG);
-    lm_text_c(0, BOOT_TITLE_Y, BOOT_W, "Powering off", LM_COL_TEXT, LM_COL_CARD, HH_F_BIG);
-    lm_text_c(0, BOOT_SUB_Y, BOOT_W, "7 3   -   S E E   Y O U   S O O N", LM_COL_VALUE, LM_COL_CARD, HH_F_TINY);
+    hud_draw_bg();
+    hud_chrome();
+    hud_text_c(HUD_CX, HUD_TITLE_Y, "Powering off", HUD_COL_TITLE, HUD_F_TITLE);
+    if (call != NULL && call[0] != 0) snprintf(line, sizeof(line), "73 DE %s", call);
+    else snprintf(line, sizeof(line), "73 \x7E SEE YOU SOON");
+    hud_text_c(HUD_CX, HUD_SUB_Y, line, HUD_COL_AMBER, HUD_F_SMALL);
+    hud_footer();
 
-    snprintf(line, sizeof(line), "UHSDR %s   %s", fw, UHSDR_LICENCE);
-    lm_text_c(0, 212, BOOT_W, line, LM_COL_DIMTXT, LM_COL_BG, HH_F_TINY);
-    lm_text_c(0, 223, BOOT_W, UHSDR_REPO, LM_COL_DIMTXT, LM_COL_BG, HH_F_TINY);
-
-    /* saving: the status pill is painted right away by UiDriver_SaveConfiguration
+    /* saving: the status line is painted right away by UiDriver_SaveConfiguration
        ("SAVING TO FLASH..." / "SAVING TO EEPROM..."); not saving: the info text is final */
     if (!saving) {
         UiModern_PowerOffStatus(UI_PWROFF_INFO, "NOT SAVING SETTINGS");
     }
-    lm_progress_draw(0);
+    UiModern_BootProgress(0);
 }
 
-/* v160: save progress (0..100) called by UiConfiguration_SaveEepromValues through the progress
-   callback installed by UiDriver_SaveConfiguration: fills the same rounded gradient bar as the
-   boot screen, with the percentage above it */
+/* v161: save progress (0..100) called by UiConfiguration_SaveEepromValues through the progress
+   callback installed by UiDriver_SaveConfiguration: fills the HUD percentage + glow bar */
 void UiModern_PowerOffProgress(int pct)
 {
-    lm_progress_draw(pct);
+    hud_pct_draw(pct);
+    hud_bar(pct);
 }
 
 static uint16_t lm_text_r(uint16_t xr, uint16_t y, const char* s, uint16_t fg, uint16_t bg, uint8_t font)
@@ -10635,6 +11022,13 @@ static void lm_myinfo_load(void)
         snprintf(lm_my.call, sizeof(lm_my.call), "%s", rec.call);
         snprintf(lm_my.grid, sizeof(lm_my.grid), "%s", rec.grid);
     }
+}
+
+/* v161: operator callsign for the HUD boot / power-off screens (NULL -> nothing shown) */
+static const char* hud_callsign(void)
+{
+    lm_myinfo_load();
+    return (lm_my.call[0] != 0) ? lm_my.call : NULL;
 }
 
 static void lm_myinfo_store(void)

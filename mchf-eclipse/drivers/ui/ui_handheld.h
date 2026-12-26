@@ -97,28 +97,33 @@ void UiModern_ToggleTileMenu(void);
 bool UiModern_KeyBW(void);          /* physical BW key (G4): open/toggle the BW (+SIDETONE in CW) window */
 bool UiModern_KeyDSP(void);         /* physical DSP key (G2): open/toggle the DSP window (NR/A-NOTCH/NOTCH/PEAK) */
 bool UiModern_PowerKey(void);       /* v156: physical power key (G3, short press): open/toggle the TX power popup on the modern main screen */
-/* v159: modern boot/splash screen (drawn at power-up, ui_driver.c UiDriver_StartUpScreen*):
-   dark slate background, rounded card with the device name, the MODERN UI version pill, the
-   progress bar and the licence footer. UiModern_BootInit() paints the static screen and returns
-   the first y of the message area; UiModern_BootLog() writes one (possibly multi-line) message
-   there and returns the next y; UiModern_BootProgress() draws the bar + percentage (0..100);
+/* v159: modern boot/splash screen (drawn at power-up, ui_driver.c UiDriver_StartUpScreen*);
+   v161: HUD "neon target" look shared with the power-off screen - radial blue gradient with
+   grid / rings / hexagon, top bar with antenna + battery icons, "mcHF QRP", "TRANSCEIVER",
+   the operator callsign from MY INFO, percentage + glowing pill progress bar, message area,
+   footer "UHSDR 3.3.0 <dot> MODERN vNNN <dot> GNU GPLv3" + repo.
+   UiModern_BootInit() paints the static screen and returns the first y of the message area;
+   UiModern_BootCallsign() adds "DE <CALL>" (call it once the config is loaded, start of
+   UiDriver_StartUpScreenFinish); UiModern_BootLog() writes one (possibly multi-line) message
+   and returns the next y; UiModern_BootProgress() draws the bar + percentage (0..100);
    UiModern_BootBanner() replaces the bar area with the red "boot delay" banner. */
 uint16_t UiModern_BootInit(void);
+void UiModern_BootCallsign(void);
 uint16_t UiModern_BootLog(uint16_t y, const char* txt, bool error);
 void UiModern_BootProgress(int pct);
 void UiModern_BootBanner(const char* txt);
-/* v160: modern POWER-OFF screen (shown while the settings are saved at power down): same
-   slate card as the boot screen, "Powering off" title, "73 - see you soon" line, a status
-   pill ("SAVING TO FLASH..." / "SETTINGS SAVED" / "SAVE FAILED" / "NOT SAVING SETTINGS") and
-   the footer. UiModern_PowerOffScreen(saving) paints the screen; UiModern_PowerOffStatus()
-   updates just the status pill. Kinds: */
+/* v160/v161: modern POWER-OFF screen (shown while the settings are saved at power down):
+   same HUD look as the boot screen, "Powering off" title, "73 DE <CALL>" (or "73 <dot> SEE
+   YOU SOON"), a status line ("SAVING TO FLASH..." / "SETTINGS SAVED" / "SAVE FAILED" /
+   "NOT SAVING SETTINGS") and the footer. UiModern_PowerOffScreen(saving) paints the screen;
+   UiModern_PowerOffStatus() updates just the status line. Kinds: */
 #define UI_PWROFF_BUSY  0       /* amber  */
 #define UI_PWROFF_OK    1       /* green  */
 #define UI_PWROFF_ERR   2       /* red    */
 #define UI_PWROFF_INFO  3       /* cyan   */
 void UiModern_PowerOffScreen(bool saving);
 void UiModern_PowerOffStatus(int kind, const char* txt);
-void UiModern_PowerOffProgress(int pct);        /* save progress 0..100 (bar + percentage)
+void UiModern_PowerOffProgress(int pct);        /* save progress 0..100 (bar + percentage) */
 /* a small encoder (0..2) was rotated: show the "VOL 12" / "RFG 15" / "WPM 22" popup */
 void UiModern_EncoderTurned(uint8_t enc);
 /* VFO encoder while a window is open (called from the audio ISR): collects the detents, true = consumed */

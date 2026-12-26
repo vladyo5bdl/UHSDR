@@ -6916,17 +6916,17 @@ static void UiDriver_FirmwareVersionUpdateConfig(void)
 void UiDriver_StartUpScreenInit()
 {
 	UiLcdHy28_LcdClear(Black);
-	/* v159: modern boot screen (ui_handheld.c): slate-navy background, rounded card with the
-	   device name, the "MODERN UI <version>" pill, the progress bar and the licence footer.
-	   Returns the first row of the card's message area (boot errors / notices). */
+	/* v161: HUD boot screen (ui_handheld.c): radial blue gradient + grid/rings/hexagon, HUD
+	   top bar with antenna + battery icons, "mcHF QRP" / "TRANSCEIVER", callsign (added in
+	   StartUpScreenFinish), percentage + glowing progress bar and the footer with the MODERN
+	   version tag. Returns the first row of the message area (boot errors / notices). */
 	startUpScreen_nextLineY = UiModern_BootInit();
 	startUpError = false;
 	UiLcdHy28_BacklightEnable(true);
 }
 
-/* boot progress bar of the normal start-up hold (0..100 % in ~30 ms steps). Since v159 drawn
-   by the modern boot screen (UiModern_BootProgress: rounded track, cyan->green gradient fill,
-   percentage line above the bar instead of the old outlined bar with the % right of it). */
+/* boot progress bar of the normal start-up hold (0..100 % in ~30 ms steps). Since v161 drawn
+   by the HUD boot screen (UiModern_BootProgress: percentage line above a glowing pill bar). */
 static void UiDriver_StartUpProgressBar(uint16_t y, uint32_t duration_ms)
 {
 	(void)y;                                        /* fixed position on the modern boot screen */
@@ -6943,6 +6943,10 @@ void UiDriver_StartUpScreenFinish() {
 	const char* txp;
 	char   tx[100];
 	uint32_t hold_time;
+
+	/* v161: operator callsign ("DE <CALL>") from MY INFO on the HUD boot screen - the
+	   configuration is loaded by now (UiModern_BootInit ran before it) */
+	UiModern_BootCallsign();
 
 	bool osc_present_problem = osc->isPresent() == false;
 
@@ -6982,8 +6986,8 @@ void UiDriver_StartUpScreenFinish() {
 	if (UiDriver_FirmwareVersionCheck()) {
 		hold_time = 10000; // 10s
 		txp = "Firmware change detected!\nPlease review settings!";
-		/* v159: amber notice lines in the modern boot screen's message area */
-		startUpScreen_nextLineY = UiModern_BootLog((uint16_t)(startUpScreen_nextLineY + 10), txp, false);
+		/* v161: amber notice lines in the HUD boot screen's message area (next free line) */
+		startUpScreen_nextLineY = UiModern_BootLog(startUpScreen_nextLineY, txp, false);
 
 		UiDriver_FirmwareVersionUpdateConfig();
 	}
