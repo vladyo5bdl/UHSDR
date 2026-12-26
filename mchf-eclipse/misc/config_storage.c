@@ -307,6 +307,8 @@ uint16_t ConfigStorage_ReadVariable(uint16_t addr, uint16_t *value)
 uint16_t ConfigStorage_WriteVariable(uint16_t addr, uint16_t value)
 {
     HAL_StatusTypeDef status = HAL_ERROR;
+    /* v160: save progress (no-op unless the power-off screen installed a callback) */
+    UiConfiguration_SaveProgressTick();
     if(ts.configstore_in_use == CONFIGSTORE_IN_USE_I2C)
     {
         SerialEEPROM_UpdateVariable(addr, value);

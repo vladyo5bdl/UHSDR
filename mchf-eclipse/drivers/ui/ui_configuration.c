@@ -918,6 +918,55 @@ uint16_t UiConfiguration_WriteConfigEntries()
     return retval;
 }
 
+/* v160: save progress for the modern power-off screen (progress bar + percentage).
+   Every variable of the configuration is written through ConfigStorage_WriteVariable ->
+   UiWriteSettingEEPROM_*; UiConfiguration_SaveProgressTick() (called from there) counts them and
+   reports the percentage to the installed callback. */
+static void (*config_save_pct_cb)(int pct) = NULL;
+static uint16_t config_save_total = 0;
+static uint16_t config_save_done = 0;
+static int      config_save_last_pct = -1;
+
+void UiConfiguration_SetSaveProgress(void (*cb)(int pct), uint16_t total_writes)
+{
+    config_save_pct_cb = cb;
+    config_save_total = (cb != NULL) ? total_writes : 0;
+    config_save_done = 0;
+    config_save_last_pct = -1;
+}
+
+void UiConfiguration_SaveProgressTick(void)
+{
+    if (config_save_total == 0) return;
+    config_save_done++;
+    int pct = (int)(((uint32_t)config_save_done * 100u) / (uint32_t)config_save_total);
+    if (pct > 100) pct = 100;
+    if (pct != config_save_last_pct) {
+        config_save_last_pct = pct;
+        if (config_save_pct_cb != NULL) config_save_pct_cb(pct);
+    }
+}
+
+/* number of ConfigStorage_WriteVariable calls UiConfiguration_SaveEepromValues() performs:
+   structure mirrors the save (current band/mode, band memories of both VFOs, the config entry
+   table, transverter offsets, filter path map) */
+uint16_t UiConfiguration_CountSaveWrites(void)
+{
+    uint16_t n = 0;
+    if (RadioManagement_IsGenericBand(ts.band) == false && ts.cat_band_index == 255 && !UiDriver_IsAuxTuning()) {
+        n += 3;                                                 /* band/mode + frequency hi/lo */
+    }
+    n += (uint16_t)(MAX_BANDS * 2 * 3);                         /* per band & VFO: mode + freq hi/lo */
+    for (int idx = 0; ConfigEntryInfo[idx].typeId != ConfigEntry_Stop; idx++) {
+        const uint8_t t = ConfigEntryInfo[idx].typeId & ConfigEntry_TypeMask;
+        n += (t == ConfigEntry_Int32) ? 2 : 1;                  /* Int32 writes hi + lo */
+    }
+    n += 2;                                                     /* xverter offset */
+    n += 2;                                                     /* xverter offset tx */
+    n += (uint16_t)(FILTER_MODE_MAX * FILTER_PATH_MEM_MAX);     /* filter path memory map */
+    return n;
+}
+
 /**
  *
  * @param load_default shall we load defaults instead of the value from storage? true -> do it

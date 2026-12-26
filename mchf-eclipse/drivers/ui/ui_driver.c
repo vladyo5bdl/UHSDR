@@ -5843,40 +5843,43 @@ static bool UiDriver_SaveConfiguration()
 	/* and copy it into the hardware RTC (if present) so the clock keeps running while off */
 	UiSwClock_SyncRtc();
 
-	const uint16_t scope_middle_y = sd.Slayout->full.h/2+sd.Slayout->full.y;
-
 	const char* txp;
-	uint16_t txc;
+	int kind = UI_PWROFF_BUSY;
 
+	/* v160: modern power-off screen: the status pill shows what is happening (was blue-on-black
+	   "Saving settings to Flash Memory" / "Saving settings finished" text lines) */
 	switch (ts.configstore_in_use)
 	{
 	case CONFIGSTORE_IN_USE_FLASH:
-		txp = "Saving settings to Flash Memory";
+		txp = "SAVING TO FLASH...";
 		break;
 	case CONFIGSTORE_IN_USE_I2C:
-		txp = "Saving settings to I2C EEPROM";
+		txp = "SAVING TO EEPROM...";
 		break;
 	default:
-		txp = "Detected problems: Not saving";
+		txp = "NOT SAVING (ERROR)";
+		kind = UI_PWROFF_ERR;
 		savedConfiguration = false;
 	}
-	UiLcdHy28_PrintTextCentered(sd.Slayout->full.x, scope_middle_y-6, sd.Slayout->full.w,txp,Blue,Black,0);
+	UiModern_PowerOffStatus(kind, txp);
 
 	if (savedConfiguration)
 	{
+		/* v160: progress bar + percentage on the power-off screen: the progress callback is
+		   called by ConfigStorage_WriteVariable for every variable written by the save */
+		UiConfiguration_SetSaveProgress(UiModern_PowerOffProgress, UiConfiguration_CountSaveWrites());
 		// save settings
 		if (UiConfiguration_SaveEepromValues() == 0)
 		{
-			txp = "Saving settings finished";
-			txc = Green;
+			UiModern_PowerOffProgress(100);
+			UiModern_PowerOffStatus(UI_PWROFF_OK, "SETTINGS SAVED");
 		}
 		else
 		{
-			txp = "Saving settings failed";
-			txc = Red;
+			UiModern_PowerOffStatus(UI_PWROFF_ERR, "SAVE FAILED");
 			savedConfiguration = false;
 		}
-		UiLcdHy28_PrintTextCentered(sd.Slayout->full.x, scope_middle_y+6, sd.Slayout->full.w,txp,txc,Black,0);
+		UiConfiguration_SetSaveProgress(NULL, 0);
 	}
 	return savedConfiguration;
 }
@@ -5887,7 +5890,6 @@ static bool UiDriver_SaveConfiguration()
  */
 static void UiDriver_PowerDownCleanup(bool saveConfiguration)
 {
-	const char* txp;
 	// Power off all - high to disable main regulator
 
 	ts.powering_down = 1;   // indicate that we should be powering down
@@ -5901,38 +5903,16 @@ static void UiDriver_PowerDownCleanup(bool saveConfiguration)
 	// hardware based mute
 	Codec_MuteDAC(true);  // mute audio when powering down
 
-	txp = " ";
-#ifndef SDR_AMBER_480_320
-	UiLcdHy28_PrintTextCentered(60,148,240,txp,Blue2,Black,0);
-	UiLcdHy28_PrintTextCentered(60,156,240,"Powering off...",Blue2,Black,0);
-	UiLcdHy28_PrintTextCentered(60,168,240,txp,Blue2,Black,0);
-#else
-	UiLcdHy28_PrintTextCentered(120,148,240,txp,Blue2,Black,0);
-	UiLcdHy28_PrintTextCentered(120,156,240,"Powering off...",Blue2,Black,0);
-	UiLcdHy28_PrintTextCentered(120,168,240,txp,Blue2,Black,0);
-#endif
+	/* v160: modern power-off screen (ui_handheld.c): slate card, "Powering off", "73 - see you
+	   soon", status pill (SAVING TO FLASH... -> SETTINGS SAVED / SAVE FAILED / NOT SAVING) and
+	   the save progress bar + percentage (filled during UiDriver_SaveConfiguration) */
+	UiModern_PowerOffScreen(saveConfiguration);
 
 	if (saveConfiguration)
 	{
+		/* saves the settings (and fills the progress bar); the old duplicate
+		   UiConfiguration_SaveEepromValues() call here is gone (it wrote everything twice) */
 		UiDriver_SaveConfiguration();
-	}
-	else
-	{
-#ifndef SDR_AMBER_480_320
-	#ifndef OVI40_MOD_480_320
-		UiLcdHy28_PrintTextCentered(60,176,260,"...without saving settings...",Blue,Black,0);
-	#else
-		UiLcdHy28_PrintTextCentered(110,176,260,"...without saving settings...",Blue,Black,0);
-	#endif
-#else
-		UiLcdHy28_PrintTextCentered(110,176,260,"...without saving settings...",Blue,Black,0);
-#endif
-	}
-
-
-	if(saveConfiguration)
-	{
-		UiConfiguration_SaveEepromValues();     // save EEPROM values
 	}
 
 	HAL_Delay(3000);

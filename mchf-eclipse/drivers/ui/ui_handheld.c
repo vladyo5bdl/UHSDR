@@ -5011,8 +5011,9 @@ uint16_t UiModern_BootLog(uint16_t y, const char* txt, bool error)
 }
 
 /* progress bar (0..100): rounded track + cyan -> green gradient fill and the percentage line
-   above it; the bar is written in ONE bulk window per step (no flicker at 100 steps / 3 s) */
-void UiModern_BootProgress(int pct)
+   above it; the bar is written in ONE bulk window per step (no flicker at 100 steps / 3 s).
+   Shared by the boot screen (v159) and the power-off save progress (v160). */
+static void lm_progress_draw(int pct)
 {
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
@@ -5040,6 +5041,11 @@ void UiModern_BootProgress(int pct)
     hh_end();
 }
 
+void UiModern_BootProgress(int pct)
+{
+    lm_progress_draw(pct);
+}
+
 /* red "boot delay" banner in the bar area (when errors/warnings were logged) */
 void UiModern_BootBanner(const char* txt)
 {
@@ -5047,6 +5053,61 @@ void UiModern_BootBanner(const char* txt)
     lm_fill(BOOT_CARD_X + 2, (uint16_t)(BOOT_PCT_Y - 2), BOOT_CARD_W - 4, 36, LM_COL_CARD);
     lm_round_panel(40, (uint16_t)(BOOT_PCT_Y + 4), 240, 20, 10, LM_COL_RED, LM_COL_TXBG, LM_COL_CARD);
     lm_text_c(40, (uint16_t)(BOOT_PCT_Y + 10), 240, txt, LM_COL_TEXT, LM_COL_TXBG, HH_F_TINY);
+}
+
+/* =====================================================================================
+ **   v160: MODERN POWER-OFF SCREEN (drawn by UiDriver_PowerDownCleanup while the settings
+ **   are saved, replaces the old blue-on-black "Powering off... / Saving settings to Flash
+ **   Memory / Saving settings finished" text lines). Same slate card geometry as the boot
+ **   screen: title "Powering off" (16x24), amber "7 3 - S E E  Y O U  S O O N" line, the
+ **   status pill (amber SAVING -> green SETTINGS SAVED / red SAVE FAILED / cyan NOT SAVING)
+ **   and the UHSDR / licence / repo footer.
+ ** ===================================================================================== */
+void UiModern_PowerOffStatus(int kind, const char* txt)
+{
+    uint16_t fg = LM_COL_VALUE;
+    switch (kind) {
+    case UI_PWROFF_OK:   fg = LM_COL_GREEN; break;
+    case UI_PWROFF_ERR:  fg = LM_COL_RED;   break;
+    case UI_PWROFF_INFO: fg = LM_COL_CYAN;  break;
+    default:             fg = LM_COL_VALUE; break;
+    }
+    /* same pill slot as the boot screen's version pill: border + fill + centred 8x12 text */
+    lm_round_panel(BOOT_PILL_X, BOOT_PILL_Y, BOOT_PILL_W, BOOT_PILL_H, 12, LM_COL_BTNBRD, LM_COL_TITLE, LM_COL_CARD);
+    if (txt != NULL) {
+        lm_text_c(BOOT_PILL_X, (uint16_t)(BOOT_PILL_Y + 6), BOOT_PILL_W, txt, fg, LM_COL_TITLE, HH_F_SMALL);
+    }
+}
+
+void UiModern_PowerOffScreen(bool saving)
+{
+    uint32_t clr = 0;
+    const char* fw = UiMenu_GetSystemInfo(&clr, INFO_FW_VERSION);
+    char line[64];
+
+    lm_fill(0, 0, BOOT_W, BOOT_H, LM_COL_BG);
+    lm_round_panel(BOOT_CARD_X, BOOT_CARD_Y, BOOT_CARD_W, BOOT_CARD_H, 12, LM_COL_CARDBRD, LM_COL_CARD, LM_COL_BG);
+    lm_text_c(0, BOOT_TITLE_Y, BOOT_W, "Powering off", LM_COL_TEXT, LM_COL_CARD, HH_F_BIG);
+    lm_text_c(0, BOOT_SUB_Y, BOOT_W, "7 3   -   S E E   Y O U   S O O N", LM_COL_VALUE, LM_COL_CARD, HH_F_TINY);
+
+    snprintf(line, sizeof(line), "UHSDR %s   %s", fw, UHSDR_LICENCE);
+    lm_text_c(0, 212, BOOT_W, line, LM_COL_DIMTXT, LM_COL_BG, HH_F_TINY);
+    lm_text_c(0, 223, BOOT_W, UHSDR_REPO, LM_COL_DIMTXT, LM_COL_BG, HH_F_TINY);
+
+    /* saving: the status pill is painted right away by UiDriver_SaveConfiguration
+       ("SAVING TO FLASH..." / "SAVING TO EEPROM..."); not saving: the info text is final */
+    if (!saving) {
+        UiModern_PowerOffStatus(UI_PWROFF_INFO, "NOT SAVING SETTINGS");
+    }
+    lm_progress_draw(0);
+}
+
+/* v160: save progress (0..100) called by UiConfiguration_SaveEepromValues through the progress
+   callback installed by UiDriver_SaveConfiguration: fills the same rounded gradient bar as the
+   boot screen, with the percentage above it */
+void UiModern_PowerOffProgress(int pct)
+{
+    lm_progress_draw(pct);
 }
 
 static uint16_t lm_text_r(uint16_t xr, uint16_t y, const char* s, uint16_t fg, uint16_t bg, uint8_t font)

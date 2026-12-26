@@ -107,6 +107,18 @@ uint16_t UiModern_BootInit(void);
 uint16_t UiModern_BootLog(uint16_t y, const char* txt, bool error);
 void UiModern_BootProgress(int pct);
 void UiModern_BootBanner(const char* txt);
+/* v160: modern POWER-OFF screen (shown while the settings are saved at power down): same
+   slate card as the boot screen, "Powering off" title, "73 - see you soon" line, a status
+   pill ("SAVING TO FLASH..." / "SETTINGS SAVED" / "SAVE FAILED" / "NOT SAVING SETTINGS") and
+   the footer. UiModern_PowerOffScreen(saving) paints the screen; UiModern_PowerOffStatus()
+   updates just the status pill. Kinds: */
+#define UI_PWROFF_BUSY  0       /* amber  */
+#define UI_PWROFF_OK    1       /* green  */
+#define UI_PWROFF_ERR   2       /* red    */
+#define UI_PWROFF_INFO  3       /* cyan   */
+void UiModern_PowerOffScreen(bool saving);
+void UiModern_PowerOffStatus(int kind, const char* txt);
+void UiModern_PowerOffProgress(int pct);        /* save progress 0..100 (bar + percentage)
 /* a small encoder (0..2) was rotated: show the "VOL 12" / "RFG 15" / "WPM 22" popup */
 void UiModern_EncoderTurned(uint8_t enc);
 /* VFO encoder while a window is open (called from the audio ISR): collects the detents, true = consumed */

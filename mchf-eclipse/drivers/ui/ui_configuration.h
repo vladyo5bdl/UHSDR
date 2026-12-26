@@ -47,6 +47,14 @@ const ConfigEntryDescriptor* UiConfiguration_GetEntry(uint16_t id);
 
 void        UiConfiguration_LoadEepromValues(bool load_freq_mode_defaults, bool load_eeprom_defaults);
 uint16_t    UiConfiguration_SaveEepromValues(void);
+/* v160: save progress for the modern power-off screen (progress bar + percentage):
+   UiConfiguration_CountSaveWrites() = number of variable writes a full save performs;
+   UiConfiguration_SetSaveProgress(cb, total) installs the callback (0..100, called whenever the
+   percentage advances; cb == NULL removes it). UiConfiguration_SaveProgressTick() is called by
+   ConfigStorage_WriteVariable for every written variable. */
+uint16_t    UiConfiguration_CountSaveWrites(void);
+void        UiConfiguration_SetSaveProgress(void (*cb)(int pct), uint16_t total_writes);
+void        UiConfiguration_SaveProgressTick(void);
 void		UiConfiguration_UpdateMacroCap(void);
 
 // Configuration Value Definitions Follow
