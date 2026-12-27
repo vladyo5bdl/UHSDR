@@ -103,8 +103,9 @@ bool UiModern_PowerKey(void);       /* v156: physical power key (G3, short press
    the operator callsign from MY INFO, percentage + glowing pill progress bar, message area,
    footer "UHSDR 3.3.0 <dot> MODERN vNNN <dot> GNU GPLv3" + repo.
    UiModern_BootInit() paints the static screen and returns the first y of the message area;
-   UiModern_BootCallsign() adds "DE <CALL>" (call it once the config is loaded, start of
-   UiDriver_StartUpScreenFinish); UiModern_BootLog() writes one (possibly multi-line) message
+   UiModern_BootCallsign() adds the operator callsign from MY INFO (v162: just the call, no
+   "DE " prefix; call it once the config is loaded, start of UiDriver_StartUpScreenFinish);
+   UiModern_BootLog() writes one (possibly multi-line) message
    and returns the next y; UiModern_BootProgress() draws the bar + percentage (0..100);
    UiModern_BootBanner() replaces the bar area with the red "boot delay" banner. */
 uint16_t UiModern_BootInit(void);

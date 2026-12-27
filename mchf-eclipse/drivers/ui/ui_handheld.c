@@ -4960,8 +4960,8 @@ static uint16_t lm_text_c(uint16_t x, uint16_t y, uint16_t w, const char* s, uin
 #define HUD_FOOT1_Y       202
 #define HUD_FOOT2_Y       217
 
-#define HUD_COL_BGC       HH_RGB565(34, 88, 162)    /* radial gradient centre */
-#define HUD_COL_BGE       HH_RGB565(7, 14, 34)      /* radial gradient edge */
+#define HUD_COL_BGC       HH_RGB565(22, 58, 110)    /* radial gradient centre (v162: calmer, darker blue) */
+#define HUD_COL_BGE       HH_RGB565(5, 10, 24)      /* radial gradient edge */
 #define HUD_COL_GRID      HH_RGB565(84, 140, 214)
 #define HUD_COL_RING      HH_RGB565(104, 170, 244)
 #define HUD_COL_LINE      HH_RGB565(120, 180, 246)
@@ -4996,15 +4996,15 @@ static uint16_t hud_bg_px(int x, int y)
     int t = (int)((r2 * 380) >> 16);                /* 0 centre .. 256 far corner */
     if (t > 256) t = 256;
     uint16_t c = hh_lerp565(HUD_COL_BGC, HUD_COL_BGE, t);
-    if ((x % 20) == 0 || ((y + 16) % 20) == 0) c = hh_lerp565(c, HUD_COL_GRID, 30);
-    if (r2 >= 5964 && r2 <= 6204) c = hh_lerp565(c, HUD_COL_RING, 62);        /* r = 78 */
-    else if (r2 >= 11514 && r2 <= 11814) c = hh_lerp565(c, HUD_COL_RING, 36); /* r = 108 */
+    if ((x % 20) == 0 || ((y + 16) % 20) == 0) c = hh_lerp565(c, HUD_COL_GRID, 26);
+    if (r2 >= 5964 && r2 <= 6204) c = hh_lerp565(c, HUD_COL_RING, 54);        /* r = 78 */
+    else if (r2 >= 11514 && r2 <= 11814) c = hh_lerp565(c, HUD_COL_RING, 32); /* r = 108 */
     else if (r2 >= 18924 && r2 <= 19164) c = hh_lerp565(c, HUD_COL_RING, 20); /* r = 138 */
     {   /* hexagon: vertices left / right at +-146 px (rho = distance to the hex outline) */
         const int rho1 = ax + ((ay * 592) >> 10);
         const int rho2 = (ay * 1182) >> 10;
         const int rho = (rho1 > rho2) ? rho1 : rho2;
-        if (rho >= 144 && rho <= 148) c = hh_lerp565(c, HUD_COL_RING, 24);
+        if (rho >= 144 && rho <= 148) c = hh_lerp565(c, HUD_COL_RING, 20);
     }
     return c;
 }
@@ -5307,16 +5307,15 @@ uint16_t UiModern_BootInit(void)
     return HUD_LOG_Y;
 }
 
-/* v161: operator callsign from MY INFO ("DE <CALL>", amber) on the boot screen. Called at
-   the start of UiDriver_StartUpScreenFinish: the configuration (ts.modern_myinfo) is loaded
-   only after UiModern_BootInit ran. Draws nothing when no callsign is configured. */
+/* v161: operator callsign from MY INFO (amber) on the boot screen; v162: just the callsign
+   ("YO5BDL"), the "DE " prefix was dropped at the operator's request. Called at the start of
+   UiDriver_StartUpScreenFinish: the configuration (ts.modern_myinfo) is loaded only after
+   UiModern_BootInit ran. Draws nothing when no callsign is configured. */
 void UiModern_BootCallsign(void)
 {
     const char* call = hud_callsign();
     if (call == NULL || call[0] == 0) return;
-    char line[24];
-    snprintf(line, sizeof(line), "DE %s", call);
-    hud_text_c(HUD_CX, HUD_CALL_Y, line, HUD_COL_AMBER, HUD_F_SMALL);
+    hud_text_c(HUD_CX, HUD_CALL_Y, call, HUD_COL_AMBER, HUD_F_SMALL);
 }
 
 /* one or more message lines ('\n' separated) in the message area under the progress bar:
