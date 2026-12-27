@@ -4960,21 +4960,21 @@ static uint16_t lm_text_c(uint16_t x, uint16_t y, uint16_t w, const char* s, uin
 #define HUD_FOOT1_Y       202
 #define HUD_FOOT2_Y       217
 
-#define HUD_COL_BGC       HH_RGB565(22, 58, 110)    /* radial gradient centre (v162: calmer, darker blue) */
-#define HUD_COL_BGE       HH_RGB565(5, 10, 24)      /* radial gradient edge */
-#define HUD_COL_GRID      HH_RGB565(84, 140, 214)
-#define HUD_COL_RING      HH_RGB565(104, 170, 244)
-#define HUD_COL_LINE      HH_RGB565(120, 180, 246)
+#define HUD_COL_BGC       HH_RGB565(24, 33, 52)     /* radial gradient centre (v163: dark slate like the v159/v160 screens) */
+#define HUD_COL_BGE       HH_RGB565(11, 16, 28)     /* radial gradient edge */
+#define HUD_COL_GRID      HH_RGB565(70, 92, 128)
+#define HUD_COL_RING      HH_RGB565(84, 110, 150)
+#define HUD_COL_LINE      HH_RGB565(128, 166, 214)
 #define HUD_COL_TITLE     HH_RGB565(240, 247, 255)
-#define HUD_COL_SUB       HH_RGB565(160, 208, 250)
-#define HUD_COL_FOOT      HH_RGB565(176, 214, 252)
+#define HUD_COL_SUB       HH_RGB565(152, 180, 212)
+#define HUD_COL_FOOT      HH_RGB565(152, 180, 212)
 #define HUD_COL_PCT       HH_RGB565(232, 244, 255)
 #define HUD_COL_AMBER     HH_RGB565(255, 198, 96)
 #define HUD_COL_RED       HH_RGB565(255, 112, 98)
 #define HUD_COL_GREEN     HH_RGB565(124, 232, 144)
 #define HUD_COL_CYAN      HH_RGB565(124, 218, 252)
-#define HUD_COL_GLOW      HH_RGB565(72, 172, 255)
-#define HUD_COL_BORDER    HH_RGB565(132, 206, 255)
+#define HUD_COL_GLOW      HH_RGB565(64, 150, 230)
+#define HUD_COL_BORDER    HH_RGB565(120, 190, 240)
 #define HUD_COL_TRACK     HH_RGB565(12, 30, 66)
 #define HUD_COL_FILL_A    HH_RGB565(28, 108, 208)
 #define HUD_COL_FILL_B    HH_RGB565(104, 222, 255)
@@ -4996,15 +4996,15 @@ static uint16_t hud_bg_px(int x, int y)
     int t = (int)((r2 * 380) >> 16);                /* 0 centre .. 256 far corner */
     if (t > 256) t = 256;
     uint16_t c = hh_lerp565(HUD_COL_BGC, HUD_COL_BGE, t);
-    if ((x % 20) == 0 || ((y + 16) % 20) == 0) c = hh_lerp565(c, HUD_COL_GRID, 26);
-    if (r2 >= 5964 && r2 <= 6204) c = hh_lerp565(c, HUD_COL_RING, 54);        /* r = 78 */
-    else if (r2 >= 11514 && r2 <= 11814) c = hh_lerp565(c, HUD_COL_RING, 32); /* r = 108 */
+    if ((x % 20) == 0 || ((y + 16) % 20) == 0) c = hh_lerp565(c, HUD_COL_GRID, 30);
+    if (r2 >= 5964 && r2 <= 6204) c = hh_lerp565(c, HUD_COL_RING, 64);        /* r = 78 */
+    else if (r2 >= 11514 && r2 <= 11814) c = hh_lerp565(c, HUD_COL_RING, 40); /* r = 108 */
     else if (r2 >= 18924 && r2 <= 19164) c = hh_lerp565(c, HUD_COL_RING, 20); /* r = 138 */
     {   /* hexagon: vertices left / right at +-146 px (rho = distance to the hex outline) */
         const int rho1 = ax + ((ay * 592) >> 10);
         const int rho2 = (ay * 1182) >> 10;
         const int rho = (rho1 > rho2) ? rho1 : rho2;
-        if (rho >= 144 && rho <= 148) c = hh_lerp565(c, HUD_COL_RING, 20);
+        if (rho >= 144 && rho <= 148) c = hh_lerp565(c, HUD_COL_RING, 24);
     }
     return c;
 }
