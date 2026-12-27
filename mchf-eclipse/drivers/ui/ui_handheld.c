@@ -5308,9 +5308,9 @@ uint16_t UiModern_BootInit(void)
 }
 
 /* v161: operator callsign from MY INFO (amber) on the boot screen; v162: just the callsign
-   ("YO5BDL"), the "DE " prefix was dropped at the operator's request. Called at the start of
-   UiDriver_StartUpScreenFinish: the configuration (ts.modern_myinfo) is loaded only after
-   UiModern_BootInit ran. Draws nothing when no callsign is configured. */
+   (no "DE " prefix). Called at the start of UiDriver_StartUpScreenFinish: the configuration
+   (ts.modern_myinfo) is loaded only after UiModern_BootInit ran. Draws nothing when no
+   callsign is configured. */
 void UiModern_BootCallsign(void)
 {
     const char* call = hud_callsign();
@@ -9397,7 +9397,7 @@ static bool lm_mode_is_current(uint8_t kind)
 }
 
 /* ---------------------------------------------------------------- band plan (v145)
-   Mode <-> frequency segment linkage on every ham band (IARU R1 practice, YO5BDL):
+   Mode <-> frequency segment linkage on every ham band (IARU R1 practice):
    - choosing a mode (chooser page, band+mode page, long press on the mode pill = cycle) jumps
      the dial into that mode's segment of the current band when it is outside it: CW -> CW
      segment, USB/LSB -> phone segment; already inside the segment = frequency untouched;
