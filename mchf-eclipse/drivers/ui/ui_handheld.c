@@ -4500,14 +4500,16 @@ static bool lm_style_blue(void)
    DSP/AFG/RFG/WPM are GONE - their functions moved to the physical keys and encoders with
    on-screen popups - so the title band and the spectrum area start right under the frequency
    row at y=69 and the freed 33 px went to the scope and the waterfall):
-   title band 69..80, spectrum 81..210 in the slate-navy style (dual: scope 62 px 81..142,
-   ruler 14 px 143..156, waterfall 54 px 157..210; single view 116 px + ruler at the bottom,
-   bottom follows the actual button row 212..235). */
+   title band 69..80, spectrum 81..210 in the slate-navy style (v174: dual view scope 52 px
+   81..132, ruler 14 px 133..146, waterfall 64 px 147..210 - the operator asked for a slightly
+   smaller scope and a bigger waterfall, "putem mici un pic spectrum scope si sa marim un pic
+   waterfalul?"; it was 62 / 14 / 54; single view stays 116 px + ruler at the bottom, bottom
+   follows the actual button row 212..235). */
 #define LM_SPEC_TOP          69      /* title band top = right below the frequency underline (66..67) */
 static uint16_t lm_title_y(void)      { return LM_SPEC_TOP; }
 static uint16_t lm_spec_y(void)       { return (uint16_t)(LM_SPEC_TOP + LM_TITLE_H); }     /* 81 */
 static uint16_t lm_spec_bottom(void)  { return (uint16_t)(lm_btn_y() - 1); }   /* exclusive */
-static uint16_t lm_scope_dual_h(void) { return lm_style_blue() ? 62 : 58; }
+static uint16_t lm_scope_dual_h(void) { return lm_style_blue() ? 52 : 48; }   /* v174: was 62 / 58 */
 static uint16_t lm_chips_bottom(void) { return LM_SPEC_TOP; }  /* exclusive (no chip rows any more) */
 
 /* palette for the drawing functions: the slate-navy style palette when the modern style is ON
@@ -6705,6 +6707,7 @@ static struct {
     uint8_t  speed;
     uint8_t  lit;            /* 0..10 level-bar segments */
     uint16_t spd_x;          /* x where the speed number started when last drawn */
+    uint16_t tx_y;           /* v174: row of the decoded text line (the panel fills the waterfall box) */
     uint32_t lh;             /* v145/v146: FNV hash of the decoded text line (was 80 B of strings
                                 saved for the stack headroom; the overflow at v144 hit tcount under _ebss) */
 } lm_cwdec_drawn;
@@ -6739,7 +6742,9 @@ static void lm_draw_cwdec_panel(uint16_t y0, uint16_t h0)
 {
     const lm_cols_t* C = lm_cols_main();
     const uint16_t x = 6, w = LM_W - 12;
-    const uint16_t ph = LM_CWDEC_H;
+    /* v174: the card fills the whole waterfall box (the taller waterfall of v174 would leave a
+       dark band under a fixed 54 px card in CW with the decoder on) */
+    const uint16_t ph = (h0 >= LM_CWDEC_H) ? h0 : LM_CWDEC_H;
     const int lit = lm_cwdec_level();
     /* whole area first (covers the old waterfall / scope rows of that region) */
     hh_begin();
@@ -6768,14 +6773,18 @@ static void lm_draw_cwdec_panel(uint16_t y0, uint16_t h0)
         }
     }
     /* decoded text: dark inset box (like the photo) with ONE line in the 12x12 font
-       (v146; rows y0+15..y0+52, the 12 px line centred at y0+28) */
+       (v146; rows y0+15..y0+52, the 12 px line centred at y0+28; v174: the box and the line
+       follow the card height ph = the waterfall box: box ph-16 tall, line centred in it) */
+    const uint16_t box_h = (uint16_t)(ph - 16u);
+    const uint16_t tx_y = (uint16_t)(y0 + 15u + (box_h - 12u) / 2u);
     {
         char line[40];
         lm_cwdec_line(line);
-        lm_round_panel((uint16_t)(x + 4), (uint16_t)(y0 + 15), (uint16_t)(w - 8), 38, 4, C->sep, C->specbg, C->card);
-        lm_text_bold12(LM_CWDEC_TX, (uint16_t)(y0 + 28), line, C->value, C->specbg);   /* v148: amber/orange bold like the RTTY terminal */
+        lm_round_panel((uint16_t)(x + 4), (uint16_t)(y0 + 15), (uint16_t)(w - 8), box_h, 4, C->sep, C->specbg, C->card);
+        lm_text_bold12(LM_CWDEC_TX, tx_y, line, C->value, C->specbg);   /* v148: amber/orange bold like the RTTY terminal */
         lm_cwdec_drawn.lh = lm_cwdec_hash(line);
     }
+    lm_cwdec_drawn.tx_y = tx_y;
     lm_cwdec_drawn.valid = 1;
     lm_cwdec_drawn.y0 = y0;
     lm_cwdec_drawn.speed = (uint8_t)cw_decoder_config.speed;
@@ -6826,7 +6835,7 @@ static void lm_cwdec_refresh(uint16_t y0, uint16_t h0)
         lm_cwdec_line(line);
         const uint32_t hl = lm_cwdec_hash(line);
         if (hl != lm_cwdec_drawn.lh) {
-            lm_text_bold12(LM_CWDEC_TX, (uint16_t)(y0 + 28), line, C->value, C->specbg);
+            lm_text_bold12(LM_CWDEC_TX, lm_cwdec_drawn.tx_y, line, C->value, C->specbg);
             lm_cwdec_drawn.lh = hl;
         }
     }
