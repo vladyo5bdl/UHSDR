@@ -667,6 +667,48 @@ static uint32_t hh_display_freq(void)
     return hh_cw_corrected_freq(df.tune_new);
 }
 
+/* inverse of the above: the VFO dial value that makes the screen read `disp` in the current
+   mode (v172; the FREQ keypad and the band-plan jump target frequencies shown on screen) */
+static uint32_t hh_cw_dial_for_display(uint32_t disp)
+{
+    if (ts.dmod_mode == DEMOD_CW) {
+        switch (ts.cw_offset_mode) {
+        case CW_OFFSET_LSB_RX:
+        case CW_OFFSET_USB_RX:
+        case CW_OFFSET_AUTO_RX:
+            if (ts.cw_lsb) return disp + ts.cw_sidetone_freq;
+            return disp - ts.cw_sidetone_freq;
+        default:
+            break;
+        }
+    }
+    return disp;
+}
+
+/* frequency the band chooser shows for a band memory: the stored VFO dial in the memory's
+   stored mode, with the CW RX-offset display correction applied (v172: a 20m CW memory
+   stored at 14059.400 reads 14.060, not 14.059) */
+static uint32_t hh_band_mem_freq(uint32_t dial, uint8_t decod_mode, uint16_t band_mode)
+{
+    uint32_t f = dial;
+    if (decod_mode != DEMOD_CW) return f;
+    switch (ts.cw_offset_mode) {
+    case CW_OFFSET_LSB_RX:
+    case CW_OFFSET_USB_RX:
+    case CW_OFFSET_AUTO_RX: {
+        bool lsb = false;
+        const cw_sb_t sb = RadioManagement_CWConfigValueToModeEntry(ts.cw_offset_mode)->sideband_mode;
+        if (sb == CW_SB_LSB) lsb = true;
+        else if (sb == CW_SB_AUTO) lsb = (f <= USB_FREQ_THRESHOLD && band_mode != BAND_MODE_60);
+        f = lsb ? (f - ts.cw_sidetone_freq) : (f + ts.cw_sidetone_freq);
+        break;
+    }
+    default:
+        break;
+    }
+    return f;
+}
+
 /* modern frequency layout: 18x24 anti-aliased digit cells (ui_modern_freqfont.h), 3-digit
    groups separated by an 8 px gap that holds the dot, "MHz" (8x12) right after the digits */
 static uint8_t  hh_freq_n;                  /* digits shown */
@@ -3497,9 +3539,12 @@ static void hh_band_draw(void)
             const uint16_t tw = hh_text_width(bi->name, HH_F_MID);
             const uint16_t ty = (uint16_t)(y + (ch - 22) / 2);
             hh_text((uint16_t)(x + (HH_BAND_CELL_W - tw) / 2), ty, bi->name, fg, bg, HH_F_MID);
-            /* frequency stored in this band memory (what selecting the band will tune to) */
-            uint32_t f = vfo[get_active_vfo()].band[bi->band_mode].dial_value;
+            /* frequency stored in this band memory (what selecting the band will tune to),
+               shown as it will read on screen (CW RX-offset: VFO +/- sidetone, v172) */
+            const VfoReg* vr = &vfo[get_active_vfo()].band[bi->band_mode];
+            uint32_t f = vr->dial_value;
             if (f == 0 || f == 0xFFFFFFFFu) f = bi->tune;
+            f = hh_band_mem_freq(f, vr->decod_mode, bi->band_mode);
             char fb[12];
             hh_fmt_mhz(f, fb, sizeof(fb));
             const uint16_t fw = hh_text_width(fb, HH_F_TINY);
@@ -9806,7 +9851,11 @@ static void lm_plan_after_mode(uint8_t kind)
     const BandInfo* b = RadioManagement_GetBand(f);
     if (b == NULL || !RadioManagement_FreqIsInBand(b, tgt)) return;
     df.tune_new = tgt;
-    lm_plan_st.last_f = tgt;
+    /* v172: the plan targets (20m CW -> 14060.000) are frequencies the operator expects to
+       read on screen; in CW RX-offset modes the VFO sits one sidetone away, so the raw target
+       landed on screen as 14060.600 ("daca ii 14060 ii 14060 nu 14060.6") */
+    if (kind == LM_MODE_CWL || kind == LM_MODE_CWU) df.tune_new = hh_cw_dial_for_display(tgt);
+    lm_plan_st.last_f = df.tune_new;
     lm_plan_st.primed = 1;
 }
 
@@ -9922,8 +9971,10 @@ static void lm_band_draw(void)
             lm_round_panel(x, y, LM_BAND_CELL_W, bh, 4, brd, bg, C->bg);
             const uint16_t tw = lm_text_w(bi->name, HH_F_SMALL);
             lm_text((uint16_t)(x + (LM_BAND_CELL_W - tw) / 2), (uint16_t)(y + 3), bi->name, fg, bg, HH_F_SMALL);
-            uint32_t f = vfo[get_active_vfo()].band[bi->band_mode].dial_value;
+            const VfoReg* vr = &vfo[get_active_vfo()].band[bi->band_mode];
+            uint32_t f = vr->dial_value;
             if (f == 0 || f == 0xFFFFFFFFu) f = bi->tune;
+            f = hh_band_mem_freq(f, vr->decod_mode, bi->band_mode);   /* v172: CW RX-offset as shown */
             char fb[12];
             hh_fmt_mhz(f, fb, sizeof(fb));
             const uint16_t fw = lm_text_w(fb, HH_F_TINY);
@@ -10253,22 +10304,10 @@ static void lm_freq_activate(int r, int c, bool long_press, bool flash)
             b->band_mode != ts.band->band_mode) {
             UiDriver_SelectBand((uint8_t)b->band_mode);
         }
-        df.tune_new = f;
         /* CW RX-offset modes show the signal frequency = VFO +/- sidetone (hh_display_freq):
            compensate the VFO so the frequency typed is exactly what the screen shows
            (14010.000, not 14010.600) */
-        if (ts.dmod_mode == DEMOD_CW) {
-            switch (ts.cw_offset_mode) {
-            case CW_OFFSET_LSB_RX:
-            case CW_OFFSET_USB_RX:
-            case CW_OFFSET_AUTO_RX:
-                if (ts.cw_lsb) df.tune_new = f + ts.cw_sidetone_freq;
-                else df.tune_new = f - ts.cw_sidetone_freq;
-                break;
-            default:
-                break;
-            }
-        }
+        df.tune_new = hh_cw_dial_for_display(f);
         lm_band_close();
         return;
     }
