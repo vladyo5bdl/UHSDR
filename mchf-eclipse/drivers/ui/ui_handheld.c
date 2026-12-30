@@ -19411,7 +19411,7 @@ bool UiModern_EncoderPress(bool long_press)
  **   release. The steps are applied to the frequency shown on screen (VFO +/- sidetone in
  **   CW RX-offset modes, see UiDriver_CWDisplayOffset), so the display stays on the grid.
  ** ===================================================================================== */
-#define LM_SLIDE_W          22      /* width of the left/right touch strips */
+#define LM_SLIDE_W          56      /* width of the left/right touch strips (v166: 22 -> 56, easy to hit; taps still win) */
 #define LM_SLIDE_NOTCH      10      /* pixels of vertical finger travel per step */
 #define LM_SLIDE_DRAG_MIN   10      /* vertical movement that turns a press into a slide */
 #define LM_SLIDE_POLL       2u      /* poll every 2 ts.sysclock ticks = 20 ms */
