@@ -8754,12 +8754,15 @@ static bool lm_win_touch(int px, int py, bool long_press)
                      classic IN encoder (DIG / DIQ are lit amber: digital work on USB)
      TX              transmit enable / practice mode (TX OFF lit amber)
      AGC             WDSP AGC mode: VLONG / LONG / SLOW / MED / FAST / OFF
-     BRIGHT          LCD backlight level (100% .. OFF)
+     CW MSG          opens the CW keyer messages page (the same page as the tile menu CW MSG
+                     tile: 6 messages, encoder/tap to pick, press to send)
      WF NOISE        waterfall noise cleaning WEAK / MEDIUM / HARD
      SCOPE           spectrum view DUAL -> WFALL -> SCOPE -> WF 3D -> DUAL
 
    v168: SPLIT (already on the main screen / long press on the frequency row) and SWR SWEEP
    (reached from tile menu page 2) were removed - 10 cells in a 5 x 2 grid.
+   v169: BRIGHT removed and replaced by CW MSG (the operator's request; brightness stays in the
+   tile menu Display group).
    Layout: card 300 x 97 px over the spectrum area, 5 columns x 2 rows of 52 x 34 px cells
    (tiny label + 8x12 value). Tap a cell = action (the card stays open and updates); the popup
    stays on screen until the operator closes it (v168: no idle timeout): tap outside the card,
@@ -8777,7 +8780,7 @@ static bool lm_win_touch(int px, int py, bool long_press)
 #define LM_M2_H         (LM_M2_TH + 5 + LM_M2_ROWS * LM_M2_CH + (LM_M2_ROWS - 1) * LM_M2_RGAP + 5)     /* 97 */
 
 enum { LM_M2_RITM = 0, LM_M2_RITP, LM_M2_LOCK, LM_M2_TUNE, LM_M2_IN, LM_M2_TX,
-       LM_M2_AGC, LM_M2_BRIGHT, LM_M2_WFNOISE, LM_M2_SCOPE };
+       LM_M2_AGC, LM_M2_CWMSG, LM_M2_WFNOISE, LM_M2_SCOPE };
 
 static const char* const lm_m2_in_lab[TX_AUDIO_NUM] = { "MIC", "L>L", "L>R", "DIG", "DIQ" };
 static const char* const lm_m2_agc_lab[6] = { "VLONG", "LONG", "SLOW", "MED", "FAST", "OFF" };
@@ -8840,13 +8843,10 @@ static void lm_m2_cell_text(uint8_t i, const char** lab, char* val, size_t nv, b
         else snprintf(val, nv, "?");
         *lit = (agc_wdsp_conf.mode == 5);
         break;
-    case LM_M2_BRIGHT: {
-        const char* bl = UiDriver_BacklightBrightnessLabel();
-        while (*bl == ' ') bl++;
-        *lab = "BRIGHT";
-        snprintf(val, nv, "%s", bl);
+    case LM_M2_CWMSG:
+        *lab = "CW MSG";
+        snprintf(val, nv, "%s", "KEYER");
         break;
-    }
     case LM_M2_WFNOISE:
         *lab = "W.NOISE";                        /* 7 chars: fits the 52 px cell in the 8x8 font */
         snprintf(val, nv, "%s", (ts.waterfall.noise == WATERFALL_NOISE_WEAK) ? "WEAK" :
@@ -8974,9 +8974,10 @@ static void lm_m2_act(uint8_t i, bool long_press)
         AudioDriver_AgcWdsp_Set();
         ts.menu_var_changed = 1;
         break;
-    case LM_M2_BRIGHT:
-        UiDriver_BacklightBrightnessStep(long_press ? -1 : 1);
-        break;
+    case LM_M2_CWMSG:
+        lm_m2_close();                  /* popup closes (stops its carrier if any) */
+        lm_cwmsg_open();                /* CW keyer messages page, same as the tile menu tile */
+        return;
     case LM_M2_WFNOISE:
         ts.waterfall.noise = (uint8_t)((ts.waterfall.noise >= WATERFALL_NOISE_MAX) ? WATERFALL_NOISE_MIN : (ts.waterfall.noise + 1));
         ts.menu_var_changed = 1;
@@ -9451,7 +9452,7 @@ static bool lm_overlay_touch(int px, int py, bool long_press)
 {
     if (lovl.kind == LM_OVL_MENU2) {
         /* v167: MENU 2: a tap on a cell runs its action (card stays, values update); a tap
-           outside the card closes it; long press = alternative action on RIT (clear) / BRIGHT (down) */
+           outside the card closes it; long press = clear RIT on the RIT cells */
         const int hit = lm_m2_hit(px, py);
         if (hit >= 0) lm_m2_act((uint8_t)hit, long_press);
         else lm_m2_close();
@@ -9564,7 +9565,7 @@ bool UiModern_PowerKey(void)
 
 /* v167: physical MODE key (G1) LONG press - on the modern main screen it opens / toggles the
    MENU 2 quick operating popup (RIT, LOCK, TUNE, IN input source for digital work, TX, AGC,
-   BRIGHT, WF NOISE, SCOPE). The short press still opens the tile menu.
+   CW MSG, WF NOISE, SCOPE). The short press still opens the tile menu.
    Returns false when not on the modern main screen (classic / other pages keep their old
    "alternative demodulation mode" long-press action). */
 bool UiModern_KeyMenu2(void)
