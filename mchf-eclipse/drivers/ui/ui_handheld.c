@@ -4254,6 +4254,7 @@ typedef struct {
     uint8_t  freq_sp_seen;
     uint8_t  freq_vfo_seen;
     uint8_t  freq_tx_seen;          /* v155: TX state the frequency digits were drawn with (TX = red, RX = white) */
+    int16_t  rit_seen;              /* v167: ts.rit_value the frequency block labels were drawn with */
     uint16_t pill_w_seen;           /* mode pill width when the frequency row was last laid out */
     uint8_t  chip_lit;              /* chip shown as a solid amber pill (just tapped): 0 none, 1 BW, 2 AGC, 3 DSP */
     uint32_t chip_lit_tick;         /* ts.sysclock when it was lit (auto-off after ~2.5 s) */
@@ -6335,9 +6336,10 @@ static void lm_draw_freq_area(void)
     if (ml > 4) ml = 4;
     const uint16_t new_pill_w = (uint16_t)(ml * 8 + 12);
     const char* bname = lm_band_name();
-    char sig[64];
-    snprintf(sig, sizeof(sig), "%d|%lu|%lu|%u|%lu|%u|%s|%u", sp ? 1 : 0, (unsigned long)f, (unsigned long)txf,
-             (unsigned)is_vfo_b(), (unsigned long)step, (unsigned)new_pill_w, sp ? "" : bname, tx ? 1u : 0u);
+    const int16_t rit = ts.rit_value;                  /* v167: RIT offset shown instead of the band name */
+    char sig[72];
+    snprintf(sig, sizeof(sig), "%d|%lu|%lu|%u|%lu|%u|%s|%u|%d", sp ? 1 : 0, (unsigned long)f, (unsigned long)txf,
+             (unsigned)is_vfo_b(), (unsigned long)step, (unsigned)new_pill_w, sp ? "" : bname, tx ? 1u : 0u, (int)rit);
     if (strcmp(sig, lm.freq_sig) == 0) return;
     snprintf(lm.freq_sig, sizeof(lm.freq_sig), "%s", sig);
     const bool tx_changed = (tx != (lm.freq_tx_seen != 0));
@@ -6349,7 +6351,9 @@ static void lm_draw_freq_area(void)
     if (!sp) lm.pill_w_seen = new_pill_w;
     const uint8_t vfo = is_vfo_b() ? 1u : 0u;
     const bool vfo_changed = (vfo != lm.freq_vfo_seen);
-    const bool band_changed = (strcmp(bname, lm.band_seen) != 0);
+    const bool rit_changed = (rit != lm.rit_seen);
+    const bool band_changed = (strcmp(bname, lm.band_seen) != 0) || rit_changed;
+    lm.rit_seen = rit;
     lm.freq_sp_seen = sp ? 1 : 0;
     lm.freq_n_seen = (uint8_t)n;
     lm.freq_vfo_seen = vfo;
@@ -6371,15 +6375,26 @@ static void lm_draw_freq_area(void)
             chars[i] = (char)('0' + (int)((f / p10) % 10u));
         }
         chars[lm_freq_n] = 0;
-        /* left label column (x 0..45, rows 42..65): the VFO name on the first 12 px line and the
-           band name ("20m") on the second line, both 8x12 */
+        /* left label column (rows 42..65): the VFO name on the first 12 px line and the band
+           name ("20m") on the second line, both 8x12. v167: while RIT is active the second line
+           shows the RIT offset instead ("RIT+60", up to 8 chars = 64 px; the column is cleared
+           only up to the first frequency digit so the digits are never touched) */
+        char blab[12];
+        const uint16_t lbl_w = ((uint16_t)lm_freq_x[0] < 66u) ? (uint16_t)lm_freq_x[0] : 66u;
+        if (rit != 0) {
+            snprintf(blab, sizeof(blab), "RIT%+d", (int)rit * 20);
+            if (strlen(blab) * 8u + 2u > (uint32_t)lbl_w) snprintf(blab, sizeof(blab), "R%+d", (int)rit * 20);
+            if (strlen(blab) * 8u + 2u > (uint32_t)lbl_w && lbl_w > 2u) blab[(lbl_w - 2u) / 8u] = 0;
+        } else {
+            snprintf(blab, sizeof(blab), "%s", bname);
+        }
         if ((vfo_changed || band_changed) && !layout_changed) {
-            lm_fill(0, LM_FREQ_Y, 46, 24, C->bg);   /* clear the VFO/band label column only */
+            lm_fill(0, LM_FREQ_Y, lbl_w, 24, C->bg);   /* clear the VFO/band/RIT label column only */
             lm.mode_sig[0] = 0;                     /* pill layout may have been cleared by split before */
         }
         if (layout_changed || vfo_changed || band_changed) {
             lm_text(2, LM_FREQ_Y, vfo ? "VFO B" : "VFO A", C->label, C->bg, HH_F_SMALL);
-            if (bname[0] != 0) lm_text(2, (uint16_t)(LM_FREQ_Y + 13), bname, C->value, C->bg, HH_F_SMALL);
+            if (blab[0] != 0) lm_text(2, (uint16_t)(LM_FREQ_Y + 13), blab, (rit != 0) ? C->orange : C->value, C->bg, HH_F_SMALL);
             if (layout_changed && n < 10 && lm_mhz_x + 24 <= lm_pill_x) {
                 lm_text(lm_mhz_x, 50, "MHz", C->label, C->bg, HH_F_SMALL);
             }
@@ -8044,6 +8059,7 @@ static void lm_draw_buttons(bool force)
 #define LM_OVL_WIN    2
 #define LM_OVL_SWR    3
 #define LM_OVL_PWR    4      /* v154: TX power chooser popup (tap the PWR pill in the top bar) */
+#define LM_OVL_MENU2  5      /* v167: MENU 2 quick operating popup (long press MODE on the main screen) */
 #define LM_WIN_BW     1
 #define LM_WIN_DSP    2
 #define LM_WIN_NB     3      /* v141: NB popup (SSB pill): noise blanker on/off + level */
@@ -8090,11 +8106,16 @@ typedef struct {
     uint32_t sw_orig;              /* dial frequency before the sweep (restored at the end) */
     /* v154: TX power chooser popup (LM_OVL_PWR): ts.sysclock when it was opened (auto fade) */
     uint32_t pwr_tick;
+    /* v167: MENU 2 popup: idle timeout tick + TUNE carrier started from the popup (stopped when
+       the popup closes so the transmitter is never left on carrier) */
+    uint32_t m2_tick;
+    uint8_t  m2_tune_owned;
     /* VFO encoder detents collected in the audio ISR while a window is open */
     volatile int16_t pend_vfo;
     volatile uint8_t pend_dirty;
 } lm_ovl_t;
 static lm_ovl_t lovl;
+static void lm_m2_close(void);      /* v167: defined in the MENU 2 section (used by lm_win_open) */
 
 static bool lm_overlay_active(void)
 {
@@ -8236,7 +8257,7 @@ static void lm_encpop_update(uint8_t enc, bool force)
 static void lm_encpop_show(uint8_t enc)
 {
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
-    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR || lovl.kind == LM_OVL_PWR) return;     /* a modal popup owns the screen */
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR || lovl.kind == LM_OVL_PWR || lovl.kind == LM_OVL_MENU2) return;     /* a modal popup owns the screen */
     if (enc > 2) return;
     lovl.ep_tick = ts.sysclock;
     /* force = false: after a fade lovl.kind is NONE, so the first call still draws the full
@@ -8501,6 +8522,7 @@ static void lm_win_open(uint8_t kind)
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
     if (lovl.kind == LM_OVL_SWR) return;
     if (lovl.kind == LM_OVL_WIN && lovl.win_kind == kind) { lm_win_close(); return; }   /* same key = close */
+    if (lovl.kind == LM_OVL_MENU2) lm_m2_close();       /* v167: MENU 2 closes (and stops its carrier) */
     /* (re)draw the spectrum underneath first when switching between the two windows or when an
        encoder popup / the v154 power chooser was up: the old popup/window may reach outside the
        new window's rectangle */
@@ -8715,6 +8737,282 @@ static bool lm_win_touch(int px, int py, bool long_press)
     return true;
 }
 
+/* ---------------------------------------------------- MENU 2 quick operating popup (v167)
+
+   Operator's idea: a second menu in popup style, opened with a LONG PRESS of the physical
+   MODE key (G1) on the modern main screen (short press still opens the tile menu). It holds
+   the "essential operating" controls that are otherwise missing or buried in the tile menu:
+
+     RIT - / RIT +   RIT offset in 20 Hz steps (the RIT encoder is assigned to WPM on the
+                     modern screen); the title shows the RIT offset ("MENU 2  RIT +60Hz"), a
+                     long press on either cell clears RIT, and while the popup is open the VFO
+                     knob / any encoder adjust RIT too; on the main screen the frequency block
+                     shows "RIT+60" instead of the band name while RIT is active
+     LOCK            frequency lock (protects the dial from accidental touches)
+     TUNE            tune carrier on/off (a carrier started here is stopped when the popup
+                     closes; the idle timeout is suspended while it runs)
+     IN              TX input source: MIC -> L>L -> L>R -> DIG -> DIQ, the same cycle as the
+                     classic IN encoder (DIG / DIQ are lit amber: digital work on USB)
+     TX              transmit enable / practice mode (TX OFF lit amber)
+     AGC             WDSP AGC mode: VLONG / LONG / SLOW / MED / FAST / OFF
+     BRIGHT          LCD backlight level (100% .. OFF)
+     WF NOISE        waterfall noise cleaning WEAK / MEDIUM / HARD
+     SPLIT           split on/off
+     SWR             start the SWR sweep (closes the popup)
+     SCOPE           spectrum view DUAL -> WFALL -> SCOPE -> WF 3D -> DUAL
+
+   Layout: card 298 x 119 px over the spectrum area, 4 columns x 3 rows of 66 x 29 px cells
+   (tiny label + 8x12 value). Tap a cell = action (the card stays open and updates); tap
+   outside / a second long press of MODE / ~6 s without a tap closes it. */
+#define LM_M2_COLS      4
+#define LM_M2_ROWS      3
+#define LM_M2_N         (LM_M2_COLS * LM_M2_ROWS)
+#define LM_M2_CW        66
+#define LM_M2_CH        29
+#define LM_M2_GAP       6
+#define LM_M2_RGAP      4
+#define LM_M2_PAD       8
+#define LM_M2_TH        14
+#define LM_M2_W         (2 * LM_M2_PAD + LM_M2_COLS * LM_M2_CW + (LM_M2_COLS - 1) * LM_M2_GAP)          /* 298 */
+#define LM_M2_H         (LM_M2_TH + 5 + LM_M2_ROWS * LM_M2_CH + (LM_M2_ROWS - 1) * LM_M2_RGAP + 5)     /* 119 */
+#define LM_M2_TIMEOUT   600u    /* ~6 s idle (ts.sysclock = 10 ms ticks) */
+
+enum { LM_M2_RITM = 0, LM_M2_RITP, LM_M2_LOCK, LM_M2_TUNE, LM_M2_IN, LM_M2_TX,
+       LM_M2_AGC, LM_M2_BRIGHT, LM_M2_WFNOISE, LM_M2_SPLIT, LM_M2_SWR, LM_M2_SCOPE };
+
+static const char* const lm_m2_in_lab[TX_AUDIO_NUM] = { "MIC", "L>L", "L>R", "DIG", "DIQ" };
+static const char* const lm_m2_agc_lab[6] = { "VLONG", "LONG", "SLOW", "MED", "FAST", "OFF" };
+
+static void lm_swr_start(void);     /* defined in the SWR sweep section below */
+
+static void lm_m2_geom(uint16_t* cx, uint16_t* cy)
+{
+    const uint16_t sy = lm_spec_y(), sb = lm_spec_bottom();
+    *cx = (uint16_t)((LM_W - LM_M2_W) / 2);
+    *cy = (uint16_t)(sy + ((sb - sy > LM_M2_H) ? ((sb - sy - LM_M2_H) / 2) : 0));
+}
+
+static void lm_m2_cell_rect(uint8_t i, uint16_t* x, uint16_t* y)
+{
+    uint16_t cx, cy;
+    lm_m2_geom(&cx, &cy);
+    const uint8_t r = (uint8_t)(i / LM_M2_COLS), c = (uint8_t)(i % LM_M2_COLS);
+    *x = (uint16_t)(cx + LM_M2_PAD + c * (LM_M2_CW + LM_M2_GAP));
+    *y = (uint16_t)(cy + LM_M2_TH + 5 + r * (LM_M2_CH + LM_M2_RGAP));
+}
+
+/* text of cell i: tiny label, 8x12 value, lit = solid amber (active / special state) */
+static void lm_m2_cell_text(uint8_t i, const char** lab, char* val, size_t nv, bool* lit)
+{
+    *lit = false;
+    *lab = "";
+    val[0] = 0;
+    switch (i) {
+    case LM_M2_RITM:
+    case LM_M2_RITP:
+        *lab = (i == LM_M2_RITM) ? "RIT -" : "RIT +";
+        snprintf(val, nv, "%+dHz", (int)ts.rit_value * 20);
+        *lit = (ts.rit_value != 0);
+        break;
+    case LM_M2_LOCK:
+        *lab = "LOCK";
+        snprintf(val, nv, "%s", ts.frequency_lock ? "ON" : "OFF");
+        *lit = (ts.frequency_lock != 0);
+        break;
+    case LM_M2_TUNE:
+        *lab = "TUNE";
+        snprintf(val, nv, "%s", ts.tune ? "ON" : "OFF");
+        *lit = (ts.tune != 0);
+        break;
+    case LM_M2_IN:
+        *lab = "IN";
+        if (ts.tx_audio_source < TX_AUDIO_NUM) snprintf(val, nv, "%s", lm_m2_in_lab[ts.tx_audio_source]);
+        else snprintf(val, nv, "?");
+        *lit = (ts.tx_audio_source == TX_AUDIO_DIG || ts.tx_audio_source == TX_AUDIO_DIGIQ);
+        break;
+    case LM_M2_TX: {
+        const bool dis = RadioManagement_IsTxDisabled();
+        *lab = "TX";
+        snprintf(val, nv, "%s", dis ? "OFF" : "ON");
+        *lit = dis;
+        break;
+    }
+    case LM_M2_AGC:
+        *lab = "AGC";
+        if (agc_wdsp_conf.mode < 6) snprintf(val, nv, "%s", lm_m2_agc_lab[agc_wdsp_conf.mode]);
+        else snprintf(val, nv, "?");
+        *lit = (agc_wdsp_conf.mode == 5);
+        break;
+    case LM_M2_BRIGHT: {
+        const char* bl = UiDriver_BacklightBrightnessLabel();
+        while (*bl == ' ') bl++;
+        *lab = "BRIGHT";
+        snprintf(val, nv, "%s", bl);
+        break;
+    }
+    case LM_M2_WFNOISE:
+        *lab = "WF NOISE";
+        snprintf(val, nv, "%s", (ts.waterfall.noise == WATERFALL_NOISE_WEAK) ? "WEAK" :
+                                 (ts.waterfall.noise == WATERFALL_NOISE_HARD) ? "HARD" : "MEDIUM");
+        break;
+    case LM_M2_SPLIT:
+        *lab = "SPLIT";
+        snprintf(val, nv, "%s", is_splitmode() ? "ON" : "OFF");
+        *lit = is_splitmode();
+        break;
+    case LM_M2_SWR:
+        *lab = "SWR";
+        snprintf(val, nv, "%s", "SWEEP");
+        break;
+    case LM_M2_SCOPE: {
+        *lab = "SCOPE";
+        const SpectrumMode_t m = UiDriver_GetSpectrumMode();
+        if (m == SPECTRUM_DUAL) snprintf(val, nv, "%s", "DUAL");
+        else if (m == SPECTRUM_SCOPE) snprintf(val, nv, "%s", "SCOPE");
+        else snprintf(val, nv, "%s", ((ts.expflags2 & EXPFLAGS2_WFALL3D) != 0) ? "WF 3D" : "WFALL");
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void lm_m2_draw(void)
+{
+    const lm_cols_t* C = lm_cols_main();
+    uint16_t cx, cy;
+    lm_m2_geom(&cx, &cy);
+    char title[28];
+    if (ts.rit_value != 0) snprintf(title, sizeof(title), "MENU 2  RIT %+dHz", (int)ts.rit_value * 20);
+    else snprintf(title, sizeof(title), "MENU 2");
+    hh_begin();
+    lm_round_panel(cx, cy, LM_M2_W, LM_M2_H, 7, C->cardbrd, C->card, C->bg);
+    lm_fill((uint16_t)(cx + 4), (uint16_t)(cy + 3), (uint16_t)(LM_M2_W - 8), 14, C->title);
+    lm_text_c(cx, (uint16_t)(cy + 4), LM_M2_W, title, C->value, C->title, HH_F_SMALL);
+    hh_end();
+    for (uint8_t i = 0; i < LM_M2_N; i++) {
+        uint16_t bx, by;
+        lm_m2_cell_rect(i, &bx, &by);
+        const char* lab;
+        char val[12];
+        bool lit;
+        lm_m2_cell_text(i, &lab, val, sizeof(val), &lit);
+        const uint16_t brd = lit ? C->value : C->btnbrd;
+        const uint16_t fil = lit ? C->value : C->btn;
+        const uint16_t lfg = lit ? C->bg : C->label;
+        const uint16_t vfg = lit ? C->bg : C->value;
+        lm_round_panel(bx, by, LM_M2_CW, LM_M2_CH, 4, brd, fil, C->card);
+        lm_text_c(bx, (uint16_t)(by + 3), LM_M2_CW, lab, lfg, fil, HH_F_TINY);
+        lm_text_c(bx, (uint16_t)(by + 13), LM_M2_CW, val, vfg, fil, HH_F_SMALL);
+    }
+}
+
+/* cell under the point (0..LM_M2_N-1) or -1 */
+static int lm_m2_hit(int px, int py)
+{
+    for (uint8_t i = 0; i < LM_M2_N; i++) {
+        uint16_t bx, by;
+        lm_m2_cell_rect(i, &bx, &by);
+        if (px >= (int)bx && px < (int)(bx + LM_M2_CW) && py >= (int)by && py < (int)(by + LM_M2_CH)) return (int)i;
+    }
+    return -1;
+}
+
+/* RIT offset: one unit = 20 Hz (same as the RIT encoder), range +/-1200 Hz */
+static void lm_m2_rit_delta(int dir)
+{
+    if (ts.txrx_mode != TRX_MODE_RX) return;
+    const int16_t old = ts.rit_value;
+    int v = (int)ts.rit_value + dir;
+    if (v < MIN_RIT_VALUE) v = MIN_RIT_VALUE;
+    if (v > MAX_RIT_VALUE) v = MAX_RIT_VALUE;
+    if (v == (int)old) return;
+    ts.rit_value = (int16_t)v;
+    ts.dial_moved = true;
+    UiDriver_FrequencyUpdateLOandDisplay(false);
+    lm_draw_freq_area();                /* RIT indicator in the frequency block */
+}
+
+static void lm_m2_close(void)
+{
+    if (lovl.kind != LM_OVL_MENU2) return;
+    if (lovl.m2_tune_owned && ts.tune) UiDriver_ToggleTuneMode();   /* carrier started here: stop it */
+    lovl.m2_tune_owned = 0;
+    lovl.pend_vfo = 0;
+    lovl.pend_dirty = 0;
+    lovl.kind = LM_OVL_NONE;
+    lm_draw_middle_force();
+}
+
+static void lm_m2_open(void)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
+    if (lovl.kind == LM_OVL_SWR) return;
+    if (lovl.kind == LM_OVL_MENU2) { lm_m2_close(); return; }
+    if (lovl.kind != LM_OVL_NONE) lm_draw_middle_force();   /* clear the other popup under */
+    lovl.kind = LM_OVL_MENU2;
+    lovl.m2_tick = ts.sysclock;
+    lovl.m2_tune_owned = 0;
+    lovl.pend_vfo = 0;
+    lovl.pend_dirty = 0;
+    lm_m2_draw();
+}
+
+/* tap (or long press) on a MENU 2 cell */
+static void lm_m2_act(uint8_t i, bool long_press)
+{
+    switch (i) {
+    case LM_M2_RITM: lm_m2_rit_delta(long_press ? -(int)ts.rit_value : -1); break;
+    case LM_M2_RITP: lm_m2_rit_delta(long_press ? -(int)ts.rit_value : 1); break;
+    case LM_M2_LOCK: ts.frequency_lock = !ts.frequency_lock; break;
+    case LM_M2_TUNE:
+        if (ts.tune) {
+            UiDriver_ToggleTuneMode();
+            lovl.m2_tune_owned = 0;
+        } else {
+            UiDriver_ToggleTuneMode();
+            if (ts.tune) lovl.m2_tune_owned = 1;
+        }
+        break;
+    case LM_M2_IN:
+        ts.tx_audio_source = (uint8_t)((ts.tx_audio_source + 1u) % TX_AUDIO_NUM);
+        ts.menu_var_changed = 1;
+        break;
+    case LM_M2_TX:
+        UiDriver_ToggleTxDisable();
+        break;
+    case LM_M2_AGC:
+        agc_wdsp_conf.mode = (uint8_t)((agc_wdsp_conf.mode >= 5) ? 0 : (agc_wdsp_conf.mode + 1));
+        agc_wdsp_conf.switch_mode = 1;
+        AudioDriver_AgcWdsp_Set();
+        ts.menu_var_changed = 1;
+        break;
+    case LM_M2_BRIGHT:
+        UiDriver_BacklightBrightnessStep(long_press ? -1 : 1);
+        break;
+    case LM_M2_WFNOISE:
+        ts.waterfall.noise = (uint8_t)((ts.waterfall.noise >= WATERFALL_NOISE_MAX) ? WATERFALL_NOISE_MIN : (ts.waterfall.noise + 1));
+        ts.menu_var_changed = 1;
+        break;
+    case LM_M2_SPLIT:
+        UiDriver_SetSplitMode(!is_splitmode());
+        lm.freq_sig[0] = 0;
+        lm_draw_freq_area();
+        break;
+    case LM_M2_SWR:
+        lm_m2_close();
+        lm_swr_start();
+        return;                         /* popup closed, sweep drawn by lm_swr_start */
+    case LM_M2_SCOPE:
+        UiAction_ToggleWaterfallScopeDisplay();     /* redraws the middle under the popup */
+        break;
+    default:
+        return;
+    }
+    lovl.m2_tick = ts.sysclock;         /* restart the idle timeout on every tap */
+    lm_m2_draw();                       /* refresh the card (values / lit cells) */
+}
+
 /* ---------------------------------------------------- TX power chooser popup (v154)
 
    Operator's request: "5/4/3/2/1/0.5/0.2/0.1 si sa fie cu un popup pe ecran" - the discrete
@@ -8812,6 +9110,7 @@ static void lm_pwr_open(void)
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
     if (lovl.kind == LM_OVL_SWR) return;
     if (lovl.kind == LM_OVL_PWR) { lm_pwr_close(); return; }
+    if (lovl.kind == LM_OVL_MENU2) lm_m2_close();       /* v167: MENU 2 closes (and stops its carrier) */
     if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_ENCPOP) lm_draw_middle_force();   /* clear the old popup under */
     lovl.kind = LM_OVL_PWR;
     lovl.pwr_tick = ts.sysclock;
@@ -9121,6 +9420,14 @@ static void lm_overlay_tick(void)
             bool ch = false;
             while (n-- > 0) ch = lm_win_adjust(lovl.win_sel, dir) || ch;
             if (ch) lm_win_redraw_value();              /* value box only: no flicker */
+        } else if (lovl.kind == LM_OVL_MENU2 && st != 0) {
+            /* v167: VFO knob while MENU 2 is open adjusts RIT (20 Hz per detent) */
+            const int dir = (st < 0) ? -1 : 1;
+            int n = (st < 0) ? -(int)st : (int)st;
+            if (n > 8) n = 8;
+            while (n-- > 0) lm_m2_rit_delta(dir);
+            lovl.m2_tick = ts.sysclock;
+            lm_m2_draw();
         }
     }
     if (lovl.kind == LM_OVL_WIN) {
@@ -9158,6 +9465,12 @@ static void lm_overlay_tick(void)
             lovl.kind = LM_OVL_NONE;
             lm_draw_middle_force();
         }
+    } else if (lovl.kind == LM_OVL_MENU2) {
+        /* v167: MENU 2 closes after ~6 s idle; a TUNE carrier started from it keeps it open
+           (lm_m2_close stops the carrier) */
+        if (!(lovl.m2_tune_owned && ts.tune) && (uint32_t)(ts.sysclock - lovl.m2_tick) > LM_M2_TIMEOUT) {
+            lm_m2_close();
+        }
     } else if (lovl.kind == LM_OVL_SWR) {
         lm_swr_tick();
     }
@@ -9166,6 +9479,14 @@ static void lm_overlay_tick(void)
 /* touch on the main screen while an overlay is up: true = consumed */
 static bool lm_overlay_touch(int px, int py, bool long_press)
 {
+    if (lovl.kind == LM_OVL_MENU2) {
+        /* v167: MENU 2: a tap on a cell runs its action (card stays, values update); a tap
+           outside the card closes it; long press = alternative action on RIT (clear) / BRIGHT (down) */
+        const int hit = lm_m2_hit(px, py);
+        if (hit >= 0) lm_m2_act((uint8_t)hit, long_press);
+        else lm_m2_close();
+        return true;
+    }
     if (lovl.kind == LM_OVL_PWR) {
         /* v154: tap a level button = set that power level and close; any other tap (the PWR pill
            again, outside the card, the pill row) closes the chooser */
@@ -9226,6 +9547,8 @@ static void lm_overlay_reset(void)
         lm_swr_stop_tx();
         df.tune_new = lovl.sw_orig;
     }
+    if (lovl.kind == LM_OVL_MENU2 && lovl.m2_tune_owned && ts.tune) UiDriver_ToggleTuneMode();
+    lovl.m2_tune_owned = 0;
     lovl.sw_running = 0;
     lovl.kind = LM_OVL_NONE;
     lovl.pend_vfo = 0;
@@ -9269,6 +9592,20 @@ bool UiModern_PowerKey(void)
     return true;
 }
 
+/* v167: physical MODE key (G1) LONG press - on the modern main screen it opens / toggles the
+   MENU 2 quick operating popup (RIT, LOCK, TUNE, IN input source for digital work, TX, AGC,
+   BRIGHT, WF NOISE, SPLIT, SWR sweep, SCOPE). The short press still opens the tile menu.
+   Returns false when not on the modern main screen (classic / other pages keep their old
+   "alternative demodulation mode" long-press action). */
+bool UiModern_KeyMenu2(void)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return false;
+    if (lovl.kind == LM_OVL_SWR) return true;         /* sweep owns the screen: swallow the key */
+    if (lm_fsel_busy()) return true;                  /* frequency list overlay open: swallow the key */
+    lm_m2_open();                                     /* opens; a second long press closes it */
+    return true;
+}
+
 /* v132: the encoder BUTTONS on the modern main screen work like before v131 again (classic
    short press = next encoder function, hold = tune/assign state where the same knob selects
    the function, e.g. RIT for the encoder that acts as WPM, carousel if enabled): ui_driver.c
@@ -9279,7 +9616,7 @@ bool UiModern_PowerKey(void)
 void UiModern_EncoderTurned(uint8_t enc)
 {
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
-    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR || lovl.kind == LM_OVL_PWR) return;
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR || lovl.kind == LM_OVL_PWR || lovl.kind == LM_OVL_MENU2) return;
     if (lm_fsel_busy()) return;                       /* v139: no VOL/RFG popup over the frequency list */
     lm_encpop_show(enc);
 }
@@ -9290,6 +9627,11 @@ bool UiModern_VfoEncoderStep(int8_t dir)
 {
     if (!lm.active || lm.screen != LM_SCREEN_MAIN) return false;
     if (lovl.kind == LM_OVL_WIN) {
+        if (dir != 0) { lovl.pend_vfo += dir; lovl.pend_dirty = 1; }
+        return true;
+    }
+    if (lovl.kind == LM_OVL_MENU2) {
+        /* v167: MENU 2 open: the VFO knob adjusts RIT (collected here, applied by the main loop) */
         if (dir != 0) { lovl.pend_vfo += dir; lovl.pend_dirty = 1; }
         return true;
     }
@@ -10145,6 +10487,7 @@ static void lm_draw_all(void)
     lm.freq_sp_seen = 0xFF;
     lm.freq_vfo_seen = 0xFF;
     lm.freq_tx_seen = 0xFF;
+    lm.rit_seen = 0x7FFF;
     lm.pill_w_seen = 0xFFFF;
     lm.meter_tx_seen = 0xFF;
     lm.underline_x = 0xFFFF;
@@ -19208,6 +19551,18 @@ bool UiModern_EncoderStep(int8_t pot_diff)
     if (lovl.kind == LM_OVL_WIN) {
         if (pot_diff != 0) {
             if (lm_win_adjust(lovl.win_sel, (pot_diff > 0) ? 1 : -1)) lm_win_redraw_value();   /* value box only: no flicker */
+        }
+        return true;
+    }
+    if (lovl.kind == LM_OVL_MENU2) {
+        /* v167: any small encoder adjusts RIT while MENU 2 is open */
+        if (pot_diff != 0) {
+            const int dir = (pot_diff > 0) ? 1 : -1;
+            int n = (pot_diff > 0) ? (int)pot_diff : -(int)pot_diff;
+            if (n > 8) n = 8;
+            while (n-- > 0) lm_m2_rit_delta(dir);
+            lovl.m2_tick = ts.sysclock;
+            lm_m2_draw();
         }
         return true;
     }

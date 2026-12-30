@@ -97,6 +97,7 @@ void UiModern_ToggleTileMenu(void);
 bool UiModern_KeyBW(void);          /* physical BW key (G4): open/toggle the BW (+SIDETONE in CW) window */
 bool UiModern_KeyDSP(void);         /* physical DSP key (G2): open/toggle the DSP window (NR/A-NOTCH/NOTCH/PEAK) */
 bool UiModern_PowerKey(void);       /* v156: physical power key (G3, short press): open/toggle the TX power popup on the modern main screen */
+bool UiModern_KeyMenu2(void);       /* v167: physical MODE key (G1, long press): open/toggle the MENU 2 popup on the modern main screen */
 /* v159: modern boot/splash screen (drawn at power-up, ui_driver.c UiDriver_StartUpScreen*);
    v161: HUD "neon target" look shared with the power-off screen - radial blue gradient with
    grid / rings / hexagon, top bar with antenna + battery icons, "mcHF QRP", "TRANSCEIVER",

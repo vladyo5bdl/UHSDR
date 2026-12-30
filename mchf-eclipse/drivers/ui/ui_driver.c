@@ -7285,6 +7285,15 @@ static void UiAction_ModeKeyPress(void)
     UiAction_ChangeDemodMode();
 }
 
+/* v167: MODE key (G1) long press: on the modern main screen it opens / toggles the MENU 2
+   quick operating popup; classic UI and the other modern pages keep the "alternative
+   demodulation mode" toggle. */
+static void UiAction_ModeKeyHold(void)
+{
+    if (UiModern_KeyMenu2()) return;
+    UiAction_ChangeDemodModeToAlternativeMode();
+}
+
 void UiAction_ChangePowerLevel() {
     if (UiModern_PowerKey()) return;                    /* v156: modern main screen: open the TX power chooser popup */
     uint8_t pl = ts.power_level;
@@ -8596,7 +8605,7 @@ static const keyaction_descr_t keyactions_normal[] =
 		{ BUTTON_F3_PRESSED, 	UiAction_ToggleSplitModeOrToggleMemMode, 	UiAction_ToggleVfoMem },
 		{ BUTTON_F4_PRESSED, 	UiAction_ToggleVfoAB, 						UiAction_CopyVfoAB },
 		{ BUTTON_F5_PRESSED, 	UiAction_ToggleTuneMode,					UiAction_ToggleTxDisable },  // short = tune, long = TX disable (practice mode)
-		{ BUTTON_G1_PRESSED, 	UiAction_ModeKeyPress,						UiAction_ChangeDemodModeToAlternativeMode },  // v133: MODE key = MENU on the modern screen
+		{ BUTTON_G1_PRESSED, 	UiAction_ModeKeyPress,						UiAction_ModeKeyHold },  // v133: MODE = MENU on the modern screen; v167: long press = MENU 2 popup
 		{ BUTTON_G2_PRESSED, 	UiAction_ChangeToNextDspMode,				KEYACTION_NOP },
 		{ BUTTON_G3_PRESSED, 	UiAction_ChangePowerLevel,					UiAction_ChangePowerLevelToFull },
 		{ BUTTON_G4_PRESSED, 	UiAction_ChangeFilterBW,					UiAction_ChangeRxFilterOrFmToneBurst },
