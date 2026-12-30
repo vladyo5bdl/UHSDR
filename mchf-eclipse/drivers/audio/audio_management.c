@@ -456,7 +456,11 @@ void AudioManagement_SetSidetoneForDemodMode(uint8_t dmod_mode, bool tune_mode)
     switch(dmod_mode)
     {
     case DEMOD_CW:
-        tonefreq[0] = tune_mode?CW_SIDETONE_FREQ_DEFAULT:ts.cw_sidetone_freq;
+        /* v175: the TUNE carrier is the CW transmit carrier: it must sit at the sidetone offset
+           of the VFO, the same as normal CW keying (CwGen) and the displayed frequency. The
+           fixed 750 Hz tune tone put the carrier (750 - cw_sidetone_freq) Hz off the shown
+           frequency whenever the sidetone was set to something else (e.g. 600 -> +150 Hz). */
+        tonefreq[0] = ts.cw_sidetone_freq;
         break;
     case DEMOD_DIGI:
     	if (ts.digital_mode == DigitalMode_RTTY || ts.digital_mode == DigitalMode_BPSK)
