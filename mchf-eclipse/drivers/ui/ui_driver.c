@@ -4332,6 +4332,26 @@ static void UiDriver_ChangeBand(bool is_up)
 }
 
 
+/* CW RX-offset modes show the received signal frequency on screen, i.e. the VFO plus/minus
+   the sidetone (see UiDriver_UpdateLcdFreq and hh_display_freq). The step and the "keep the
+   last digits zero" rounding must be applied to the frequency the operator sees, not to the
+   raw VFO: snapping the raw VFO left the display stuck with the sidetone fraction
+   (e.g. 14060.000 -> fast turn -> 14048.600 instead of 14048.000). */
+static int32_t UiDriver_CWDisplayOffset(void)
+{
+    if (ts.dmod_mode == DEMOD_CW) {
+        switch (ts.cw_offset_mode) {
+        case CW_OFFSET_LSB_RX:
+        case CW_OFFSET_USB_RX:
+        case CW_OFFSET_AUTO_RX:
+            return ts.cw_lsb ? -(int32_t)ts.cw_sidetone_freq : (int32_t)ts.cw_sidetone_freq;
+        default:
+            break;
+        }
+    }
+    return 0;
+}
+
 /**
  * @brief Read out the changes in the frequency encoder and initiate frequency change by setting a global variable.
  *
@@ -4516,6 +4536,7 @@ static bool UiDriver_CheckFrequencyEncoder()
 		// Finally convert to frequency incr/decr
 
 		int32_t tune_step = df.tuning_step * enc_multiplier;
+		const int32_t cw_disp_off = UiDriver_CWDisplayOffset();
 
 		if (ts.iq_freq_mode == FREQ_IQ_CONV_SLIDE) {
 		    int32_t    freq_delta = ts.iq_freq_delta;
@@ -4544,16 +4565,20 @@ static bool UiDriver_CheckFrequencyEncoder()
                     if (freq_delta < -max) {
                         freq_delta = -max;
                     }
-                    df.tune_new -= df.tune_new % df.tuning_step;
-                    df.tune_new += tune_step;
+                    int32_t disp = (int32_t)df.tune_new + cw_disp_off;
+                    disp -= disp % df.tuning_step;
+                    disp += tune_step;
+                    df.tune_new = (uint32_t)(disp - cw_disp_off);
                 } else {
                     freq_delta += tune_step;
 
                     if (freq_delta > max) {
                         freq_delta = max;
                     }
-                    df.tune_new -= df.tune_new % df.tuning_step;
-                    df.tune_new -= tune_step;
+                    int32_t disp = (int32_t)df.tune_new + cw_disp_off;
+                    disp -= disp % df.tuning_step;
+                    disp -= tune_step;
+                    df.tune_new = (uint32_t)(disp - cw_disp_off);
                 }
 
                 ts.iq_freq_delta = freq_delta;
@@ -4573,7 +4598,12 @@ static bool UiDriver_CheckFrequencyEncoder()
 
             if (enc_multiplier != 1)
             {
-                df.tune_new = enc_multiplier*df.tuning_step * div((df.tune_new),enc_multiplier*df.tuning_step).quot;    // keep last digit to zero
+                /* keep the last digit to zero on the displayed frequency (CW RX-offset modes
+                   display VFO +/- sidetone, so the raw VFO must stay offset by cw_disp_off) */
+                const int32_t grid = enc_multiplier * df.tuning_step;
+                int32_t disp = (int32_t)df.tune_new + cw_disp_off;
+                disp = grid * div(disp, grid).quot;
+                df.tune_new = (uint32_t)(disp - cw_disp_off);
             }
 		}
 
@@ -7181,7 +7211,10 @@ void UiAction_ChangeSpectrumZoomLevelUp() {
 }
 
 void UiAction_ChangeFrequencyToNextKhz() {
-	df.tune_new = floor(df.tune_new / 1000) * 1000;	// set last three digits to "0"
+	const int32_t cw_disp_off = UiDriver_CWDisplayOffset();
+	int32_t disp = (int32_t)df.tune_new + cw_disp_off;
+	disp = (disp / 1000) * 1000;	// set last three digits of the displayed frequency to "0"
+	df.tune_new = (uint32_t)(disp - cw_disp_off);
 	UiDriver_FrequencyUpdateLOandDisplay(true);
 }
 
@@ -7415,7 +7448,11 @@ void UiAction_ChangeFrequencyByTouch()
 
 		//uint32_t tunediff = ((IQ_SAMPLE_RATE/slayout.scope.w)/(1 << sd.magnify))*(ts.tp->hr_x-line);
 		int32_t tunediff = sd.hz_per_pixel*(ts.tp->hr_x-line);
-		df.tune_new = lround((df.tune_new + tunediff)/step) * step;
+		/* round the displayed frequency (CW RX-offset modes show VFO +/- sidetone) */
+		const int32_t cw_disp_off = UiDriver_CWDisplayOffset();
+		int32_t disp = (int32_t)df.tune_new + cw_disp_off + tunediff;
+		disp = (int32_t)(lround((double)disp / step) * step);
+		df.tune_new = (uint32_t)(disp - cw_disp_off);
 		UiDriver_FrequencyUpdateLOandDisplay(true);
 	}
 }
