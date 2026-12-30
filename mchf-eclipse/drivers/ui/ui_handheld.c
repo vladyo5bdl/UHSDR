@@ -6879,10 +6879,12 @@ static void lm_rowbuf_text(uint16_t* row, int x0, int j, const char* s, uint16_t
                   storage only so existing EEPROMs keep their layout).
      scope      = selectable colour (ts.modern_scope_col): GREEN, BLUE, RED, YELLOW, MAGENTA,
                   WHITE, CYAN, ORANGE, LIME, PINK, RAINBOW + v150: TEAL, VIOLET, GOLD, MINT,
-                  FIRE, ICE. The trace is flat in the chosen colour with a height gradient
-                  fill; LIME / FIRE / ICE are weak-signal gradient traces (LIME keeps the
-                  vivid trace of 20.12: green -> lime -> yellow -> white) and RAINBOW follows
-                  the rainbow ramp by height, like the app's rainbow scope.
+                  FIRE, ICE. Since v170 EVERY colour except RAINBOW is a weak-signal gradient
+                  trace: lo -> mid -> highm by height and a white cap at the top of the trace,
+                  the look LIME / FIRE / ICE (green / red / blue) had since v150 and the
+                  operator asked for the rest of the colours too ("te rog fa si restul
+                  culorilor cum este albastru si rosu, verde (au albul acela sus)"); RAINBOW
+                  follows the rainbow ramp by height, like the app's rainbow scope.
                   v150: the COLOURS page also selects the scope GRID colour (ts.modern_grid_col)
                   and the centre / marker LINE colour (ts.modern_line_col) from the shared
                   lm_misc_rgb swatch list (0 = AUTO, 1..10 = swatch). The grid is dimmed to
@@ -6895,9 +6897,10 @@ typedef struct {
     uint16_t lo, mid, highm, hi;                /* weak-signal trace ramp (LIME) */
     uint16_t key;                               /* the scope colour itself (flat trace, like the app) */
     uint8_t  body_k;                            /* weak-signal body fill blend 0..255 (0 = 120) */
-    uint8_t  trace2;                            /* 1 = second trace pixel is brightened too (LIME) */
+    uint8_t  trace2;                            /* 1 = second trace pixel is brightened too (gradient traces) */
     uint8_t  rainbow;                           /* 1 = trace + fill follow the rainbow ramp by height */
-    uint8_t  weak;                              /* 1 = LIME: the 20.12 weak-signal gradient trace */
+    uint8_t  weak;                              /* 1 = weak-signal gradient trace (every colour but RAINBOW since v170) */
+    uint8_t  light_key;                         /* Scope Light line colour: 1 = the key colour (the 13 gradients added in v170), 0 = the top colour (LIME / FIRE / ICE / RAINBOW, unchanged since v154) */
     uint16_t wf[NUMBER_WATERFALL_COLOURS + 1];  /* 0..63 data colours, 64 = marker line colour */
 } lm_pal_t;
 
@@ -6928,9 +6931,10 @@ static const uint8_t lm_rb_stops[13][3] = {
     {220, 150, 255}, {255, 255, 255}
 };
 
-/* the app's scope colours (RH_SCOPE_COLORS) + v150 additions; index 8 = LIME (weak-signal
-   gradient), 10 = RAINBOW, 15/16 = FIRE/ICE (weak-signal gradients) - the gradient entries
-   only give the chip placeholder colour (the chips draw the real gradient) */
+/* the app's scope colours (RH_SCOPE_COLORS) + v150 additions; index 8 = LIME, 10 = RAINBOW,
+   15/16 = FIRE/ICE. Since v170 every non-rainbow colour takes its trace + chip gradient from
+   lm_grad_presets; this table only names the representative RGB of each chip (KEY colour)
+   and is the fallback key for the (unreachable) non-gradient branch */
 static const uint8_t lm_scope_rgb[LM_SCOPECOL_COUNT][3] = {
     {70, 220, 110}, {120, 190, 255}, {255, 110, 110}, {255, 220, 90}, {235, 120, 255},
     {234, 244, 255}, {90, 230, 255}, {255, 170, 60}, {190, 255, 80}, {255, 140, 200},
@@ -6939,27 +6943,58 @@ static const uint8_t lm_scope_rgb[LM_SCOPECOL_COUNT][3] = {
 };
 
 /* v150: weak-signal gradient traces (LIME = the 20.12 look, FIRE, ICE): lo -> mid -> highm -> hi
-   by height (same formula as the old LIME branch of lm_scope_trace_col) */
+   by height (same formula as the old LIME branch of lm_scope_trace_col).
+   v170: the remaining flat colours got the same gradient ("te rog fa si restul culorilor cum
+   este albastru si rosu, verde (au albul acela sus)" - the three gradient presets are ICE =
+   blue, FIRE = red, LIME = green, each rising lo -> mid -> highm and ending in a white cap at
+   the top of the trace). The table is indexed by the scope colour index; slot 10 (RAINBOW) is
+   unused (its ramp is lm_rb_stops). LIME / FIRE / ICE entries are unchanged. */
 typedef struct {
     uint16_t key, lo, mid, highm, hi, bodybase;
     uint8_t  body_k;
 } lm_grad_t;
-static const lm_grad_t lm_grad_presets[3] = {
-    /* LIME */ { HH_RGB565(190, 255, 80), HH_RGB565(0, 196, 96), HH_RGB565(128, 246, 72),
-                 HH_RGB565(255, 226, 40), HH_RGB565(255, 255, 255), HH_RGB565(0, 12, 8), 150 },
-    /* FIRE */ { HH_RGB565(255, 150, 30), HH_RGB565(190, 36, 10), HH_RGB565(255, 100, 20),
-                 HH_RGB565(255, 196, 36), HH_RGB565(255, 250, 230), HH_RGB565(18, 4, 0), 150 },
-    /* ICE  */ { HH_RGB565(90, 210, 255), HH_RGB565(0, 80, 190), HH_RGB565(0, 170, 255),
-                 HH_RGB565(150, 225, 255), HH_RGB565(255, 255, 255), HH_RGB565(0, 6, 20), 150 }
+static const lm_grad_t lm_grad_presets[LM_SCOPECOL_COUNT] = {
+    /* 0 GREEN   */ { HH_RGB565(70, 220, 110), HH_RGB565(0, 120, 62), HH_RGB565(70, 220, 110),
+                     HH_RGB565(165, 245, 150), HH_RGB565(238, 255, 238), HH_RGB565(0, 10, 4), 150 },
+    /* 1 BLUE    */ { HH_RGB565(120, 190, 255), HH_RGB565(10, 80, 190), HH_RGB565(95, 170, 255),
+                     HH_RGB565(175, 218, 255), HH_RGB565(240, 248, 255), HH_RGB565(0, 6, 20), 150 },
+    /* 2 RED     */ { HH_RGB565(255, 110, 110), HH_RGB565(165, 20, 24), HH_RGB565(255, 90, 84),
+                     HH_RGB565(255, 172, 150), HH_RGB565(255, 244, 236), HH_RGB565(18, 2, 2), 150 },
+    /* 3 YELLOW  */ { HH_RGB565(255, 220, 90), HH_RGB565(188, 118, 0), HH_RGB565(255, 205, 40),
+                     HH_RGB565(255, 236, 130), HH_RGB565(255, 255, 236), HH_RGB565(16, 12, 0), 150 },
+    /* 4 MAGENTA */ { HH_RGB565(235, 120, 255), HH_RGB565(150, 20, 200), HH_RGB565(225, 90, 255),
+                     HH_RGB565(245, 172, 255), HH_RGB565(255, 240, 255), HH_RGB565(14, 0, 18), 150 },
+    /* 5 WHITE   */ { HH_RGB565(234, 244, 255), HH_RGB565(105, 125, 160), HH_RGB565(190, 208, 235),
+                     HH_RGB565(236, 244, 255), HH_RGB565(255, 255, 255), HH_RGB565(6, 8, 12), 150 },
+    /* 6 CYAN    */ { HH_RGB565(90, 230, 255), HH_RGB565(0, 110, 170), HH_RGB565(60, 215, 255),
+                     HH_RGB565(160, 240, 255), HH_RGB565(240, 255, 255), HH_RGB565(0, 8, 14), 150 },
+    /* 7 ORANGE  */ { HH_RGB565(255, 170, 60), HH_RGB565(190, 70, 0), HH_RGB565(255, 150, 40),
+                     HH_RGB565(255, 205, 110), HH_RGB565(255, 248, 232), HH_RGB565(18, 8, 0), 150 },
+    /* 8 LIME    */ { HH_RGB565(190, 255, 80), HH_RGB565(0, 196, 96), HH_RGB565(128, 246, 72),
+                     HH_RGB565(255, 226, 40), HH_RGB565(255, 255, 255), HH_RGB565(0, 12, 8), 150 },
+    /* 9 PINK    */ { HH_RGB565(255, 140, 200), HH_RGB565(190, 40, 110), HH_RGB565(255, 120, 190),
+                     HH_RGB565(255, 186, 225), HH_RGB565(255, 242, 250), HH_RGB565(16, 2, 10), 150 },
+    /* 10 RAINBOW - unused (lm_rb_stops ramp) */ { 0, 0, 0, 0, 0, 0, 0 },
+    /* 11 TEAL    */ { HH_RGB565(0, 215, 190), HH_RGB565(0, 112, 112), HH_RGB565(0, 205, 180),
+                     HH_RGB565(112, 240, 222), HH_RGB565(238, 255, 250), HH_RGB565(0, 10, 10), 150 },
+    /* 12 VIOLET  */ { HH_RGB565(170, 120, 255), HH_RGB565(70, 30, 170), HH_RGB565(150, 90, 255),
+                     HH_RGB565(205, 170, 255), HH_RGB565(245, 240, 255), HH_RGB565(8, 4, 18), 150 },
+    /* 13 GOLD    */ { HH_RGB565(255, 195, 30), HH_RGB565(170, 100, 0), HH_RGB565(255, 185, 20),
+                     HH_RGB565(255, 225, 120), HH_RGB565(255, 252, 232), HH_RGB565(16, 10, 0), 150 },
+    /* 14 MINT    */ { HH_RGB565(110, 255, 190), HH_RGB565(0, 140, 110), HH_RGB565(90, 245, 180),
+                     HH_RGB565(180, 255, 220), HH_RGB565(240, 255, 248), HH_RGB565(0, 10, 8), 150 },
+    /* 15 FIRE    */ { HH_RGB565(255, 150, 30), HH_RGB565(190, 36, 10), HH_RGB565(255, 100, 20),
+                     HH_RGB565(255, 196, 36), HH_RGB565(255, 250, 230), HH_RGB565(18, 4, 0), 150 },
+    /* 16 ICE     */ { HH_RGB565(90, 210, 255), HH_RGB565(0, 80, 190), HH_RGB565(0, 170, 255),
+                     HH_RGB565(150, 225, 255), HH_RGB565(255, 255, 255), HH_RGB565(0, 6, 20), 150 }
 };
 
-/* gradient preset of a scope colour index, -1 = flat / rainbow */
+/* gradient preset of a scope colour index: v170 every colour except RAINBOW is a weak-signal
+   gradient preset (the table is indexed by the scope colour); -1 = RAINBOW (own ramp) */
 static int lm_scope_grad_idx(uint8_t sc)
 {
-    if (sc == LM_SCOPE_LIME) return 0;
-    if (sc == LM_SCOPE_FIRE) return 1;
-    if (sc == LM_SCOPE_ICE)  return 2;
-    return -1;
+    if (sc == LM_SCOPE_RAINBOW || sc >= LM_SCOPECOL_COUNT) return -1;
+    return (int)sc;
 }
 
 /* weak-signal gradient colour at height t = 0..100 (0 floor, 100 top) */
@@ -7082,17 +7117,24 @@ static const lm_pal_t* lm_palette_get(void)
         /* v150: weak-signal gradient scopes: LIME keeps the 20.12 look ("waterfallul este
            superb dar culorile la spectru nu imi plac. as vrea ceva mai vizibil pe spectru":
            green -> lime -> yellow -> white), FIRE and ICE are the new red-hot and icy ramps;
-           all three have a brighter body fill and a two pixel bright trace (lm_grad_presets) */
+           v170: the remaining 13 colours got the same gradient (white cap at the top of the
+           trace) - the preset table is indexed by the scope colour now. All have a brighter
+           body fill and a two pixel bright trace (lm_grad_presets). */
         const lm_grad_t* gr = &lm_grad_presets[gi];
         key = gr->key;
         p->key = key; p->weak = 1;
         p->lo = gr->lo; p->mid = gr->mid; p->highm = gr->highm; p->hi = gr->hi;
         p->body_k = gr->body_k; p->trace2 = 1;
         p->bodybase = gr->bodybase;
+        /* v170: Scope Light line - the 13 new gradients keep the key colour (as the flat
+           colours always did), LIME / FIRE / ICE keep their top colour (unchanged since v154) */
+        p->light_key = (sc != LM_SCOPE_LIME && sc != LM_SCOPE_FIRE && sc != LM_SCOPE_ICE) ? 1u : 0u;
     } else {
+        /* unreachable since v170 (every colour except RAINBOW has a gradient preset) */
         const uint8_t* c = lm_scope_rgb[sc];
         key = HH_RGB565(c[0], c[1], c[2]);
-        p->key = key;                                /* flat trace + gradient fill, like the app */
+        p->key = key;
+        p->light_key = 1u;
     }
     /* v150: GRID colour (ts.modern_grid_col: 0 = AUTO dim tint of the trace colour, else a
        lm_misc_rgb swatch dimmed to the same AUTO strength); the passband box keeps its tint
@@ -7225,9 +7267,10 @@ static void lm_draw_scope(uint16_t sy, uint16_t H)
     if (cx0 > LM_W - ladv) cx0 = LM_W - ladv;
     UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, sy, H);
     /* v154 Scope Light trace colour: ONE flat bright colour for the whole line (the palette's top
-       colour: the selected scope colour for the flat palettes, white for RAINBOW, the "hi" stop
-       for the weak-signal gradients) - like the pale line of the reference crop */
-    const uint16_t light_col = light ? lm_scope_trace_col(pal, 100) : 0;
+       colour: white for RAINBOW, the "hi" stop for LIME / FIRE / ICE) - like the pale line of
+       the reference crop. v170: the 13 new gradients draw the line in their key colour
+       (light_key, the colour the flat chips of v150 used) */
+    const uint16_t light_col = light ? (pal->light_key ? pal->key : lm_scope_trace_col(pal, 100)) : 0;
     for (uint16_t j = 0; j < H; j++) {
         uint16_t* row = lm_rowbuf;
         const uint16_t fill = pal->weak ? 0 : lm_scope_body_col(pal, (int)j, (int)H);   /* the app's height gradient, one colour per row */
@@ -8742,11 +8785,6 @@ static bool lm_win_touch(int px, int py, bool long_press)
    MODE key (G1) on the modern main screen (short press still opens the tile menu). It holds
    the "essential operating" controls that are otherwise missing or buried in the tile menu:
 
-     RIT - / RIT +   RIT offset in 20 Hz steps (the RIT encoder is assigned to WPM on the
-                     modern screen); the title shows the RIT offset ("MENU 2  RIT +60Hz"), a
-                     long press on either cell clears RIT, and while the popup is open the VFO
-                     knob / any encoder adjust RIT too; on the main screen the frequency block
-                     shows "RIT+60" instead of the band name while RIT is active
      LOCK            frequency lock (protects the dial from accidental touches)
      TUNE            tune carrier on/off (a carrier started here is stopped when the popup
                      closes)
@@ -8763,24 +8801,30 @@ static bool lm_win_touch(int px, int py, bool long_press)
    (reached from tile menu page 2) were removed - 10 cells in a 5 x 2 grid.
    v169: BRIGHT removed and replaced by CW MSG (the operator's request; brightness stays in the
    tile menu Display group).
-   Layout: card 300 x 97 px over the spectrum area, 5 columns x 2 rows of 52 x 34 px cells
+   v170: the two RIT cells were removed as well - RIT stays reachable through the encoder
+   function assignment (the operator: "scoate din meniul2 rit-ul (il pot accesa altcumva)").
+   The popup no longer touches ts.rit_value and the VFO knob / small encoders do nothing while
+   it is open. The RIT indicator in the frequency block (v167: "RIT+60" instead of the band
+   name, driven by ts.rit_value from the RIT encoder) stays. 8 cells in a 4 x 2 grid
+   (66 x 34 px, card 298 x 97 px): LOCK | TUNE | IN | TX  /  AGC | CW MSG | W.NOISE | SCOPE.
+   Layout: card 298 x 97 px over the spectrum area, 4 columns x 2 rows of 66 x 34 px cells
    (tiny label + 8x12 value). Tap a cell = action (the card stays open and updates); the popup
    stays on screen until the operator closes it (v168: no idle timeout): tap outside the card,
    a second long press of MODE (or opening another popup / the tile menu) closes it. */
-#define LM_M2_COLS      5
+#define LM_M2_COLS      4
 #define LM_M2_ROWS      2
 #define LM_M2_N         (LM_M2_COLS * LM_M2_ROWS)
-#define LM_M2_CW        52
+#define LM_M2_CW        66
 #define LM_M2_CH        34
 #define LM_M2_GAP       6
 #define LM_M2_RGAP      5
 #define LM_M2_PAD       8
 #define LM_M2_TH        14
-#define LM_M2_W         (2 * LM_M2_PAD + LM_M2_COLS * LM_M2_CW + (LM_M2_COLS - 1) * LM_M2_GAP)          /* 300 */
+#define LM_M2_W         (2 * LM_M2_PAD + LM_M2_COLS * LM_M2_CW + (LM_M2_COLS - 1) * LM_M2_GAP)          /* 298 */
 #define LM_M2_H         (LM_M2_TH + 5 + LM_M2_ROWS * LM_M2_CH + (LM_M2_ROWS - 1) * LM_M2_RGAP + 5)     /* 97 */
 
-enum { LM_M2_RITM = 0, LM_M2_RITP, LM_M2_LOCK, LM_M2_TUNE, LM_M2_IN, LM_M2_TX,
-       LM_M2_AGC, LM_M2_CWMSG, LM_M2_WFNOISE, LM_M2_SCOPE };
+enum { LM_M2_LOCK = 0, LM_M2_TUNE, LM_M2_IN, LM_M2_TX, LM_M2_AGC, LM_M2_CWMSG, LM_M2_WFNOISE,
+       LM_M2_SCOPE };
 
 static const char* const lm_m2_in_lab[TX_AUDIO_NUM] = { "MIC", "L>L", "L>R", "DIG", "DIQ" };
 static const char* const lm_m2_agc_lab[6] = { "VLONG", "LONG", "SLOW", "MED", "FAST", "OFF" };
@@ -8808,12 +8852,6 @@ static void lm_m2_cell_text(uint8_t i, const char** lab, char* val, size_t nv, b
     *lab = "";
     val[0] = 0;
     switch (i) {
-    case LM_M2_RITM:
-    case LM_M2_RITP:
-        *lab = (i == LM_M2_RITM) ? "RIT -" : "RIT +";
-        snprintf(val, nv, "%+d", (int)ts.rit_value * 20);     /* Hz, e.g. "+60" (title has the Hz unit) */
-        *lit = (ts.rit_value != 0);
-        break;
     case LM_M2_LOCK:
         *lab = "LOCK";
         snprintf(val, nv, "%s", ts.frequency_lock ? "ON" : "OFF");
@@ -8870,13 +8908,10 @@ static void lm_m2_draw(void)
     const lm_cols_t* C = lm_cols_main();
     uint16_t cx, cy;
     lm_m2_geom(&cx, &cy);
-    char title[28];
-    if (ts.rit_value != 0) snprintf(title, sizeof(title), "MENU 2  RIT %+dHz", (int)ts.rit_value * 20);
-    else snprintf(title, sizeof(title), "MENU 2");
     hh_begin();
     lm_round_panel(cx, cy, LM_M2_W, LM_M2_H, 7, C->cardbrd, C->card, C->bg);
     lm_fill((uint16_t)(cx + 4), (uint16_t)(cy + 3), (uint16_t)(LM_M2_W - 8), 14, C->title);
-    lm_text_c(cx, (uint16_t)(cy + 4), LM_M2_W, title, C->value, C->title, HH_F_SMALL);
+    lm_text_c(cx, (uint16_t)(cy + 4), LM_M2_W, "MENU 2", C->value, C->title, HH_F_SMALL);
     hh_end();
     for (uint8_t i = 0; i < LM_M2_N; i++) {
         uint16_t bx, by;
@@ -8906,21 +8941,6 @@ static int lm_m2_hit(int px, int py)
     return -1;
 }
 
-/* RIT offset: one unit = 20 Hz (same as the RIT encoder), range +/-1200 Hz */
-static void lm_m2_rit_delta(int dir)
-{
-    if (ts.txrx_mode != TRX_MODE_RX) return;
-    const int16_t old = ts.rit_value;
-    int v = (int)ts.rit_value + dir;
-    if (v < MIN_RIT_VALUE) v = MIN_RIT_VALUE;
-    if (v > MAX_RIT_VALUE) v = MAX_RIT_VALUE;
-    if (v == (int)old) return;
-    ts.rit_value = (int16_t)v;
-    ts.dial_moved = true;
-    UiDriver_FrequencyUpdateLOandDisplay(false);
-    lm_draw_freq_area();                /* RIT indicator in the frequency block */
-}
-
 static void lm_m2_close(void)
 {
     if (lovl.kind != LM_OVL_MENU2) return;
@@ -8948,9 +8968,8 @@ static void lm_m2_open(void)
 /* tap (or long press) on a MENU 2 cell */
 static void lm_m2_act(uint8_t i, bool long_press)
 {
+    (void)long_press;
     switch (i) {
-    case LM_M2_RITM: lm_m2_rit_delta(long_press ? -(int)ts.rit_value : -1); break;
-    case LM_M2_RITP: lm_m2_rit_delta(long_press ? -(int)ts.rit_value : 1); break;
     case LM_M2_LOCK: ts.frequency_lock = !ts.frequency_lock; break;
     case LM_M2_TUNE:
         if (ts.tune) {
@@ -9398,14 +9417,9 @@ static void lm_overlay_tick(void)
             bool ch = false;
             while (n-- > 0) ch = lm_win_adjust(lovl.win_sel, dir) || ch;
             if (ch) lm_win_redraw_value();              /* value box only: no flicker */
-        } else if (lovl.kind == LM_OVL_MENU2 && st != 0) {
-            /* v167: VFO knob while MENU 2 is open adjusts RIT (20 Hz per detent) */
-            const int dir = (st < 0) ? -1 : 1;
-            int n = (st < 0) ? -(int)st : (int)st;
-            if (n > 8) n = 8;
-            while (n-- > 0) lm_m2_rit_delta(dir);
-            lm_m2_draw();
         }
+        /* v170: MENU 2 no longer collects VFO detents (the RIT cells are gone; the popup
+           swallows the knob without tuning or changing RIT) */
     }
     if (lovl.kind == LM_OVL_WIN) {
         /* the content changed behind the window (mode switch from the physical MODE key, DSP
@@ -9452,7 +9466,7 @@ static bool lm_overlay_touch(int px, int py, bool long_press)
 {
     if (lovl.kind == LM_OVL_MENU2) {
         /* v167: MENU 2: a tap on a cell runs its action (card stays, values update); a tap
-           outside the card closes it; long press = clear RIT on the RIT cells */
+           outside the card closes it */
         const int hit = lm_m2_hit(px, py);
         if (hit >= 0) lm_m2_act((uint8_t)hit, long_press);
         else lm_m2_close();
@@ -9602,8 +9616,7 @@ bool UiModern_VfoEncoderStep(int8_t dir)
         return true;
     }
     if (lovl.kind == LM_OVL_MENU2) {
-        /* v167: MENU 2 open: the VFO knob adjusts RIT (collected here, applied by the main loop) */
-        if (dir != 0) { lovl.pend_vfo += dir; lovl.pend_dirty = 1; }
+        /* v170: MENU 2 open: the VFO knob is swallowed and does nothing (its RIT cells are gone) */
         return true;
     }
     if (lovl.kind == LM_OVL_SWR) return true;
@@ -13825,7 +13838,7 @@ static void lm_colors_preview(const lm_pal_t* p)
             if (gy > 0 && gy < H) hgrid[gy] = 1;
         }
     }
-    const uint16_t light_col = light ? lm_scope_trace_col(p, 100) : 0;
+    const uint16_t light_col = light ? (p->light_key ? p->key : lm_scope_trace_col(p, 100)) : 0;
     hh_begin();
     UiLcdHy28_BulkPixel_OpenWrite(6, (uint16_t)W, LM_CO_PV_Y, (uint16_t)H);
     for (int j = 0; j < H; j++) {
@@ -13896,8 +13909,8 @@ static void lm_colors_draw_swatch(int i)
         UiLcdHy28_BulkPixel_CloseWrite();
         hh_end();
     } else if (gi >= 0) {
-        /* v150: gradient chips (LIME / FIRE / ICE): the weak-signal trace gradient itself
-           inside the chip, bottom (lo) -> top (hi) */
+        /* v150: gradient chips (LIME / FIRE / ICE); v170: every non-rainbow chip shows its
+           weak-signal trace gradient, bottom (lo) -> top (hi): the colour -> white ramp */
         const lm_grad_t* gr = &lm_grad_presets[gi];
         const uint16_t iw = LM_CO_SC_W - 4, ih = LM_CO_SC_H - 4;
         hh_begin();
@@ -19526,14 +19539,7 @@ bool UiModern_EncoderStep(int8_t pot_diff)
         return true;
     }
     if (lovl.kind == LM_OVL_MENU2) {
-        /* v167: any small encoder adjusts RIT while MENU 2 is open */
-        if (pot_diff != 0) {
-            const int dir = (pot_diff > 0) ? 1 : -1;
-            int n = (pot_diff > 0) ? (int)pot_diff : -(int)pot_diff;
-            if (n > 8) n = 8;
-            while (n-- > 0) lm_m2_rit_delta(dir);
-            lm_m2_draw();
-        }
+        /* v170: MENU 2 open: the small encoders are swallowed and do nothing (no RIT anymore) */
         return true;
     }
     if (lovl.kind == LM_OVL_SWR) return true;
