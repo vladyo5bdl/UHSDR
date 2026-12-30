@@ -9342,11 +9342,14 @@ static void lm_swr_draw(void)
         lm_text_c(x, (uint16_t)(y + 44), w, m, C->text, C->card, HH_F_SMALL);
         return;
     }
+    /* v175: the sweep labels show the carrier frequency the TUNE tone really transmits on:
+       in CW RX-offset display modes the raw VFO step sits one sidetone away from it, the same
+       rule as the main frequency display (hh_cw_corrected_freq) */
     if (lovl.sw_running) {
-        const uint32_t f = lovl.sw_freq[lovl.sw_idx];
+        const uint32_t f = hh_cw_corrected_freq(lovl.sw_freq[lovl.sw_idx]);
         snprintf(st, sizeof(st), "MEASURING %lu.%03lu MHz (%u/%u)", (unsigned long)(f / 1000000u), (unsigned long)((f / 1000u) % 1000u), (unsigned)(lovl.sw_idx + 1), (unsigned)LM_SWR_PTS);
     } else if (lovl.sw_best != 0xFF) {
-        const uint32_t f = lovl.sw_freq[lovl.sw_best];
+        const uint32_t f = hh_cw_corrected_freq(lovl.sw_freq[lovl.sw_best]);
         const uint16_t v = lovl.sw_val[lovl.sw_best];
         snprintf(st, sizeof(st), "BEST %lu.%03lu MHz  SWR %u.%02u", (unsigned long)(f / 1000000u), (unsigned long)((f / 1000u) % 1000u), (unsigned)(v / 100u), (unsigned)(v % 100u));
     } else {
@@ -9454,7 +9457,7 @@ static void lm_swr_draw(void)
                samples outside the ham band were never transmitted on and simply leave a gap */
             for (int i = 0; i < LM_SWR_PTS; i += 4) {
                 char fl[12];
-                const uint32_t f = lovl.sw_freq[i];
+                const uint32_t f = hh_cw_corrected_freq(lovl.sw_freq[i]);   /* v175: as transmitted / displayed */
                 snprintf(fl, sizeof(fl), "%lu.%03lu", (unsigned long)(f / 1000000u), (unsigned long)((f / 1000u) % 1000u));
                 const int ly = (int)base + 2;
                 const int j = yj - ly;
