@@ -667,6 +667,15 @@ static uint32_t hh_display_freq(void)
     return hh_cw_corrected_freq(df.tune_new);
 }
 
+/* true when the current mode shows the signal frequency on screen (VFO +/- sidetone):
+   CW in one of the RX-offset display modes (the same three hh_cw_corrected_freq offsets) */
+static bool hh_cw_disp_mode(void)
+{
+    if (ts.dmod_mode != DEMOD_CW) return false;
+    return ts.cw_offset_mode == CW_OFFSET_LSB_RX || ts.cw_offset_mode == CW_OFFSET_USB_RX ||
+           ts.cw_offset_mode == CW_OFFSET_AUTO_RX;
+}
+
 /* inverse of the above: the VFO dial value that makes the screen read `disp` in the current
    mode (v172; the FREQ keypad and the band-plan jump target frequencies shown on screen) */
 static uint32_t hh_cw_dial_for_display(uint32_t disp)
@@ -9879,12 +9888,19 @@ static void lm_plan_vfo_tick(void)
     const bool in_ssb = (p->ssb_lo != 0) && (f >= p->ssb_lo) && (f <= p->ssb_hi);
     const uint8_t m = ts.dmod_mode;
     if (in_cw && (m == DEMOD_USB || m == DEMOD_LSB)) {
+        const uint32_t disp0 = hh_display_freq();  /* = the dial in SSB: the number on screen */
         ts.cw_lsb = RadioManagement_CalculateCWSidebandMode();
         UiDriver_SetDemodMode(DEMOD_CW);
+        /* v173: the auto-switch keeps the shown frequency (14058 stays 14058, not 14058.6):
+           the VFO takes the sidetone offset the CW RX-offset display expects */
+        if (hh_cw_disp_mode()) df.tune_new = hh_cw_dial_for_display(disp0);
         lm_plan_st.last_f = df.tune_new;            /* the CW offset shift may move the dial */
         lm.scope_sig ^= 1u;
     } else if (in_ssb && m == DEMOD_CW) {
+        const uint32_t disp0 = hh_display_freq();
+        const bool had_off = hh_cw_disp_mode();
         UiDriver_SetDemodMode((f < 10000000UL) ? DEMOD_LSB : DEMOD_USB);
+        if (had_off) df.tune_new = disp0;           /* v173: leave CW keeping the shown frequency */
         lm_plan_st.last_f = df.tune_new;
         lm.scope_sig ^= 1u;
     }
@@ -9892,6 +9908,11 @@ static void lm_plan_vfo_tick(void)
 
 static void lm_apply_mode(uint8_t kind)
 {
+    /* v173: a mode change keeps the frequency shown on screen - entering or leaving the CW
+       RX-offset display (screen = VFO +/- sidetone) must not add/subtract the sidetone from
+       the number the operator set ("cand setez 14058 ii 14058 nu alte balarii") */
+    const uint32_t disp0 = hh_display_freq();
+    const bool had_off = hh_cw_disp_mode();
     switch (kind) {
     case LM_MODE_LSB: UiDriver_SetDemodMode(DEMOD_LSB); break;
     case LM_MODE_USB: UiDriver_SetDemodMode(DEMOD_USB); break;
@@ -9904,6 +9925,8 @@ static void lm_apply_mode(uint8_t kind)
     case LM_MODE_PSK:  ts.digital_mode = DigitalMode_BPSK; UiDriver_SetDemodMode(DEMOD_DIGI); break;
     default: break;
     }
+    if (hh_cw_disp_mode()) df.tune_new = hh_cw_dial_for_display(disp0);   /* new mode: VFO +/- sidetone */
+    else if (had_off) df.tune_new = disp0;                                 /* left the CW RX-offset display */
     lm_plan_after_mode(kind);                       /* v145: jump into the mode's band-plan segment */
 }
 
