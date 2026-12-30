@@ -4337,7 +4337,7 @@ static void UiDriver_ChangeBand(bool is_up)
    last digits zero" rounding must be applied to the frequency the operator sees, not to the
    raw VFO: snapping the raw VFO left the display stuck with the sidetone fraction
    (e.g. 14060.000 -> fast turn -> 14048.600 instead of 14048.000). */
-static int32_t UiDriver_CWDisplayOffset(void)
+int32_t UiDriver_CWDisplayOffset(void)
 {
     if (ts.dmod_mode == DEMOD_CW) {
         switch (ts.cw_offset_mode) {

@@ -271,6 +271,10 @@ void UiAction_ChangeDebugInfoDisplay(void);
 void UiAction_ChangeRfModPresence(void);
 void UiAction_ChangeVhfUhfModPresence(void);
 void UiAction_ChangeFrequencyByTouch(void);
+/* CW RX-offset modes show VFO +/- sidetone on screen: offset the display adds to df.tune_new
+   (+sidetone on USB, -sidetone on LSB, 0 in every other mode). Apply tuning steps to
+   df.tune_new + UiDriver_CWDisplayOffset() so the shown frequency stays on the step grid. */
+int32_t UiDriver_CWDisplayOffset(void);
 void Codec_RestartI2S(void);
 uint32_t UiDriver_GetActiveDSPFunctions(void);
 void UiDriver_UpdateDSPmode(uint8_t new_dsp_mode);

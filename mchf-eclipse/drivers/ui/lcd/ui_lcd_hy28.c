@@ -3195,6 +3195,33 @@ void UiLcdHy28_TouchscreenReadCoordinates()
     }
 }
 
+/* live finger tracking for drag gestures (modern main screen edge sliders).
+   IsDown(): finger on the panel (touch IRQ low), independent of the press/release state machine.
+   Track(): same check + one fresh raw sample mapped through the calibration coefficients, so
+   the caller can follow a finger that keeps moving while pressed. It does not modify
+   mchf_touchscreen.state or hr_x/hr_y, so the normal tap/long-press detection is untouched. */
+bool UiLcdHy28_TouchscreenIsDown(void)
+{
+    return mchf_touchscreen.present && !HAL_GPIO_ReadPin(TP_IRQ_PIO, TP_IRQ);
+}
+
+bool UiLcdHy28_TouchscreenTrack(int16_t* x, int16_t* y)
+{
+    if (!UiLcdHy28_TouchscreenIsDown()) return false;
+    uint16_t rx = 0, ry = 0;
+    UiLcdHy28_TouchscreenReadData(&rx, &ry);
+    if (rx == 0 && ry == 0) return false;       /* invalid sample (open / glitch) */
+    const int32_t fx = (int32_t)rx;
+    const int32_t fy = (int32_t)ry;
+    int32_t xn = mchf_touchscreen.cal[0] * fx + mchf_touchscreen.cal[1] * fy + mchf_touchscreen.cal[2];
+    int32_t yn = mchf_touchscreen.cal[3] * fx + mchf_touchscreen.cal[4] * fy + mchf_touchscreen.cal[5];
+    xn >>= 16;
+    yn >>= 16;
+    if (x != NULL) *x = (int16_t)xn;
+    if (y != NULL) *y = (int16_t)yn;
+    return true;
+}
+
 bool UiLcdHy28_TouchscreenPresenceDetection()
 {
     bool retval = false;
