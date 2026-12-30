@@ -280,11 +280,6 @@ void    UiLcdHy28_TouchscreenDetectPress(void);
 void 	UiLcdHy28_TouchscreenReadCoordinates(void);
 bool    UiLcdHy28_TouchscreenHasProcessableCoordinates(void);
 void    UiLcdHy28_TouchscreenInit(uint8_t mirror);
-/* live finger tracking for drag gestures (modern main screen edge-slide tuning): IsDown() is
-   true while the panel is touched (IRQ low), Track() also reads and calibrates the position.
-   Neither touches the press/release state machine (tp->state). */
-bool    UiLcdHy28_TouchscreenIsDown(void);
-bool    UiLcdHy28_TouchscreenTrack(int16_t* x, int16_t* y);
 
 
 /*

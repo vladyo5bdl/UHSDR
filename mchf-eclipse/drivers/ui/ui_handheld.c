@@ -639,9 +639,11 @@ static void hh_band_mode_text(char* right, size_t nr)
     snprintf(right, nr, "%s %s", band, hh_mode_str(ts.dmod_mode, ts.digital_mode));
 }
 
-static uint32_t hh_display_freq(void)
+/* CW RX-offset modes show the received signal frequency on screen: VFO plus/minus the sidetone
+   (the same rule as UiDriver_UpdateLcdFreq in the classic display, v164's UiDriver_CWDisplayOffset).
+   v171: applied to BOTH VFOs of the split line - the TX VFO used to be drawn raw. */
+static uint32_t hh_cw_corrected_freq(uint32_t f)
 {
-    uint32_t f = df.tune_new;
     if (ts.dmod_mode == DEMOD_CW) {
         switch (ts.cw_offset_mode) {
         case CW_OFFSET_LSB_RX:
@@ -658,6 +660,11 @@ static uint32_t hh_display_freq(void)
         }
     }
     return f;
+}
+
+static uint32_t hh_display_freq(void)
+{
+    return hh_cw_corrected_freq(df.tune_new);
 }
 
 /* modern frequency layout: 18x24 anti-aliased digit cells (ui_modern_freqfont.h), 3-digit
@@ -733,11 +740,13 @@ static void hh_fmt_freq_dots(uint32_t f, char* out, size_t n)
     snprintf(out, n, "%lu.%03lu.%03lu", mhz, khz, hz);
 }
 
-/* frequency of the other VFO (the TX VFO in split mode) */
+/* frequency of the other VFO (the TX VFO in split mode): shown with the same CW sidetone
+   correction as the RX VFO (v171; the classic UiDriver_UpdateLcdFreq offsets the TX frequency
+   too - "verifica te rog al vfo a si b. cred ca acolo nu se aplica corectia de sidetone") */
 static uint32_t hh_split_tx_freq(void)
 {
     uint8_t other = is_vfo_b() ? VFO_A : VFO_B;
-    return vfo[other].band[ts.band->band_mode].dial_value;
+    return hh_cw_corrected_freq(vfo[other].band[ts.band->band_mode].dial_value);
 }
 
 /* one modern anti-aliased frequency digit (18x24 cell, lm_fm_font) drawn rotated in portrait */
@@ -19726,168 +19735,9 @@ bool UiModern_EncoderPress(bool long_press)
     return true;
 }
 
-/* =====================================================================================
- **   v165: edge-slide tuning (touch, main screen) - the operator's "model" layout:
- **   two invisible vertical strips along the screen edges.
- **     LEFT  edge (x 0..LM_SLIDE_W-1): drag up/down = coarse, 1 kHz per notch
- **            (14060 -> 14061 ...; finger up = higher, finger down = lower).
- **     RIGHT edge (x LM_W-LM_SLIDE_W..LM_W-1): drag up/down = fine; the step follows the
- **            vertical quarter where the finger went down (top -> bottom):
- **            500 Hz, 100 Hz, 50 Hz, 10 Hz per notch.
- **   One notch = LM_SLIDE_NOTCH px of finger travel. The gesture takes the touch over only
- **   after LM_SLIDE_DRAG_MIN px of vertical movement, so taps and long-presses in the strips
- **   keep working. Once taken over, the touch press is marked processed (ts.tp->state), so the
- **   release no longer fires the tap/long-press action underneath. While sliding, the title
- **   band centre shows the active step ("SLIDE 1kHz" / "FINE 100Hz"); it is restored on
- **   release. The steps are applied to the frequency shown on screen (VFO +/- sidetone in
- **   CW RX-offset modes, see UiDriver_CWDisplayOffset), so the display stays on the grid.
- ** ===================================================================================== */
-#define LM_SLIDE_W          56      /* width of the left/right touch strips (v166: 22 -> 56, easy to hit; taps still win) */
-#define LM_SLIDE_NOTCH      10      /* pixels of vertical finger travel per step */
-#define LM_SLIDE_DRAG_MIN   10      /* vertical movement that turns a press into a slide */
-#define LM_SLIDE_POLL       2u      /* poll every 2 ts.sysclock ticks = 20 ms */
-
-enum { LM_SLIDE_IDLE = 0, LM_SLIDE_PRESS, LM_SLIDE_ACTIVE };
-
-static const uint16_t lm_slide_fine_hz[4] = { 500, 100, 50, 10 };   /* right strip, top -> bottom */
-
-typedef struct {
-    uint8_t  state;          /* LM_SLIDE_* */
-    uint8_t  right;          /* 0 = left strip (1 kHz), 1 = right strip (fine) */
-    uint8_t  zone;           /* right strip zone 0..3 (500/100/50/10 Hz) */
-    uint8_t  ignore;         /* this press did not start in a strip: ignore until release */
-    uint8_t  hint;           /* title band currently shows the slide hint */
-    int16_t  start_y;
-    int16_t  anchor_y;       /* y of the last applied notch */
-    uint32_t last_poll;      /* ts.sysclock of the last sample */
-} lm_slide_t;
-static lm_slide_t lmsl;
-
-static bool lm_slide_allowed(void)
-{
-    if (!lm.active || lm.screen != LM_SCREEN_MAIN) return false;
-    if (!hh_touch_calibrated()) return false;
-    if (lm_overlay_active() || lm_fsel_busy()) return false;
-    if (is_splitmode()) return false;                   /* split line: two VFOs on screen */
-    if (ts.txrx_mode != TRX_MODE_RX || ts.frequency_lock) return false;
-    return true;
-}
-
-/* step the displayed frequency by delta Hz (VFO +/- sidetone in CW RX-offset modes) */
-static void lm_slide_step(int32_t delta)
-{
-    const int32_t off = UiDriver_CWDisplayOffset();
-    int32_t disp = (int32_t)df.tune_new + off + delta;
-    if (disp < 100000L) disp = 100000L;
-    if (disp > 60000000L) disp = 60000000L;
-    df.tune_new = (uint32_t)(disp - off);
-    lm_draw_freq_area();
-}
-
-static void lm_slide_hint(void)
-{
-    const lm_cols_t* C = lm_cols_main();
-    char t[16];
-    if (lmsl.right) snprintf(t, sizeof(t), "FINE %uHz", (unsigned)lm_slide_fine_hz[lmsl.zone]);
-    else            snprintf(t, sizeof(t), "SLIDE 1kHz");
-    const uint16_t ty = lm_title_y();
-    hh_begin();
-    /* centre of the title band between the DSP tag (ends x=100) and the dBm/Hz readout (x=247) */
-    lm_fill(102, (uint16_t)(ty + 1), 144, 10, C->title);
-    lm_text_c(102, (uint16_t)(ty + 2), 144, t, C->value, C->title, HH_F_TINY);
-    hh_end();
-    lmsl.hint = 1;
-}
-
-static void lm_slide_reset(bool restore_title)
-{
-    if (lmsl.hint && restore_title && lm.active && lm.screen == LM_SCREEN_MAIN) {
-        lm_draw_title();                    /* put "SPECTRUM SCOPE" and the tags back */
-    }
-    lmsl.hint = 0;
-    lmsl.state = LM_SLIDE_IDLE;
-    lmsl.right = 0;
-    lmsl.zone = 0;
-}
-
-/* main-loop service (called from UiModern_Tick on every pass) */
-static void lm_slide_tick(void)
-{
-    const bool down = UiLcdHy28_TouchscreenIsDown();
-    const uint32_t now = ts.sysclock;
-
-    if (lm.screen != LM_SCREEN_MAIN) {
-        /* left the main screen (menu, band chooser, ...): drop the gesture; the main screen
-           repaints the title when it comes back */
-        lmsl.ignore = 0;
-        lmsl.hint = 0;
-        lmsl.state = LM_SLIDE_IDLE;
-        return;
-    }
-    if (!down) {
-        /* finger lifted: finish a running slide (title back); a press that never moved is left
-           to the normal tap / long-press handling */
-        if (lmsl.state == LM_SLIDE_ACTIVE) lm_slide_reset(true);
-        else if (lmsl.state == LM_SLIDE_PRESS) lmsl.state = LM_SLIDE_IDLE;
-        lmsl.ignore = 0;
-        return;
-    }
-    if (lmsl.ignore) return;
-
-    if (lmsl.state == LM_SLIDE_PRESS && ts.tp->state == TP_DATASETS_PROCESSED) {
-        /* the press was already consumed by a long-press action (e.g. split toggle): no slide */
-        lmsl.ignore = 1;
-        lmsl.state = LM_SLIDE_IDLE;
-        return;
-    }
-
-    if ((uint32_t)(now - lmsl.last_poll) < LM_SLIDE_POLL) return;
-    lmsl.last_poll = now;
-
-    int16_t x = 0, y = 0;
-    if (!UiLcdHy28_TouchscreenTrack(&x, &y)) return;    /* bad sample: try again next poll */
-
-    if (lmsl.state == LM_SLIDE_IDLE) {
-        if (!lm_slide_allowed()) { lmsl.ignore = 1; return; }
-        /* classify the press by where the finger went down: only the two edge strips count */
-        uint8_t right;
-        if (x < LM_SLIDE_W) right = 0;                          /* left strip: 1 kHz */
-        else if (x >= LM_W - LM_SLIDE_W) right = 1;             /* right strip: fine zones */
-        else { lmsl.ignore = 1; return; }
-        lmsl.right = right;
-        int zy = (int)y;
-        if (zy < 0) zy = 0;
-        if (zy >= LM_H) zy = LM_H - 1;
-        lmsl.zone = (uint8_t)((zy * 4) / LM_H);
-        lmsl.start_y = y;
-        lmsl.anchor_y = y;
-        lmsl.state = LM_SLIDE_PRESS;
-        return;
-    }
-
-    if (lmsl.state == LM_SLIDE_PRESS) {
-        int dy = (int)y - (int)lmsl.start_y;
-        if (dy < 0) dy = -dy;
-        if (dy < LM_SLIDE_DRAG_MIN) return;
-        /* it is a slide: take the touch over (suppresses the release tap / long-press) and
-           show the active step in the title band */
-        ts.tp->state = TP_DATASETS_PROCESSED;
-        lmsl.state = LM_SLIDE_ACTIVE;
-        lm_slide_hint();
-    }
-
-    if (lmsl.state == LM_SLIDE_ACTIVE) {
-        const int32_t step = lmsl.right ? (int32_t)lm_slide_fine_hz[lmsl.zone] : 1000;
-        while ((int)y <= (int)lmsl.anchor_y - LM_SLIDE_NOTCH) {    /* finger up = higher */
-            lmsl.anchor_y = (int16_t)(lmsl.anchor_y - LM_SLIDE_NOTCH);
-            lm_slide_step(step);
-        }
-        while ((int)y >= (int)lmsl.anchor_y + LM_SLIDE_NOTCH) {    /* finger down = lower */
-            lmsl.anchor_y = (int16_t)(lmsl.anchor_y + LM_SLIDE_NOTCH);
-            lm_slide_step(-step);
-        }
-    }
-}
+/* v171: the v165-v166 edge-slide tuning strips (left edge 1 kHz / right edge fine zones) were
+   removed at the operator's request ("scoate te rog ajustarea frecventei de pe marginea
+   ecranului"). The edges of the main screen are ordinary touch area again. */
 
 void UiModern_Tick(void)
 {
@@ -19944,8 +19794,6 @@ void UiModern_Tick(void)
         lm_draw_all();
         return;
     }
-    /* v165: edge-slide tuning (touch drag along the left/right screen edge, main screen) */
-    lm_slide_tick();
     /* CW beacon scheduler: runs on every active pass, whatever page is shown (the beacon keeps
        running in the background after its page is closed; BCN indicator in the status bar) */
     lm_cwb_service();
