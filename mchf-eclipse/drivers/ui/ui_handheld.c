@@ -16294,6 +16294,9 @@ bool UiModern_WsprRxActive(void)
  **   Contest use (20.12): the header shows the tuned frequency; the small encoders move
  **   the amber selection over the 6 messages and a short encoder press sends the selected
  **   one (long press = BACK); the VFO encoder still tunes the radio.
+ **   v182: repeat count per message - the "xN" badge on the right end of each row cycles
+ **   1x..10x on tap; a played message is sent N times (short RX gap between repetitions,
+ **   header shows "SEND n/N"), config words EEPROM ids 921..926 (ts.cw_msg_rep[]).
  **   Opened from the "CW MSG" tile in the tile menu.
  ** ===================================================================================== */
 #define LM_CWMS_HDR_Y       13
@@ -16309,8 +16312,11 @@ bool UiModern_WsprRxActive(void)
 #define LM_CWMS_NUM_X       10
 #define LM_CWMS_NUM_W       19
 #define LM_CWMS_NUM_H       17
-#define LM_CWMS_TXT_X       34          /* message text: 34 chars x 8 = 272 px, ends x 306 */
-#define LM_CWMS_TXT_CH      34
+#define LM_CWMS_TXT_X       34          /* message text: 30 chars x 8 = 240 px, ends x 274 (before the repeat badge) */
+#define LM_CWMS_TXT_CH      30
+#define LM_CWMS_REP_X       (LM_CWMS_CARD_X + LM_CWMS_CARD_W - 6 - LM_CWMS_REP_W)   /* 282: repeat badge on the right */
+#define LM_CWMS_REP_W       28
+#define LM_CWMS_REP_H       17
 #define LM_CWMS_BTN_Y       201
 #define LM_CWMS_BTN_H       34
 #define LM_CWMS_BTN_W       98
@@ -16344,11 +16350,42 @@ static struct {
     uint8_t  edit_slot;          /* slot being edited */
     uint8_t  tx_active;          /* we started a message transmission */
     uint8_t  playing;            /* slot being sent (0xFF = none) */
+    uint8_t  rep_total;          /* v182: repetitions of the current send (ts.cw_msg_rep[slot]) */
+    uint8_t  rep_left;           /* v182: repetitions still to send after the one on the air */
+    uint8_t  rep_wait;           /* v182: 1 = in the RX gap between two repetitions */
+    uint32_t rep_gap_tick;       /* v182: ts.sysclock when the gap started */
     char     edit[CW_MSG_LEN];   /* editor buffer */
     char     status[40];         /* hint / error text */
     char     freq_sig[16];       /* last frequency drawn in the header */
     uint32_t last_tick;
 } lmcw;
+
+/* v182: message repeat count (operator: "sa avem si de cate ori sa repete un mesaj ... gen
+   daca fac cq de yo5bdl k sa fie de 10 x transmis. selectabil 9 x 8 x 7 x 6x etc"): each of
+   the 6 slots has a stored count 1..CW_MSG_REP_MAX (ts.cw_msg_rep[], EEPROM ids 921..926),
+   shown in the amber/cyan badge on the right end of the row; tapping the badge cycles
+   1x -> 2x -> ... -> 10x -> 1x. When a message is played it is sent that many times with a
+   short RX gap between repetitions (LM_CWMS_REP_GAP); STOP / another message / closing the
+   page cancels the remaining repetitions. */
+#define LM_CWMS_REP_GAP   450u      /* ms in RX between two repetitions */
+static uint8_t lm_cwmsg_rep_get(uint8_t slot)
+{
+    if (slot >= CW_MSG_COUNT) return 1;
+    const uint8_t r = ts.cw_msg_rep[slot];
+    return (r >= 1u && r <= CW_MSG_REP_MAX) ? r : 1u;
+}
+
+static void lm_cwmsg_rep_set(uint8_t slot, uint8_t r)
+{
+    if (slot >= CW_MSG_COUNT) return;
+    if (r < 1u) r = 1u;
+    if (r > CW_MSG_REP_MAX) r = CW_MSG_REP_MAX;
+    ts.cw_msg_rep[slot] = r;
+    ts.menu_var_changed = 1;
+    if (ts.configstore_in_use == CONFIGSTORE_IN_USE_FLASH || ts.configstore_in_use == CONFIGSTORE_IN_USE_I2C) {
+        ConfigStorage_WriteVariable((uint16_t)(EEPROM_CWMSG_REP_0 + slot), (uint16_t)r);
+    }
+}
 
 /* store one message slot into ts.cw_msg_w and write the config words immediately (so a
    sudden power loss does not lose the edit; the normal save at power off writes them too) */
@@ -16395,6 +16432,8 @@ static void lm_cwmsg_stop(void)
         RadioManagement_Request_TxOff();
     }
     lmcw.tx_active = 0;
+    lmcw.rep_left = 0;              /* v182: cancel the remaining repetitions */
+    lmcw.rep_wait = 0;
 }
 
 /* send one CW text through the keyer path: put the characters into the keyer TX buffer and
@@ -16420,8 +16459,9 @@ static uint8_t lm_cw_send_text(const char* txt)
     return 0;
 }
 
-/* send one message of the CW MESSAGES page */
-static void lm_cwmsg_send(const char* txt)
+/* send one message of the CW MESSAGES page; v182: the slot's repeat count (1..10) arms the
+   repetition state machine in lm_cwmsg_tick (the message is re-queued after each pass) */
+static void lm_cwmsg_send(uint8_t slot, const char* txt)
 {
     if (txt == NULL || txt[0] == 0) return;
     const uint8_t rc = lm_cw_send_text(txt);
@@ -16430,20 +16470,33 @@ static void lm_cwmsg_send(const char* txt)
                  (rc == 2) ? "KEYER STRAIGHT" : ((rc == 3) ? "TX DISABLED" : ""));
         lmcw.tx_active = 0;
         lmcw.playing = 0xFF;
+        lmcw.rep_left = 0;
+        lmcw.rep_wait = 0;
         return;
     }
     lmcw.tx_active = 1;
+    lmcw.rep_total = lm_cwmsg_rep_get(slot);
+    lmcw.rep_left = (uint8_t)(lmcw.rep_total - 1u);
+    lmcw.rep_wait = 0;
     lmcw.status[0] = 0;
 }
 
-/* right side of the CW MESSAGES title bar (SENDING / CW nWPM / error hint), padded to a fixed
-   width so it can be updated in place over the title band without clearing it */
+/* right side of the CW MESSAGES title bar (SENDING / SEND n/total / CW nWPM / error hint),
+   padded to a fixed width so it can be updated in place over the title band without clearing
+   it. v182: with repeats the sending state shows the repetition counter ("SEND 3/10") */
 static void lm_cwmsg_draw_status(void)
 {
     const lm_cols_t* C = lm_cols_main();
     char right[28];
     if (lmcw.status[0]) snprintf(right, sizeof(right), "%s", lmcw.status);
-    else if (lmcw.tx_active) snprintf(right, sizeof(right), "%s", "SENDING");
+    else if (lmcw.tx_active) {
+        if (lmcw.rep_total > 1u) {
+            const unsigned cur = (unsigned)(lmcw.rep_total - lmcw.rep_left);
+            snprintf(right, sizeof(right), "SEND %u/%u", cur, (unsigned)lmcw.rep_total);
+        } else {
+            snprintf(right, sizeof(right), "%s", "SENDING");
+        }
+    }
     else snprintf(right, sizeof(right), "CW %uWPM", (unsigned)(ts.cw_keyer_speed & 0xFF));
     char field[28];
     lm_pad_field(field, sizeof(field), right, 12);
@@ -16509,6 +16562,18 @@ static void lm_cwmsg_draw_row(uint8_t i)
     } else {
         lm_text(LM_CWMS_TXT_X, (uint16_t)(y + (LM_CWMS_ROW_H - 12) / 2), "(empty)",
                 is_send ? C->bg : C->dimtxt, fill, HH_F_SMALL);
+    }
+    /* v182: repeat count badge ("x1" .. "x10") on the right end; amber when the slot repeats */
+    {
+        const uint8_t rep = lm_cwmsg_rep_get(i);
+        char rb[8];
+        snprintf(rb, sizeof(rb), "x%u", (unsigned)rep);
+        uint16_t rbg, rbrd, rfg;
+        if (is_send) { rbg = C->bg; rbrd = C->bg; rfg = C->value; }
+        else if (is_sel) { rbg = C->btn; rbrd = C->value; rfg = C->value; }
+        else { rbg = C->btn; rbrd = C->btnbrd; rfg = (rep > 1u) ? C->value : C->label; }
+        lm_round_panel(LM_CWMS_REP_X, (uint16_t)(y + 4), LM_CWMS_REP_W, LM_CWMS_REP_H, 5, rbrd, rbg, fill);
+        lm_text_c(LM_CWMS_REP_X, (uint16_t)(y + 6), LM_CWMS_REP_W, rb, rfg, rbg, HH_F_TINY);
     }
 }
 
@@ -16808,6 +16873,22 @@ static void lm_cwmsg_touch(int px, int py, bool long_press)
         const int row = (py - LM_CWMS_ROW_Y0) / (LM_CWMS_ROW_H + LM_CWMS_ROW_GAP);
         const int iny = (py - LM_CWMS_ROW_Y0) % (LM_CWMS_ROW_H + LM_CWMS_ROW_GAP);
         if (row >= 0 && row < CW_MSG_COUNT && iny < LM_CWMS_ROW_H) {
+            const uint16_t ry = (uint16_t)(LM_CWMS_ROW_Y0 + row * (LM_CWMS_ROW_H + LM_CWMS_ROW_GAP));
+            if (px >= LM_CWMS_REP_X && px < LM_CWMS_REP_X + LM_CWMS_REP_W &&
+                py >= (int)ry + 4 && py < (int)ry + 4 + LM_CWMS_REP_H) {
+                /* v182: repeat badge tap = cycle the slot's repeat count 1x -> 2x -> ... -> 10x -> 1x */
+                const uint8_t prev_sel_b = lmcw.sel;
+                uint8_t r = lm_cwmsg_rep_get((uint8_t)row);
+                r = (uint8_t)((r >= CW_MSG_REP_MAX) ? 1u : (r + 1u));
+                lm_cwmsg_rep_set((uint8_t)row, r);
+                lmcw.sel = (uint8_t)row;
+                lm_cwmsg_draw_row((uint8_t)row);
+                if (prev_sel_b != (uint8_t)row && prev_sel_b < CW_MSG_COUNT) lm_cwmsg_draw_row(prev_sel_b);
+                char rb[8];
+                snprintf(rb, sizeof(rb), "x%u", (unsigned)r);
+                lm_tap_flash(LM_CWMS_REP_X, (uint16_t)(ry + 4), LM_CWMS_REP_W, LM_CWMS_REP_H, rb, HH_F_TINY);
+                return;
+            }
             char txt[CW_MSG_LEN + 2];
             lm_cwmsg_read_slot((uint8_t)row, txt, sizeof(txt));
             const uint8_t prev_sel = lmcw.sel;
@@ -16816,7 +16897,7 @@ static void lm_cwmsg_touch(int px, int py, bool long_press)
             if (long_press || txt[0] == 0) {
                 lm_cwmsg_edit_open((uint8_t)row);
             } else {
-                lm_cwmsg_send(txt);
+                lm_cwmsg_send((uint8_t)row, txt);
                 lmcw.playing = lmcw.tx_active ? (uint8_t)row : 0xFF;
                 /* update only what changed (selection frame, sending row, header status, STOP
                    button) - no full-page clear + redraw = no flicker */
@@ -16867,7 +16948,7 @@ static void lm_cwmsg_encoder_press(bool long_press)
         lm_cwmsg_edit_open(row);
         return;
     }
-    lm_cwmsg_send(txt);
+    lm_cwmsg_send(row, txt);
     lmcw.playing = lmcw.tx_active ? row : 0xFF;
     lm_cwmsg_draw_status();
     lm_cwmsg_draw_row(row);
@@ -16884,14 +16965,42 @@ static void lm_cwmsg_tick(void)
     if (lmcw.editing) return;
     lm_cwmsg_draw_freq();           /* the VFO encoder keeps tuning the radio: follow it */
     if (lmcw.tx_active && ts.txrx_mode != TRX_MODE_TX && !DigiModes_TxBufferHasData()) {
-        /* the keyer has sent the whole message and the radio is back in RX: update only the
-           sending row, the header status and the STOP button (no full-page flicker) */
-        const uint8_t pl = lmcw.playing;
-        lmcw.tx_active = 0;
-        lmcw.playing = 0xFF;
-        lm_cwmsg_draw_status();
-        if (pl < CW_MSG_COUNT) lm_cwmsg_draw_row(pl);
-        lm_cwmsg_draw_button(1);
+        /* the keyer has sent the whole message and the radio is back in RX.
+           v182: when the slot repeats (rep_left > 0) wait LM_CWMS_REP_GAP in RX, then queue
+           the same message again (status "SEND n/total" keeps running, row stays amber);
+           when no repetitions are left update the sending row, the header status and the
+           STOP button (no full-page flicker). */
+        bool done = (lmcw.rep_left == 0);
+        if (!done) {
+            if (!lmcw.rep_wait) {
+                lmcw.rep_wait = 1;
+                lmcw.rep_gap_tick = ts.sysclock;
+            } else if ((uint32_t)(ts.sysclock - lmcw.rep_gap_tick) >= LM_CWMS_REP_GAP) {
+                char txt[CW_MSG_LEN + 2];
+                lm_cwmsg_read_slot(lmcw.playing, txt, sizeof(txt));
+                const uint8_t rc = lm_cw_send_text(txt);
+                lmcw.rep_wait = 0;
+                if (rc == 0) {
+                    lmcw.rep_left--;                    /* next repetition on the air */
+                    lm_cwmsg_draw_status();             /* SEND n/total counter */
+                } else {
+                    lmcw.rep_left = 0;
+                    snprintf(lmcw.status, sizeof(lmcw.status), "%s",
+                             (rc == 2) ? "KEYER STRAIGHT" : ((rc == 3) ? "TX DISABLED" : ""));
+                    done = true;
+                }
+            }
+        }
+        if (done) {
+            const uint8_t pl = lmcw.playing;
+            lmcw.tx_active = 0;
+            lmcw.playing = 0xFF;
+            lmcw.rep_wait = 0;
+            lmcw.rep_total = 0;
+            lm_cwmsg_draw_status();
+            if (pl < CW_MSG_COUNT) lm_cwmsg_draw_row(pl);
+            lm_cwmsg_draw_button(1);
+        }
     }
 }
 
@@ -16902,6 +17011,9 @@ static void lm_cwmsg_open(void)
     lmcw.editing = 0;
     lmcw.tx_active = 0;
     lmcw.playing = 0xFF;
+    lmcw.rep_total = 0;
+    lmcw.rep_left = 0;
+    lmcw.rep_wait = 0;
     lmcw.status[0] = 0;
     lmcw.sel = 0;
     lmcw.freq_sig[0] = 0;
@@ -16913,6 +17025,9 @@ static void lm_cwmsg_close(void)
     if (lmcw.tx_active) lm_cwmsg_stop();
     lmcw.editing = 0;
     lmcw.playing = 0xFF;
+    lmcw.rep_total = 0;
+    lmcw.rep_left = 0;
+    lmcw.rep_wait = 0;
     lmcw.status[0] = 0;
     lm_menu_close();                /* BACK returns straight to the main screen */
 }

@@ -791,7 +791,16 @@ void		UiConfiguration_UpdateMacroCap(void);
    once at load; 1 = current) */
 #define EEPROM_MODERN_PWRV2                          920
 
-#define EEPROM_FIRST_UNUSED                          921  // change this if new value ids are introduced, must be correct at any time
+/* v182: repeat count of the CW MESSAGES slots (1..CW_MSG_REP_MAX): how many times tapping the
+   message sends it (1x = once .. 10x) */
+#define EEPROM_CWMSG_REP_0                           921
+#define EEPROM_CWMSG_REP_1                           922
+#define EEPROM_CWMSG_REP_2                           923
+#define EEPROM_CWMSG_REP_3                           924
+#define EEPROM_CWMSG_REP_4                           925
+#define EEPROM_CWMSG_REP_5                           926
+
+#define EEPROM_FIRST_UNUSED                          927  // change this if new value ids are introduced, must be correct at any time
 
 #define MAX_VAR_ADDR (EEPROM_FIRST_UNUSED - 1)
 

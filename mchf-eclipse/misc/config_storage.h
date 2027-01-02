@@ -22,8 +22,9 @@
    911..912 = CW beacon slot/interval, 913 = backlight brightness, 914 = LCD gamma/contrast preset,
    915 = waterfall palette preset, 916 = scope colour, 917 = waterfall noise cleaning,
    918 = scope grid colour, 919 = centre/marker line colour (v150),
-   920 = power_levels_v2 migration marker (v154) */
-#define NB_OF_VAR               (0x399)
+   920 = power_levels_v2 migration marker (v154),
+   921..926 = CW MESSAGES repeat count per slot 0..5 (v182) */
+#define NB_OF_VAR               (0x39F)
 
 
 void ConfigStorage_Init(void);

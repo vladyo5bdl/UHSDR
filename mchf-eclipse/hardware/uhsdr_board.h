@@ -47,6 +47,9 @@ struct mchf_waterfall
    CW_MSG_LEN bytes (39 chars + NUL), stored as 16-bit config words (EEPROM ids 791..) */
 #define CW_MSG_COUNT            6
 #define CW_MSG_LEN              40
+/* v182: per-slot repeat count 1..10 (how many times a message is sent when played; the
+   repeat badge on each CW MESSAGES row cycles 1x..10x, like the contest loggers) */
+#define CW_MSG_REP_MAX          10
 
 typedef enum {
     DEMOD_USB       =   0,
@@ -789,6 +792,7 @@ typedef struct TransceiverState
     uint16_t modern_myinfo[12]; // FT8/FT4 MY INFO record (24 bytes as 12 x 16-bit config vars, EEPROM ids 779..790)
     uint8_t modern_ui_style; // modern main screen style: 1 = classic navy-blue look (photo/v12 style, default), 0 = dark grey/amber look (EEPROM id 326)
     uint16_t cw_msg_w[CW_MSG_COUNT * CW_MSG_LEN / 2]; // CW keyer messages of the modern UI (CW_MSG_COUNT x CW_MSG_LEN chars, 2 chars per word), EEPROM ids 791..910
+    uint8_t cw_msg_rep[CW_MSG_COUNT]; // v182: repeat count per CW message slot, 1..CW_MSG_REP_MAX, EEPROM ids 921..926
     uint8_t cw_beacon_slot; // CW beacon (modern UI CW BEACON page): CW MESSAGES slot 0..5 (EEPROM id 911)
     uint8_t cw_beacon_int_idx; // CW beacon interval index 0..4 = 1/3/5/10/15 minutes (EEPROM id 912)
     uint8_t lcd_gamma_preset; // modern UI CON pill: LCD gamma/contrast preset 0 = STD, 1 = HIGH, 2 = LOW (EEPROM id 914)

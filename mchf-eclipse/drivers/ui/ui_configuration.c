@@ -419,6 +419,13 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     { ConfigEntry_UInt8, EEPROM_MODERN_LINE, &ts.modern_line_col, 0, 0, 10 },
     /* v154: power level table v2 migration marker (0 = old indices stored, remapped at load; 1 = new) */
     { ConfigEntry_UInt8, EEPROM_MODERN_PWRV2, &ts.power_levels_v2, 0, 0, 1 },
+    /* v182: CW MESSAGES repeat count per slot (1..CW_MSG_REP_MAX; 10 = a message is sent 10 times) */
+    { ConfigEntry_UInt8, EEPROM_CWMSG_REP_0, &ts.cw_msg_rep[0], 1, 1, CW_MSG_REP_MAX },
+    { ConfigEntry_UInt8, EEPROM_CWMSG_REP_1, &ts.cw_msg_rep[1], 1, 1, CW_MSG_REP_MAX },
+    { ConfigEntry_UInt8, EEPROM_CWMSG_REP_2, &ts.cw_msg_rep[2], 1, 1, CW_MSG_REP_MAX },
+    { ConfigEntry_UInt8, EEPROM_CWMSG_REP_3, &ts.cw_msg_rep[3], 1, 1, CW_MSG_REP_MAX },
+    { ConfigEntry_UInt8, EEPROM_CWMSG_REP_4, &ts.cw_msg_rep[4], 1, 1, CW_MSG_REP_MAX },
+    { ConfigEntry_UInt8, EEPROM_CWMSG_REP_5, &ts.cw_msg_rep[5], 1, 1, CW_MSG_REP_MAX },
     // the entry below MUST be the last entry, and only at the last position Stop is allowed
     {
         ConfigEntry_Stop
