@@ -4386,19 +4386,23 @@ static uint8_t  lm_btn_wd_arr[LM_BTN_NUM];
 #define LM_BTN_Y_CL         212      /* classic style: smaller buttons, IC-7300-like (4 px bottom margin) */
 #define LM_BTN_H_CL         24
 
-/* mode-dependent bottom pills (v131): the MENU pill is gone (the physical MENU key opens the tile
-   menu). CW mode (v132: the WPM pill was replaced by the CW DECODE button; v151: the CW MSG pill
-   was replaced by SPAN and the CW DECODE label shortened to CW DEC so the 5 pills fit the row):
-   CW TUNE | CW DEC | SPLIT | VFO A/B | SPAN - CW DEC switches the CW decoder on/off (lit while
-   on; the CW DECODE panel replaces the waterfall box), SPAN cycles the spectrum span exactly
-   like the SSB pill (LM_BA_SPAN). CW MESSAGES stay reachable from the CW MSG tile of the tile
-   menu. Other modes (SSB/AM/FM): see the rows below. Widths follow the labels (8x12 font, 8 px
-   advance, 6 px padding); the spare width is shared evenly. */
-enum { LM_BA_CWTUNE = 0, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG, LM_BA_TUNE,
+/* mode-dependent bottom pills. v176: operator's decision - the CW row is the original F1-F5
+   mirror again, like the physical keys: MENU | CW TUNE | SPLIT | VFO A/B | TUNE.
+     MENU      = tile menu (tap, same as F1 short); long press = the MENU 2 popup (same as F1 long)
+     CW TUNE   = zero-beat snap (F2; lit while armed)
+     SPLIT     = split on/off (F3)
+     VFO A/B   = swap VFO A/B (F4)
+     TUNE      = tune carrier on/off (F5; v176: START/CANCEL confirmation before the carrier starts)
+   The CW decoder ("CW DEC" pill, v132) and the SPAN setting ("SPAN" pill, v151) moved into the
+   MENU 2 popup (the CW DECODE panel replaces the waterfall box; SPAN cycles 48k .. 1.5k as
+   before); CW MESSAGES stay reachable from the CW MSG tile / MENU 2. Other modes (SSB/AM/FM):
+   see the rows below. Widths follow the labels (8x12 font, 8 px advance, 6 px padding); the
+   spare width is shared evenly. */
+enum { LM_BA_MENU = 0, LM_BA_CWTUNE, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG, LM_BA_TUNE,
        LM_BA_FT8, LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG,
        LM_BA_FT8EXIT, LM_BA_BW, LM_BA_NB, LM_BA_NR, LM_BA_MICOMP, LM_BA_SPAN };
-static const char* const lm_btn_lab_cw[]  = { "CW TUNE", "CW DEC", "SPLIT", "VFO A/B", "SPAN" };
-static const uint8_t       lm_btn_act_cw[] = { LM_BA_CWTUNE, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_SPAN };
+static const char* const lm_btn_lab_cw[]  = { "MENU", "CW TUNE", "SPLIT", "VFO A/B", "TUNE" };
+static const uint8_t       lm_btn_act_cw[] = { LM_BA_MENU, LM_BA_CWTUNE, LM_BA_SPLIT, LM_BA_VFO, LM_BA_TUNE };
 /* v137: non-CW modes: one "FT8" pill starts/stops the FT8/FT4 decoder on the main screen
    (v135 had removed TUNE | SPLIT | VFO A/B); while the main-screen FT8 view is on the row
    becomes the FT8 button set like the FT8 page (protocol toggle, HOLD/CLEAR, MAP, MY INFO,
@@ -4676,6 +4680,7 @@ static void lm_ftx_rx_service(void);
 static void lm_myinfo_open(void);
 static float32_t lm_center_shift(void);
 static void lm_menu_open(void);
+static void lm_menu_close(void);
 static void lm_menu_touch(int px, int py, bool long_press);
 static void lm_freq_open(void);
 static void lm_freq_touch(int px, int py, bool long_press);
@@ -8038,6 +8043,22 @@ static void lm_span_label(char* out, size_t n)
     snprintf(out, n, "SPAN %s", lm_span_txt[m]);
 }
 
+/* v176: CW decoder on/off - moved from the old "CW DEC" bottom pill (v132) into the MENU 2 popup
+   now that the CW row mirrors F1-F5 again. Switching ON starts from a clean decoder state:
+   the states recorded while it was off are dropped and the timing averages are re-learned
+   (v157: before, the first characters after switching on came out of the stale buffer as a
+   burst of garbage). Lit state (MENU 2 cell): ON while ts.cw_decoder_enable != 0. */
+static void lm_cwdec_toggle(void)
+{
+    if (ts.cw_decoder_enable == 0) {
+        CwDecoder_Reset();                 /* safe here: decoder still disabled */
+    }
+    ts.cw_decoder_enable = (uint8_t)((ts.cw_decoder_enable != 0) ? 0 : 1);
+    ts.menu_var_changed = 1;
+    if (ts.dmod_mode == DEMOD_CW) UiDriver_UpdateDemodSpecificDisplayAfterParamChange();
+    Board_RedLed(LED_STATE_OFF);
+}
+
 static void lm_btn_layout(void)
 {
     /* pick the label/action set of the current mode, compute the widths from the text
@@ -8174,7 +8195,8 @@ static void lm_draw_buttons(bool force)
 #define LM_OVL_WIN    2
 #define LM_OVL_SWR    3
 #define LM_OVL_PWR    4      /* v154: TX power chooser popup (tap the PWR pill in the top bar) */
-#define LM_OVL_MENU2  5      /* v167: MENU 2 quick operating popup (long press MODE on the main screen) */
+#define LM_OVL_MENU2  5      /* v167: MENU 2 quick operating popup (v176: long press F1 / on-screen MENU pill) */
+#define LM_OVL_TUNE   6      /* v176: TUNE confirmation popup (START / CANCEL before the carrier starts) */
 #define LM_WIN_BW     1
 #define LM_WIN_DSP    2
 #define LM_WIN_NB     3      /* v141: NB popup (SSB pill): noise blanker on/off + level */
@@ -8371,7 +8393,7 @@ static void lm_encpop_update(uint8_t enc, bool force)
 static void lm_encpop_show(uint8_t enc)
 {
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
-    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR || lovl.kind == LM_OVL_PWR || lovl.kind == LM_OVL_MENU2) return;     /* a modal popup owns the screen */
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR || lovl.kind == LM_OVL_PWR || lovl.kind == LM_OVL_MENU2 || lovl.kind == LM_OVL_TUNE) return;     /* a modal popup owns the screen */
     if (enc > 2) return;
     lovl.ep_tick = ts.sysclock;
     /* force = false: after a fade lovl.kind is NONE, so the first call still draws the full
@@ -8640,7 +8662,7 @@ static void lm_win_open(uint8_t kind)
     /* (re)draw the spectrum underneath first when switching between the two windows or when an
        encoder popup / the v154 power chooser was up: the old popup/window may reach outside the
        new window's rectangle */
-    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_ENCPOP || lovl.kind == LM_OVL_PWR) lm_draw_middle_force();
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_ENCPOP || lovl.kind == LM_OVL_PWR || lovl.kind == LM_OVL_TUNE) lm_draw_middle_force();
     lovl.kind = LM_OVL_WIN;
     lovl.win_kind = kind;
     lovl.win_sel = 0;
@@ -8877,26 +8899,32 @@ static bool lm_win_touch(int px, int py, bool long_press)
    function assignment (the operator: "scoate din meniul2 rit-ul (il pot accesa altcumva)").
    The popup no longer touches ts.rit_value and the VFO knob / small encoders do nothing while
    it is open. The RIT indicator in the frequency block (v167: "RIT+60" instead of the band
-   name, driven by ts.rit_value from the RIT encoder) stays. 8 cells in a 4 x 2 grid
-   (66 x 34 px, card 298 x 97 px): LOCK | TUNE | IN | TX  /  AGC | CW MSG | W.NOISE | SCOPE.
-   Layout: card 298 x 97 px over the spectrum area, 4 columns x 2 rows of 66 x 34 px cells
+   name, driven by ts.rit_value from the RIT encoder) stays.
+   v176: opened with a LONG PRESS of F1 (physical) or a long press on the on-screen MENU pill
+   (the physical MODE key is the mode-change key again; the tile menu stays on F1 short / MENU
+   pill tap). Two cells were added now that CW DECODER and SPAN left the bottom row: CW DEC
+   (the CW decoder on/off that used to be the "CW DEC" pill) and SPAN (the spectrum span that
+   used to be the "SPAN" pill: tap cycles 48k .. 1.5k, long press = back to 48k). 10 cells in
+   a 5 x 2 grid (56 x 34 px, card 310 x 97 px):
+     LOCK | TUNE | IN | TX | AGC  /  CW MSG | CW DEC | W.NOISE | SCOPE | SPAN.
+   Layout: card 310 x 97 px over the spectrum area, 5 columns x 2 rows of 56 x 34 px cells
    (tiny label + 8x12 value). Tap a cell = action (the card stays open and updates); the popup
    stays on screen until the operator closes it (v168: no idle timeout): tap outside the card,
-   a second long press of MODE (or opening another popup / the tile menu) closes it. */
-#define LM_M2_COLS      4
+   a second long press of F1 / the MENU pill (or opening another popup / the tile menu) closes it. */
+#define LM_M2_COLS      5
 #define LM_M2_ROWS      2
 #define LM_M2_N         (LM_M2_COLS * LM_M2_ROWS)
-#define LM_M2_CW        66
+#define LM_M2_CW        56
 #define LM_M2_CH        34
-#define LM_M2_GAP       6
+#define LM_M2_GAP       5
 #define LM_M2_RGAP      5
-#define LM_M2_PAD       8
+#define LM_M2_PAD       5
 #define LM_M2_TH        14
-#define LM_M2_W         (2 * LM_M2_PAD + LM_M2_COLS * LM_M2_CW + (LM_M2_COLS - 1) * LM_M2_GAP)          /* 298 */
+#define LM_M2_W         (2 * LM_M2_PAD + LM_M2_COLS * LM_M2_CW + (LM_M2_COLS - 1) * LM_M2_GAP)          /* 310 */
 #define LM_M2_H         (LM_M2_TH + 5 + LM_M2_ROWS * LM_M2_CH + (LM_M2_ROWS - 1) * LM_M2_RGAP + 5)     /* 97 */
 
-enum { LM_M2_LOCK = 0, LM_M2_TUNE, LM_M2_IN, LM_M2_TX, LM_M2_AGC, LM_M2_CWMSG, LM_M2_WFNOISE,
-       LM_M2_SCOPE };
+enum { LM_M2_LOCK = 0, LM_M2_TUNE, LM_M2_IN, LM_M2_TX, LM_M2_AGC, LM_M2_CWMSG, LM_M2_CWDEC,
+       LM_M2_WFNOISE, LM_M2_SCOPE, LM_M2_SPAN };
 
 static const char* const lm_m2_in_lab[TX_AUDIO_NUM] = { "MIC", "L>L", "L>R", "DIG", "DIQ" };
 static const char* const lm_m2_agc_lab[6] = { "VLONG", "LONG", "SLOW", "MED", "FAST", "OFF" };
@@ -8957,8 +8985,13 @@ static void lm_m2_cell_text(uint8_t i, const char** lab, char* val, size_t nv, b
         *lab = "CW MSG";
         snprintf(val, nv, "%s", "KEYER");
         break;
+    case LM_M2_CWDEC:
+        *lab = "CW DEC";                         /* v176: the old bottom pill, now a MENU 2 cell */
+        snprintf(val, nv, "%s", ts.cw_decoder_enable ? "ON" : "OFF");
+        *lit = (ts.cw_decoder_enable != 0);
+        break;
     case LM_M2_WFNOISE:
-        *lab = "W.NOISE";                        /* 7 chars: fits the 52 px cell in the 8x8 font */
+        *lab = "W.NOISE";                        /* 7 chars (49 px in the 8x8 tiny font): fits the 56 px cell */
         snprintf(val, nv, "%s", (ts.waterfall.noise == WATERFALL_NOISE_WEAK) ? "WEAK" :
                                  (ts.waterfall.noise == WATERFALL_NOISE_HARD) ? "HARD" : "MEDIUM");
         break;
@@ -8968,6 +9001,14 @@ static void lm_m2_cell_text(uint8_t i, const char** lab, char* val, size_t nv, b
         if (m == SPECTRUM_DUAL) snprintf(val, nv, "%s", "DUAL");
         else if (m == SPECTRUM_SCOPE) snprintf(val, nv, "%s", "SCOPE");
         else snprintf(val, nv, "%s", ((ts.expflags2 & EXPFLAGS2_WFALL3D) != 0) ? "WF 3D" : "WFALL");
+        break;
+    }
+    case LM_M2_SPAN: {                           /* v176: the old SPAN pill, now a MENU 2 cell */
+        uint8_t m = sd.magnify;
+        if (m >= (uint8_t)MAGNIFY_NUM) m = MAGNIFY_MIN;
+        *lab = "SPAN";
+        snprintf(val, nv, "%s", lm_span_txt[m]);
+        *lit = (sd.magnify != 0);                /* lit while zoomed in (span < 48 kHz), like the pill was */
         break;
     }
     default:
@@ -9040,7 +9081,6 @@ static void lm_m2_open(void)
 /* tap (or long press) on a MENU 2 cell */
 static void lm_m2_act(uint8_t i, bool long_press)
 {
-    (void)long_press;
     switch (i) {
     case LM_M2_LOCK: ts.frequency_lock = !ts.frequency_lock; break;
     case LM_M2_TUNE:
@@ -9050,6 +9090,7 @@ static void lm_m2_act(uint8_t i, bool long_press)
         } else {
             UiDriver_ToggleTuneMode();
             if (ts.tune) lovl.m2_tune_owned = 1;
+            else return;        /* v176: carrier not started - the START/CANCEL popup replaced MENU 2 */
         }
         break;
     case LM_M2_IN:
@@ -9069,12 +9110,29 @@ static void lm_m2_act(uint8_t i, bool long_press)
         lm_m2_close();                  /* popup closes (stops its carrier if any) */
         lm_cwmsg_open();                /* CW keyer messages page, same as the tile menu tile */
         return;
+    case LM_M2_CWDEC:                   /* v176: CW decoder on/off (same as the old CW DEC pill) */
+        lm_cwdec_toggle();
+        break;
     case LM_M2_WFNOISE:
         ts.waterfall.noise = (uint8_t)((ts.waterfall.noise >= WATERFALL_NOISE_MAX) ? WATERFALL_NOISE_MIN : (ts.waterfall.noise + 1));
         ts.menu_var_changed = 1;
         break;
     case LM_M2_SCOPE:
         UiAction_ToggleWaterfallScopeDisplay();     /* redraws the middle under the popup */
+        break;
+    case LM_M2_SPAN:                    /* v176: same as the old SPAN pill: tap cycles 48k .. 1.5k,
+                                           long press = back to the full 48 kHz span */
+        if (long_press) {
+            if (sd.magnify != MAGNIFY_MIN) {
+                sd.magnify = MAGNIFY_MIN;
+                UiDriver_SpectrumChangeLayoutParameters();
+                ts.menu_var_changed = 1;
+            }
+        } else {
+            sd.magnify = (uint8_t)(((uint16_t)sd.magnify + 1u) % (uint16_t)MAGNIFY_NUM);
+            UiDriver_SpectrumChangeLayoutParameters();
+            ts.menu_var_changed = 1;
+        }
         break;
     default:
         return;
@@ -9180,10 +9238,93 @@ static void lm_pwr_open(void)
     if (lovl.kind == LM_OVL_SWR) return;
     if (lovl.kind == LM_OVL_PWR) { lm_pwr_close(); return; }
     if (lovl.kind == LM_OVL_MENU2) lm_m2_close();       /* v167: MENU 2 closes (and stops its carrier) */
-    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_ENCPOP) lm_draw_middle_force();   /* clear the old popup under */
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_ENCPOP || lovl.kind == LM_OVL_TUNE) lm_draw_middle_force();   /* clear the old popup under */
     lovl.kind = LM_OVL_PWR;
     lovl.pwr_tick = ts.sysclock;
     lm_pwr_draw();
+}
+
+/* ---------------------------------------------------- TUNE confirmation popup (v176)
+
+   Operator's request: with TUNE back on the F5 pill and on the physical F5 key, other users
+   could press it with no antenna connected. Starting the tune carrier from the modern screen
+   now asks first: a small card over the spectrum area - title "TUNE CARRIER", the question
+   "ANTENNA CONNECTED?" and two buttons, START (amber) and CANCEL. The hook
+   UiModern_ConfirmTune (called from UiAction_ToggleTuneMode before the carrier is switched on)
+   covers the physical F5 short press, the on-screen TUNE pill, the MENU 2 TUNE cell and the
+   tile menu TUNE tile; stopping an active carrier is never delayed. A second F5 press while
+   the card is up closes it (cancel), as does CANCEL or a tap outside the card. The SWR sweep
+   drives the carrier itself (lm_swr_start) and does not go through this path. */
+#define LM_TC_W       220
+#define LM_TC_H       68
+#define LM_TC_BW      88
+#define LM_TC_BH      26
+#define LM_TC_BGAP    12
+#define LM_TC_TH      14
+
+static void lm_tc_geom(uint16_t* cx, uint16_t* cy)
+{
+    const uint16_t sy = lm_spec_y(), sb = lm_spec_bottom();
+    *cx = (uint16_t)((LM_W - LM_TC_W) / 2);
+    *cy = (uint16_t)(sy + ((sb - sy > LM_TC_H) ? ((sb - sy - LM_TC_H) / 2) : 0));
+}
+
+static void lm_tc_btn_rect(uint8_t i, uint16_t* x, uint16_t* y)
+{
+    uint16_t cx, cy;
+    lm_tc_geom(&cx, &cy);
+    const uint16_t x0 = (uint16_t)(cx + (LM_TC_W - (2 * LM_TC_BW + LM_TC_BGAP)) / 2);
+    *x = (uint16_t)(x0 + i * (LM_TC_BW + LM_TC_BGAP));
+    *y = (uint16_t)(cy + LM_TC_TH + 6 + 14);     /* below the title strip + the question line */
+}
+
+static void lm_tc_draw(void)
+{
+    const lm_cols_t* C = lm_cols_main();
+    uint16_t cx, cy;
+    lm_tc_geom(&cx, &cy);
+    hh_begin();
+    lm_round_panel(cx, cy, LM_TC_W, LM_TC_H, 7, C->cardbrd, C->card, C->bg);
+    lm_fill((uint16_t)(cx + 4), (uint16_t)(cy + 3), (uint16_t)(LM_TC_W - 8), LM_TC_TH, C->title);
+    lm_text_c(cx, (uint16_t)(cy + 4), LM_TC_W, "TUNE CARRIER", C->value, C->title, HH_F_SMALL);
+    lm_text_c(cx, (uint16_t)(cy + 22), LM_TC_W, "ANTENNA CONNECTED?", C->label, C->card, HH_F_TINY);
+    hh_end();
+    for (uint8_t i = 0; i < 2; i++) {
+        uint16_t bx, by;
+        lm_tc_btn_rect(i, &bx, &by);
+        const bool start = (i == 0);
+        const uint16_t brd = start ? C->value : C->btnbrd;
+        const uint16_t fil = start ? C->value : C->btn;
+        const uint16_t fg  = start ? C->bg : C->btntxt;
+        lm_round_panel(bx, by, LM_TC_BW, LM_TC_BH, 5, brd, fil, C->card);
+        lm_text_c(bx, (uint16_t)(by + (LM_TC_BH - 12) / 2), LM_TC_BW, start ? "START" : "CANCEL", fg, fil, HH_F_SMALL);
+    }
+}
+
+/* button under the point: 0 = START, 1 = CANCEL, -1 = elsewhere on the card / outside */
+static int lm_tc_hit(int px, int py)
+{
+    for (uint8_t i = 0; i < 2; i++) {
+        uint16_t bx, by;
+        lm_tc_btn_rect(i, &bx, &by);
+        if (px >= (int)bx && px < (int)bx + LM_TC_BW && py >= (int)by && py < (int)by + LM_TC_BH) return (int)i;
+    }
+    return -1;
+}
+
+static void lm_tc_close(void)
+{
+    if (lovl.kind != LM_OVL_TUNE) return;
+    lovl.kind = LM_OVL_NONE;
+    lm_draw_middle_force();
+}
+
+static void lm_tc_open(void)
+{
+    lovl.kind = LM_OVL_TUNE;
+    lovl.pend_vfo = 0;
+    lovl.pend_dirty = 0;
+    lm_tc_draw();
 }
 
 /* ---------------------------------------------------- SWR sweep (v140: 17 points x 10 kHz, +/-80 kHz) */
@@ -9539,6 +9680,19 @@ static void lm_overlay_tick(void)
 /* touch on the main screen while an overlay is up: true = consumed */
 static bool lm_overlay_touch(int px, int py, bool long_press)
 {
+    if (lovl.kind == LM_OVL_TUNE) {
+        /* v176: TUNE confirmation: START really switches the carrier on (same path as F5, no
+           second confirmation); CANCEL or any tap outside the card closes it, nothing is keyed */
+        const int hit = lm_tc_hit(px, py);
+        if (hit == 0) {
+            lovl.kind = LM_OVL_NONE;
+            UiDriver_ToggleTuneModeConfirmed();
+            lm_draw_middle_force();
+        } else {
+            lm_tc_close();
+        }
+        return true;
+    }
     if (lovl.kind == LM_OVL_MENU2) {
         /* v167: MENU 2: a tap on a cell runs its action (card stays, values update); a tap
            outside the card closes it */
@@ -9652,17 +9806,42 @@ bool UiModern_PowerKey(void)
     return true;
 }
 
-/* v167: physical MODE key (G1) LONG press - on the modern main screen it opens / toggles the
-   MENU 2 quick operating popup (RIT, LOCK, TUNE, IN input source for digital work, TX, AGC,
-   CW MSG, WF NOISE, SCOPE). The short press still opens the tile menu.
-   Returns false when not on the modern main screen (classic / other pages keep their old
-   "alternative demodulation mode" long-press action). */
-bool UiModern_KeyMenu2(void)
+/* v176: F1 LONG press - on the modern main screen it opens / toggles the MENU 2 quick operating
+   popup (was the MODE key long press in v167; the physical MODE key is the mode-change key
+   again). The tile menu stays on F1 short / on-screen MENU pill tap, MENU 2 on F1 long /
+   MENU pill long press.
+   Returns false when not on the modern main screen (classic F1 long keeps saving the config;
+   in the tile menu F1 long also keeps the classic save). */
+bool UiModern_Menu2Key(void)
 {
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return false;
     if (lovl.kind == LM_OVL_SWR) return true;         /* sweep owns the screen: swallow the key */
     if (lm_fsel_busy()) return true;                  /* frequency list overlay open: swallow the key */
     lm_m2_open();                                     /* opens; a second long press closes it */
+    return true;
+}
+
+/* v176: TUNE confirmation hook - called from UiAction_ToggleTuneMode before the carrier is
+   switched on. true = the start was intercepted (confirmation popup shown / key swallowed),
+   the caller must not start the carrier; false = not ours (classic UI, handheld portrait,
+   decoder pages), the carrier starts immediately as before. Stopping an active carrier never
+   reaches this hook (it is only called when !ts.tune). */
+bool UiModern_ConfirmTune(void)
+{
+    if (!UiModern_IsActive()) return false;
+    if (lm.screen == LM_SCREEN_MENU) {
+        lm_menu_close();                  /* TUNE tile / F5 in the tile menu: ask on the main screen */
+    } else if (lm.screen != LM_SCREEN_MAIN) {
+        return false;                     /* decoder pages keep the immediate F5 carrier */
+    }
+    if (lovl.kind == LM_OVL_SWR) return true;          /* sweep owns the carrier: swallow the key */
+    if (lm_fsel_busy()) return true;                   /* frequency list overlay open: swallow the key */
+    if (lovl.kind == LM_OVL_TUNE) { lm_tc_close(); return true; }   /* second F5 = cancel */
+    if (lovl.kind == LM_OVL_MENU2) lm_m2_close();
+    else if (lovl.kind == LM_OVL_WIN) lm_win_close();
+    else if (lovl.kind == LM_OVL_PWR) lm_pwr_close();
+    else if (lovl.kind == LM_OVL_ENCPOP) lm_draw_middle_force();    /* clear the encoder card under */
+    lm_tc_open();
     return true;
 }
 
@@ -9676,7 +9855,7 @@ bool UiModern_KeyMenu2(void)
 void UiModern_EncoderTurned(uint8_t enc)
 {
     if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
-    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR || lovl.kind == LM_OVL_PWR || lovl.kind == LM_OVL_MENU2) return;
+    if (lovl.kind == LM_OVL_WIN || lovl.kind == LM_OVL_SWR || lovl.kind == LM_OVL_PWR || lovl.kind == LM_OVL_MENU2 || lovl.kind == LM_OVL_TUNE) return;
     if (lm_fsel_busy()) return;                       /* v139: no VOL/RFG popup over the frequency list */
     lm_encpop_show(enc);
 }
@@ -9694,6 +9873,7 @@ bool UiModern_VfoEncoderStep(int8_t dir)
         /* v170: MENU 2 open: the VFO knob is swallowed and does nothing (its RIT cells are gone) */
         return true;
     }
+    if (lovl.kind == LM_OVL_TUNE) return true;      /* v176: TUNE confirmation open: no tuning underneath */
     if (lovl.kind == LM_OVL_SWR) return true;
     return false;
 }
@@ -10197,6 +10377,47 @@ static void lm_mode_cycle(void)
     lm_band_close();
 }
 
+/* v176: physical MODE key (G1) on the modern main screen is the mode-change key again (it
+   became the tile menu / MENU 2 key in v133/v167; those are back on F1 / the MENU pill).
+   Short press = next applicable mode, the same list order as the touch mode chooser and the
+   long press on the mode pill (lm_mode_cycle -> lm_apply_mode, which keeps the displayed
+   frequency across the CW RX-offset, v173, and applies the v145 band-plan segment jump).
+   Long press = alternative mode of the current family: LSB <-> USB and CW L <-> CW U through
+   lm_apply_mode (same frequency-preserving path); AM/SAM/FM/DIGI fall back to the classic
+   alternative-mode action (SAM sideband cycle, FM 5 kHz deviation, DIGI sideband).
+   Returns false when not on the modern main screen (classic UI / handheld portrait keep the
+   classic MODE key); true = handled or swallowed (tile menu, decoder pages, popups, sweep,
+   frequency list, TX / tune / locked guards - same "no mode change" rules as classic). */
+bool UiModern_KeyMode(bool alternative)
+{
+    if (!UiModern_IsActive()) return false;
+    if (lm.screen != LM_SCREEN_MAIN) return true;            /* tile menu / pages: swallowed */
+    if (lovl.kind == LM_OVL_SWR) return true;                /* sweep owns the screen */
+    if (lm_fsel_busy()) return true;                         /* frequency list overlay open */
+    if (lovl.kind != LM_OVL_NONE) return true;               /* popup open: swallowed */
+    if (ts.tune || ts.txrx_mode != TRX_MODE_RX) return true; /* same guard as the classic key */
+    if (!alternative) {
+        lm_mode_cycle();
+        return true;
+    }
+    lm_mode_build();
+    uint8_t kind = 0xFF;
+    for (uint8_t i = 0; i < lm_mode_n; i++) {
+        if (lm_mode_is_current(lm_mode_list[i])) { kind = lm_mode_list[i]; break; }
+    }
+    uint8_t alt = 0xFF;
+    switch (kind) {
+    case LM_MODE_LSB: alt = LM_MODE_USB; break;
+    case LM_MODE_USB: alt = LM_MODE_LSB; break;
+    case LM_MODE_CWL: alt = LM_MODE_CWU; break;
+    case LM_MODE_CWU: alt = LM_MODE_CWL; break;
+    default: break;
+    }
+    if (alt != 0xFF) lm_apply_mode(alt);                     /* keeps the displayed frequency */
+    else UiAction_ChangeDemodModeToAlternativeMode();        /* AM/SAM/FM/DIGI: classic alternative */
+    return true;
+}
+
 /* ------------------------------------------------ manual frequency entry keypad (LM_SCREEN_FREQ) */
 #define LMFQ_X0     12
 #define LMFQ_W      96
@@ -10403,6 +10624,11 @@ static void lm_button_action(int i, bool long_press)
 {
     if (i < 0 || i >= (int)lm_btn_cur_n) return;
     switch (lm_btn_cur_act[i]) {
+    case LM_BA_MENU:    /* v176: on-screen MENU pill = physical F1: tap opens/closes the tile menu,
+                           long press opens/closes the MENU 2 popup (same as F1 long) */
+        if (long_press) lm_m2_open();
+        else UiModern_ToggleTileMenu();
+        break;
     case LM_BA_FT8:     /* v137: start/stop the FT8/FT4 decoder on the main screen */
         lm_ft8main_toggle();
         break;
@@ -10493,21 +10719,10 @@ static void lm_button_action(int i, bool long_press)
         }
         lm_draw_buttons(false);
         break;
-    case LM_BA_CWDEC:   /* v132: CW decoder on/off (lit while on; the CW DECODE panel appears in
-                           place of the waterfall box); WPM has no pill any more - turn the RIT
-                           encoder (the "WPM 22" popup shows it). v151: pill label "CW DEC"
-                           (the old "CW DECODE" label was too wide for the row with SPAN).
-                           v157: switching ON starts from a clean decoder state: the states
-                           recorded while it was off are dropped and the timing averages are
-                           re-learned (before, the first characters after switching on came
-                           out of the stale buffer as a burst of garbage) */
-        if (ts.cw_decoder_enable == 0) {
-            CwDecoder_Reset();                 /* safe here: decoder still disabled */
-        }
-        ts.cw_decoder_enable = (uint8_t)((ts.cw_decoder_enable != 0) ? 0 : 1);
-        ts.menu_var_changed = 1;
-        if (ts.dmod_mode == DEMOD_CW) UiDriver_UpdateDemodSpecificDisplayAfterParamChange();
-        Board_RedLed(LED_STATE_OFF);
+    case LM_BA_CWDEC:   /* v132: CW decoder on/off (the CW DECODE panel appears in place of the
+                           waterfall box); v176: the pill left the CW row - the toggle moved into
+                           MENU 2 (LM_M2_CWDEC), the case stays for completeness */
+        lm_cwdec_toggle();
         lm_draw_buttons(false);
         break;
     case LM_BA_SPLIT:
@@ -10521,7 +10736,8 @@ static void lm_button_action(int i, bool long_press)
     case LM_BA_CWMSG:
         lm_cwmsg_open();
         break;
-    case LM_BA_TUNE:    /* tune carrier on/off (same as the tile menu TUNE pill) */
+    case LM_BA_TUNE:    /* tune carrier on/off (same as F5). v176: starting asks first (START /
+                           CANCEL popup, see UiModern_ConfirmTune); stopping is immediate */
         UiDriver_ToggleTuneMode();
         lm_refresh_periodic();
         break;
@@ -13700,7 +13916,9 @@ static void lm_menu_tile_activate(uint16_t idx)
         else if (extra == 11) lm_hfdl_open();
         else if (extra == 12) {
             UiDriver_ToggleTuneMode();
-            lm_menu_redraw_tile(idx);
+            /* v176: stopping keeps the tile menu; starting closes it and shows the START/CANCEL
+               confirmation popup on the main screen (UiModern_ConfirmTune) */
+            if (lm.screen == LM_SCREEN_MENU) lm_menu_redraw_tile(idx);
         } else if (extra == 13) {
             UiDriver_ToggleTxDisable();
             lm_menu_redraw_tile(idx);

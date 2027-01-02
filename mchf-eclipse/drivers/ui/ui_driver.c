@@ -7270,27 +7270,21 @@ void UiAction_ChangeDemodModeToAlternativeMode() {
 	}
 }
 
-/* v133: physical MODE key (G1, under the AF encoder). With the modern landscape screen the mode
-   is chosen from the touchscreen (mode pill -> mode chooser) and the MENU pill is gone, so the
-   MODE key opens/closes the tile menu exactly like the MENU key (a popup on the main screen is
-   closed first / the SWR sweep is stopped, same as UiModern_ToggleTileMenu does for MENU).
-   In the classic UI the key still cycles the demodulation mode; long press keeps the
-   "alternative mode" toggle in both cases. */
+/* v176: physical MODE key (G1, under the AF encoder) is the mode-change key again: on the
+   modern main screen UiModern_KeyMode cycles the applicable modes (same list and the same
+   frequency-preserving switch as the touch mode chooser, v173) and long press = the
+   alternative mode; the tile menu and MENU 2 are back on F1 short / F1 long and the on-screen
+   MENU pill. Everywhere else (classic UI, handheld portrait) the classic key actions run. */
 static void UiAction_ModeKeyPress(void)
 {
-    if (UiModern_IsActive()) {
-        UiModern_ToggleTileMenu();
-        return;
-    }
+    if (UiModern_KeyMode(false)) return;
     UiAction_ChangeDemodMode();
 }
 
-/* v167: MODE key (G1) long press: on the modern main screen it opens / toggles the MENU 2
-   quick operating popup; classic UI and the other modern pages keep the "alternative
-   demodulation mode" toggle. */
+/* MODE key (G1) long press: alternative mode (LSB <-> USB, CW side, SAM sideband, FM dev, ...) */
 static void UiAction_ModeKeyHold(void)
 {
-    if (UiModern_KeyMenu2()) return;
+    if (UiModern_KeyMode(true)) return;
     UiAction_ChangeDemodModeToAlternativeMode();
 }
 
@@ -7334,6 +7328,7 @@ void UiAction_ChangeBandUpOrDown() {
 }
 
 static void UiAction_SaveConfigurationToMemory(void) {
+	if (UiModern_Menu2Key()) return;        /* v176: modern main screen: F1 long = MENU 2 popup (config still saved on power off) */
 	if(ts.txrx_mode == TRX_MODE_RX) {	 				// only allow EEPROM write in receive mode
 	    if (ts.menu_var_changed != 0) {
             UiDriver_DisplayMessageStart();
@@ -7624,12 +7619,22 @@ static void UiAction_ToggleNoiseblanker(void)
 	UiDriver_DisplayEncoderTwoMode();
 }
 
-static void UiAction_ToggleTuneMode(void)
+/* v176: starting the tune carrier from the modern screen asks first (START / CANCEL popup,
+   UiModern_ConfirmTune; covers the physical F5 short press, the TUNE pill, the MENU 2 TUNE
+   cell and the tile menu TUNE tile). Stopping is always immediate: confirmed=true is used by
+   the popup's START button and never asks again. */
+static void UiAction_ToggleTuneModeEx(bool confirmed)
 {
 	if (UiModern_SweepBusy()) return;      /* v131: F5 is ignored while the SWR sweep owns the carrier */
+	if (!ts.tune && !confirmed && UiModern_ConfirmTune()) return;   /* v176: not yet - confirmation popup is up */
 	ts.tune = RadioManagement_Tune(!ts.tune);
 	UiDriver_DisplayPowerLevel();           // tuning may change power level temporarily
 	UiDriver_FButton_F5Tune();
+}
+
+static void UiAction_ToggleTuneMode(void)
+{
+	UiAction_ToggleTuneModeEx(false);
 }
 
 static void UiAction_PlayKeyerBtnN(int8_t n)
@@ -8001,6 +8006,12 @@ void UiDriver_CancelSnap(void)
 void UiDriver_ToggleTuneMode(void)
 {
 	UiAction_ToggleTuneMode();
+}
+
+/* v176: START pressed in the TUNE confirmation popup: really switch the carrier on */
+void UiDriver_ToggleTuneModeConfirmed(void)
+{
+	UiAction_ToggleTuneModeEx(true);
 }
 
 /* same as holding the F5 (TUNE) key: toggle TX disable (practice mode) - used by the touch

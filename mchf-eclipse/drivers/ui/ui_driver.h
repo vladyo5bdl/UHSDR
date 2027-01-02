@@ -216,6 +216,7 @@ void UiDriver_ToggleMenuMode(void);   /* classic list menu on/off (handheld: lon
 void UiDriver_TriggerSnap(void);      /* same as F2: CW/PSK zero-beat snap */
 void UiDriver_CancelSnap(void);       /* v157: cancels an armed snap (CW TUNE pill second tap) */
 void UiDriver_ToggleTuneMode(void);   /* same as F5: tune carrier on/off */
+void UiDriver_ToggleTuneModeConfirmed(void);  /* v176: START in the TUNE confirmation popup: carrier on without asking again */
 bool UiDriver_IsDspModeAllowed(uint8_t dsp_mode);   /* modern DSP window: may this DSP mode be activated now? */
 void UiDriver_ToggleTxDisable(void);   /* same as F5 long press: TX disable / practice mode */
 void UiDriver_RebuildClassicDesktop(void);   /* repaint the whole classic desktop (renderer switched off) */
