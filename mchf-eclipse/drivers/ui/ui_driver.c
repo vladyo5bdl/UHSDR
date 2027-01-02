@@ -7057,8 +7057,15 @@ void UiDriver_StartUpScreenFinish() {
 
 // TODO: Make Atomic
 static void UiAction_ChangeSnap(void) {
+	if (UiModern_KeySpan(false)) return;   /* v180: SSB/AM/SAM/RTTY/PSK on the modern main screen: F2 = SPAN pill (cycle the span) */
 	UiSpectrum_SnapArm();   /* v157: restart the carrier average from the current dial (no stale 10 MHz / old band bias) */
 	sc.snap = 1;
+}
+
+/* v180: F2 long press in those modes: SPAN back to the full 48 kHz span (same as the SPAN
+   pill long press); everywhere else it stays a no-operation like before */
+static void UiAction_ChangeSnapHold(void) {
+	(void)UiModern_KeySpan(true);
 }
 
 /**
@@ -8612,7 +8619,7 @@ static const keyaction_descr_t keyactions_normal[] =
 {
 		{ TOUCHSCREEN_ACTIVE, 	UiDriver_HandleTouchScreenShortPress,       UiDriver_HandleTouchScreenLongPress },
 		{ BUTTON_F1_PRESSED, 	UiAction_ToggleMenuMode, 					UiAction_SaveConfigurationToMemory },
-		{ BUTTON_F2_PRESSED, 	UiAction_ChangeSnap, 		KEYACTION_NOP },
+		{ BUTTON_F2_PRESSED, 	UiAction_ChangeSnap, 		UiAction_ChangeSnapHold },  // v180: long press = SPAN reset to 48k (non-CW modern modes), else NOP
 		{ BUTTON_F3_PRESSED, 	UiAction_ToggleSplitModeOrToggleMemMode, 	UiAction_ToggleVfoMem },
 		{ BUTTON_F4_PRESSED, 	UiAction_ToggleVfoAB, 						UiAction_CopyVfoAB },
 		{ BUTTON_F5_PRESSED, 	UiAction_ToggleTuneMode,					UiAction_ToggleTxDisable },  // short = tune, long = TX disable (practice mode)

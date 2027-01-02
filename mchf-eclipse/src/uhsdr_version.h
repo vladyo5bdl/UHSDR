@@ -18,9 +18,9 @@
 
 /* custom modern-UI variant shown on the boot splash so the operator can tell which
    firmware is flashed (update this tag for every released build) */
-#define 	UHSDR_MODERN_UI_VERSION	"3.3.0-modern-v178"
+#define 	UHSDR_MODERN_UI_VERSION	"3.3.0-modern-v180"
 /* short MODERN tag for the HUD footer ("UHSDR 3.3.0 <dot> MODERN vNNN <dot> GNU GPLv3") */
-#define 	UHSDR_MODERN_UI_SHORT	"MODERN v178"
+#define 	UHSDR_MODERN_UI_SHORT	"MODERN v180"
 
 
 #define		UHSDR_BOOT_VERS			"5.0.4m"

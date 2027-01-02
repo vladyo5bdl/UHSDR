@@ -100,6 +100,7 @@ bool UiModern_PowerKey(void);       /* v156: physical power key (G3, short press
 bool UiModern_Menu2Key(void);       /* v176: physical F1 long press (and on-screen MENU pill long press): open/toggle the MENU 2 popup on the modern main screen */
 bool UiModern_KeyMode(bool alternative);  /* v176: physical MODE key (G1) on the modern main screen: short = next applicable mode, long (alternative=true) = alternative sideband/mode (same as classic) */
 bool UiModern_ConfirmTune(void);    /* v176: TUNE start confirmation hook (called from UiAction_ToggleTuneMode when !ts.tune): true = intercepted (START/CANCEL popup shown or key swallowed) */
+bool UiModern_KeySpan(bool long_press);   /* v180: physical F2 in SSB/AM/SAM/RTTY/PSK on the modern main screen = SPAN pill (short = cycle span, long = reset 48k); false = let the classic snap action run (CW, FM, classic UI, handheld) */
 /* v159: modern boot/splash screen (drawn at power-up, ui_driver.c UiDriver_StartUpScreen*);
    v161: HUD "neon target" look shared with the power-off screen - radial blue gradient with
    grid / rings / hexagon, top bar with antenna + battery icons, "mcHF QRP", "TRANSCEIVER",

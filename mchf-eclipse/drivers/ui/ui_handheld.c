@@ -8430,7 +8430,7 @@ static bool lm_bw_isnum(const char* nm)
 
 static uint8_t lm_win_rows(lm_wrow_t* r)
 {
-    memset(r, 0, 4 * sizeof(*r));
+    memset(r, 0, 5 * sizeof(*r));
     if (lovl.win_kind == LM_WIN_BW) {
         /* v137: BW shows the complete filter path like the classic UI / the old BW chip:
            "<filter width>/<passband centre>", e.g. "300/750 Hz" (CW Filter: the 300 Hz wide
@@ -8470,6 +8470,23 @@ static uint8_t lm_win_rows(lm_wrow_t* r)
             r[1].active = 1;
             return 2;
         }
+        /* v180: SSB (USB/LSB) - the BW window also carries the two speech TX rows that used to
+           live in the MIC-COMP popup (its pill left the row in v178): MIC = microphone gain
+           (ts.tx_gain[TX_AUDIO_MIC], always the mic gain whatever the TX audio source is,
+           same rule as v143) and COMP = speech compressor level (OFF / 0..12 / CUS). Tap a
+           row to select it, then any small encoder or the VFO knob adjusts it; a tap on the BW
+           row still steps to the next filter. */
+        if (ts.dmod_mode == DEMOD_USB || ts.dmod_mode == DEMOD_LSB) {
+            snprintf(r[1].lab, sizeof(r[1].lab), "MIC");
+            snprintf(r[1].val, sizeof(r[1].val), "%u", (unsigned)ts.tx_gain[TX_AUDIO_MIC]);
+            r[1].active = 1;
+            snprintf(r[2].lab, sizeof(r[2].lab), "COMP");
+            if (ts.tx_comp_level == TX_AUDIO_COMPRESSION_MIN) snprintf(r[2].val, sizeof(r[2].val), "OFF");
+            else if (ts.tx_comp_level >= TX_AUDIO_COMPRESSION_MAX) snprintf(r[2].val, sizeof(r[2].val), "CUS");
+            else snprintf(r[2].val, sizeof(r[2].val), "%d", (int)ts.tx_comp_level);
+            r[2].active = (uint8_t)((ts.tx_comp_level != TX_AUDIO_COMPRESSION_MIN) ? 1 : 0);
+            return 3;
+        }
         return 1;
     }
     if (lovl.win_kind == LM_WIN_NB) {
@@ -8506,29 +8523,44 @@ static uint8_t lm_win_rows(lm_wrow_t* r)
         r[1].active = (uint8_t)((ts.tx_comp_level != TX_AUDIO_COMPRESSION_MIN) ? 1 : 0);
         return 2;
     }
-    /* DSP window: NR (strength), A-NOTCH (auto notch on/off), NOTCH (manual notch frequency),
-       PEAK (peak filter frequency) - the four functions asked for, each with its real value */
+    /* DSP window: NR (strength), NB (noise blanker level, v180), A-NOTCH (auto notch on/off),
+       NOTCH (manual notch frequency), PEAK (peak filter frequency) - each with its real value */
     const uint8_t m = ts.dsp.mode;
     snprintf(r[0].lab, sizeof(r[0].lab), "NR");
     snprintf(r[0].val, sizeof(r[0].val), "%u", (unsigned)ts.dsp.nr_strength);
     r[0].active = (uint8_t)((m == DSP_SWITCH_NR || m == DSP_SWITCH_NR_AND_NOTCH) ? 1 : 0);
-    snprintf(r[1].lab, sizeof(r[1].lab), "A-NOTCH");
-    snprintf(r[1].val, sizeof(r[1].val), "%s", (m == DSP_SWITCH_NOTCH) ? "ON" : "OFF");
-    r[1].active = (uint8_t)((m == DSP_SWITCH_NOTCH) ? 1 : 0);
-    snprintf(r[2].lab, sizeof(r[2].lab), "NOTCH");
-    snprintf(r[2].val, sizeof(r[2].val), "%lu", (unsigned long)ts.dsp.notch_frequency);
-    snprintf(r[2].unit, sizeof(r[2].unit), "Hz");
-    r[2].active = (uint8_t)((m == DSP_SWITCH_NOTCH_MANUAL) ? 1 : 0);
-    snprintf(r[3].lab, sizeof(r[3].lab), "PEAK");
-    snprintf(r[3].val, sizeof(r[3].val), "%lu", (unsigned long)ts.dsp.peak_frequency);
+    /* v180: NB row (operator: "la NR te rog adauga si NB pe langa NR A-NOTCH NOTCH PEAK"):
+       noise blanker level with the ON/OFF tag - same semantics as the old NB popup: level 0
+       shows OFF, turning the level up from OFF switches the blanker on (NB flag + level > 0),
+       a tap on the row toggles the blanker on/off */
+    snprintf(r[1].lab, sizeof(r[1].lab), "NB");
+    if (ts.dsp.nb_setting > 0) snprintf(r[1].val, sizeof(r[1].val), "%u", (unsigned)ts.dsp.nb_setting);
+    else snprintf(r[1].val, sizeof(r[1].val), "OFF");
+    r[1].active = lm_nb_is_on() ? 1 : 0;
+    snprintf(r[2].lab, sizeof(r[2].lab), "A-NOTCH");
+    snprintf(r[2].val, sizeof(r[2].val), "%s", (m == DSP_SWITCH_NOTCH) ? "ON" : "OFF");
+    r[2].active = (uint8_t)((m == DSP_SWITCH_NOTCH) ? 1 : 0);
+    snprintf(r[3].lab, sizeof(r[3].lab), "NOTCH");
+    snprintf(r[3].val, sizeof(r[3].val), "%lu", (unsigned long)ts.dsp.notch_frequency);
     snprintf(r[3].unit, sizeof(r[3].unit), "Hz");
-    r[3].active = (uint8_t)((m == DSP_SWITCH_PEAK_FILTER) ? 1 : 0);
-    return 4;
+    r[3].active = (uint8_t)((m == DSP_SWITCH_NOTCH_MANUAL) ? 1 : 0);
+    snprintf(r[4].lab, sizeof(r[4].lab), "PEAK");
+    snprintf(r[4].val, sizeof(r[4].val), "%lu", (unsigned long)ts.dsp.peak_frequency);
+    snprintf(r[4].unit, sizeof(r[4].unit), "Hz");
+    r[4].active = (uint8_t)((m == DSP_SWITCH_PEAK_FILTER) ? 1 : 0);
+    return 5;
 }
+
+/* v180: row metrics depend on the number of rows: the DSP window now has 5 rows (NR, NB,
+   A-NOTCH, NOTCH, PEAK) and must still fit the 130 px spectrum area (81..211) - 5 rows use
+   compact rows (19 px, 2 px gap: card 16 + 5 * 21 + 5 = 126 px); up to 4 rows keep the
+   original 23 px rows / 4 px gap. */
+static uint8_t lm_win_rh(uint8_t n) { return (n > 4) ? 19 : LM_WIN_RH; }
+static uint8_t lm_win_rg(uint8_t n) { return (n > 4) ? 2 : LM_WIN_RG; }
 
 static void lm_win_geom(uint8_t rows, uint16_t* y, uint16_t* h)
 {
-    *h = (uint16_t)(LM_WIN_TH + rows * (LM_WIN_RH + LM_WIN_RG) + LM_WIN_PAD);
+    *h = (uint16_t)(LM_WIN_TH + rows * (lm_win_rh(rows) + lm_win_rg(rows)) + LM_WIN_PAD);
     const uint16_t sy = lm_spec_y(), sb = lm_spec_bottom();
     *y = (uint16_t)(sy + ((sb - sy > *h) ? ((sb - sy - *h) / 2) : 0));
 }
@@ -8536,7 +8568,7 @@ static void lm_win_geom(uint8_t rows, uint16_t* y, uint16_t* h)
 /* signature of the window content (row labels, values, active flags, selection, kind) */
 static void lm_win_sig(char* sig, size_t n)
 {
-    lm_wrow_t r[4];
+    lm_wrow_t r[5];
     const uint8_t m = lm_win_rows(r);
     int p = snprintf(sig, n, "%u|%u|%u", (unsigned)lovl.win_kind, (unsigned)m, (unsigned)lovl.win_sel);
     for (uint8_t i = 0; i < m && p < (int)n - 24; i++) {
@@ -8546,12 +8578,11 @@ static void lm_win_sig(char* sig, size_t n)
 
 /* geometry of row i (n rows in the window): row top ry and the value box top-left (vx, vy) */
 #define LM_WIN_VBW 104
-#define LM_WIN_VBH (LM_WIN_RH - 6)
 static void lm_win_row_geom(uint8_t i, uint8_t n, uint16_t* ry, uint16_t* vx, uint16_t* vy)
 {
     uint16_t y, h;
     lm_win_geom(n, &y, &h);
-    *ry = (uint16_t)(y + LM_WIN_TH + 2 + i * (LM_WIN_RH + LM_WIN_RG));
+    *ry = (uint16_t)(y + LM_WIN_TH + 2 + i * (lm_win_rh(n) + lm_win_rg(n)));
     *vx = (uint16_t)(LM_WIN_X + LM_WIN_W - 12 - LM_WIN_VBW);
     *vy = (uint16_t)(*ry + 3);
 }
@@ -8564,9 +8595,10 @@ static void lm_win_draw_value(const lm_wrow_t* r, uint8_t i, uint8_t n)
     uint16_t ry, vx, vy;
     lm_win_row_geom(i, n, &ry, &vx, &vy);
     (void)ry;
-    lm_round_panel(vx, vy, LM_WIN_VBW, LM_WIN_VBH, 3, C->sep, C->bg, C->track);
+    const uint16_t vbh = (uint16_t)(lm_win_rh(n) - 6);     /* v180: 17 px, or 13 px in the 5-row DSP window */
+    lm_round_panel(vx, vy, LM_WIN_VBW, vbh, 3, C->sep, C->bg, C->track);
     const uint16_t vfg = r[i].active ? C->value : C->dimtxt;
-    const uint16_t ty = (uint16_t)(vy + (LM_WIN_VBH - 12) / 2);
+    const uint16_t ty = (uint16_t)(vy + (vbh - 12) / 2);
     int ux = (int)vx + LM_WIN_VBW - 6;
     if (r[i].unit[0]) {
         ux -= (int)strlen(r[i].unit) * 8;
@@ -8584,13 +8616,14 @@ static void lm_win_draw_row(const lm_wrow_t* r, uint8_t i, uint8_t n)
     lm_win_row_geom(i, n, &ry, &vx, &vy);
     const bool sel = (i == lovl.win_sel);
     const uint16_t fil = C->track;
-    lm_round_panel((uint16_t)(LM_WIN_X + 6), ry, (uint16_t)(LM_WIN_W - 12), LM_WIN_RH, 4, sel ? C->value : C->sep, fil, C->card);
-    lm_text((uint16_t)(LM_WIN_X + 14), (uint16_t)(ry + (LM_WIN_RH - 12) / 2), r[i].lab, sel ? C->value : C->label, fil, HH_F_SMALL);
+    const uint8_t rh = lm_win_rh(n);                     /* v180: 23 px, or 19 px in the 5-row DSP window */
+    lm_round_panel((uint16_t)(LM_WIN_X + 6), ry, (uint16_t)(LM_WIN_W - 12), rh, 4, sel ? C->value : C->sep, fil, C->card);
+    lm_text((uint16_t)(LM_WIN_X + 14), (uint16_t)(ry + (rh - 12) / 2), r[i].lab, sel ? C->value : C->label, fil, HH_F_SMALL);
     /* v132: explicit ON/OFF state tag between the label and the value box (DSP window):
        green ON = that DSP function is active, grey OFF = not active. v141: the same tag for
        the NB and NR popups (SSB pills) */
     if (lovl.win_kind == LM_WIN_DSP || lovl.win_kind == LM_WIN_NB || lovl.win_kind == LM_WIN_NR) {
-        const uint16_t ty = (uint16_t)(vy + (LM_WIN_VBH - 12) / 2);
+        const uint16_t ty = (uint16_t)(vy + ((rh - 6) - 12) / 2);
         const char* st = r[i].active ? "ON" : "OFF";
         const uint16_t sw = (uint16_t)(strlen(st) * 8);
         lm_text((uint16_t)(vx - 8 - sw), ty, st, r[i].active ? C->green : C->dimtxt, fil, HH_F_SMALL);
@@ -8602,14 +8635,14 @@ static void lm_win_draw_row(const lm_wrow_t* r, uint8_t i, uint8_t n)
    tick's change detector does not trigger a full redraw afterwards) */
 static void lm_win_redraw_value(void)
 {
-    lm_wrow_t r[4];
+    lm_wrow_t r[5];
     const uint8_t n = lm_win_rows(r);
     if (lovl.win_sel < n) lm_win_draw_value(r, lovl.win_sel, n);
     lm_win_sig(lovl.win_sig, sizeof(lovl.win_sig));
 }
 static void lm_win_redraw_row(uint8_t i)
 {
-    lm_wrow_t r[4];
+    lm_wrow_t r[5];
     const uint8_t n = lm_win_rows(r);
     if (i < n) lm_win_draw_row(r, i, n);
     lm_win_sig(lovl.win_sig, sizeof(lovl.win_sig));
@@ -8618,7 +8651,7 @@ static void lm_win_redraw_row(uint8_t i)
 static void lm_win_draw(void)
 {
     const lm_cols_t* C = lm_cols_main();
-    lm_wrow_t r[4];
+    lm_wrow_t r[5];
     const uint8_t n = lm_win_rows(r);
     uint16_t y, h;
     lm_win_geom(n, &y, &h);
@@ -8661,10 +8694,12 @@ static void lm_win_open(uint8_t kind)
     lovl.pend_vfo = 0;
     lovl.pend_dirty = 0;
     if (kind == LM_WIN_DSP) {
+        /* v180: DSP window rows: 0 NR, 1 NB, 2 A-NOTCH, 3 NOTCH, 4 PEAK - preselect the row
+           of the active DSP function */
         switch (ts.dsp.mode) {
-        case DSP_SWITCH_NOTCH:         lovl.win_sel = 1; break;
-        case DSP_SWITCH_NOTCH_MANUAL:  lovl.win_sel = 2; break;
-        case DSP_SWITCH_PEAK_FILTER:   lovl.win_sel = 3; break;
+        case DSP_SWITCH_NOTCH:         lovl.win_sel = 2; break;
+        case DSP_SWITCH_NOTCH_MANUAL:  lovl.win_sel = 3; break;
+        case DSP_SWITCH_PEAK_FILTER:   lovl.win_sel = 4; break;
         default:                       lovl.win_sel = 0; break;
         }
     }
@@ -8684,6 +8719,49 @@ static bool lm_nr_strength_adjust(int dir)
     if ((uint8_t)v == ts.dsp.nr_strength) return false;
     ts.dsp.nr_strength = (uint8_t)v;
     nr_params.alpha = 0.799f + ((float32_t)ts.dsp.nr_strength / 1000.0f);
+    ts.menu_var_changed = 1;
+    return true;
+}
+
+/* v180: microphone gain / speech compressor adjust steps (1 per detent) - shared by the SSB
+   BW window rows (MIC, COMP) and the old MIC-COMP popup. MIC always adjusts
+   ts.tx_gain[TX_AUDIO_MIC] (label "MIC", v143: independent of the selected TX audio source;
+   the codec is updated at once); COMP steps -1 = OFF .. 12, 13 = CUS. */
+static bool lm_mic_gain_adjust(int dir)
+{
+    int v = (int)ts.tx_gain[TX_AUDIO_MIC] + dir;
+    if (v < MIC_GAIN_MIN) v = MIC_GAIN_MIN;
+    if (v > MIC_GAIN_MAX) v = MIC_GAIN_MAX;
+    if ((uint8_t)v == ts.tx_gain[TX_AUDIO_MIC]) return false;
+    ts.tx_gain[TX_AUDIO_MIC] = (uint8_t)v;
+    Codec_SwitchMicTxRxMode(ts.txrx_mode);
+    ts.menu_var_changed = 1;
+    return true;
+}
+
+static bool lm_comp_level_adjust(int dir)
+{
+    int v = (int)ts.tx_comp_level + dir;
+    if (v < TX_AUDIO_COMPRESSION_MIN) v = TX_AUDIO_COMPRESSION_MIN;
+    if (v > TX_AUDIO_COMPRESSION_MAX) v = TX_AUDIO_COMPRESSION_MAX;
+    if ((int16_t)v == ts.tx_comp_level) return false;
+    ts.tx_comp_level = (int16_t)v;
+    AudioManagement_CalcTxCompLevel();
+    ts.menu_var_changed = 1;
+    return true;
+}
+
+/* v180: NB level step (same rules as the old NB popup: 1 per detent, 0 = OFF; turning it up
+   from OFF switches the blanker on - the NB flag alone is not enough, the level must be > 0).
+   Shared by the DSP window NB row and the old NB popup. */
+static bool lm_nb_level_adjust(int dir)
+{
+    int v = (int)ts.dsp.nb_setting + dir;
+    if (v < 0) v = 0;
+    if (v > MAX_NB_SETTING) v = MAX_NB_SETTING;
+    if ((uint8_t)v == ts.dsp.nb_setting) return false;
+    ts.dsp.nb_setting = (uint8_t)v;
+    if (v > 0 && (ts.dsp.active & DSP_NB_ENABLE) == 0) ts.dsp.active |= DSP_NB_ENABLE;
     ts.menu_var_changed = 1;
     return true;
 }
@@ -8721,59 +8799,36 @@ static bool lm_win_adjust(uint8_t row, int dir)
                 ts.menu_var_changed = 1;
                 ch = true;
             }
+        } else if ((ts.dmod_mode == DEMOD_USB || ts.dmod_mode == DEMOD_LSB) && (row == 1 || row == 2)) {
+            /* v180: SSB BW window: row 1 = MIC (microphone gain), row 2 = COMP (compressor) */
+            ch = (row == 1) ? lm_mic_gain_adjust(dir) : lm_comp_level_adjust(dir);
         }
     } else if (lovl.win_kind == LM_WIN_NB) {
         /* v141: NB popup: 1 step per detent, 0 = OFF; turning it up from OFF switches the
            blanker on (the NB flag alone is not enough: the level must be > 0) */
-        if (row == 0) {
-            int v = (int)ts.dsp.nb_setting + dir;
-            if (v < 0) v = 0;
-            if (v > MAX_NB_SETTING) v = MAX_NB_SETTING;
-            if ((uint8_t)v != ts.dsp.nb_setting) {
-                ts.dsp.nb_setting = (uint8_t)v;
-                if (v > 0 && (ts.dsp.active & DSP_NB_ENABLE) == 0) ts.dsp.active |= DSP_NB_ENABLE;
-                ts.menu_var_changed = 1;
-                ch = true;
-            }
-        }
+        if (row == 0) ch = lm_nb_level_adjust(dir);
     } else if (lovl.win_kind == LM_WIN_NR) {
         /* v141: NR popup: NR strength (same step rules as the DSP window row) */
         if (row == 0) ch = lm_nr_strength_adjust(dir);
     } else if (lovl.win_kind == LM_WIN_MIC) {
-        /* v141: MIC-COMP popup: both rows adjustable - row 0 microphone gain (1 per detent,
-           MIC_GAIN_MIN..MIC_GAIN_MAX; the codec is updated at once), row 1 compressor level
-           (-1 = OFF .. 12, 13 = CUS/"selectable value" custom).
-           v143: row 0 always adjusts ts.tx_gain[TX_AUDIO_MIC] (label "MIC"), independent of
-           the selected TX audio source (Mic/Line Select = DIGITAL no longer shows DIG) */
-        if (row == 0) {
-            int v = (int)ts.tx_gain[TX_AUDIO_MIC] + dir;
-            if (v < MIC_GAIN_MIN) v = MIC_GAIN_MIN;
-            if (v > MIC_GAIN_MAX) v = MIC_GAIN_MAX;
-            if ((uint8_t)v != ts.tx_gain[TX_AUDIO_MIC]) {
-                ts.tx_gain[TX_AUDIO_MIC] = (uint8_t)v;
-                Codec_SwitchMicTxRxMode(ts.txrx_mode);
-                ts.menu_var_changed = 1;
-                ch = true;
-            }
-        } else if (row == 1) {
-            int v = (int)ts.tx_comp_level + dir;
-            if (v < TX_AUDIO_COMPRESSION_MIN) v = TX_AUDIO_COMPRESSION_MIN;
-            if (v > TX_AUDIO_COMPRESSION_MAX) v = TX_AUDIO_COMPRESSION_MAX;
-            if ((int16_t)v != ts.tx_comp_level) {
-                ts.tx_comp_level = (int16_t)v;
-                AudioManagement_CalcTxCompLevel();
-                ts.menu_var_changed = 1;
-                ch = true;
-            }
-        }
+        /* v141: MIC-COMP popup: both rows adjustable - row 0 microphone gain, row 1
+           compressor level (no longer opened from the main screen since v178; kept alive).
+           v180: the steps live in lm_mic_gain_adjust / lm_comp_level_adjust (shared with the
+           MIC / COMP rows of the SSB BW window) */
+        if (row == 0) ch = lm_mic_gain_adjust(dir);
+        else if (row == 1) ch = lm_comp_level_adjust(dir);
     } else {
+        /* v180: DSP window rows: 0 NR, 1 NB, 2 A-NOTCH (tap only), 3 NOTCH, 4 PEAK */
         switch (row) {
         case 0:     /* NR strength: same step rules as the classic NR control */
             ch = lm_nr_strength_adjust(dir);
             break;
-        case 2: case 3: {   /* manual notch / peak frequency: 5 Hz per detent, clamped */
+        case 1:     /* v180: NB level (same rules as the old NB popup) */
+            ch = lm_nb_level_adjust(dir);
+            break;
+        case 3: case 4: {   /* manual notch / peak frequency: 5 Hz per detent, clamped */
             const float32_t maxf = (ts.filters_p->sample_rate_dec == RX_DECIMATION_RATE_24KHZ) ? 10000.0f : 5000.0f;
-            volatile ulong* pf = (row == 2) ? &ts.dsp.notch_frequency : &ts.dsp.peak_frequency;
+            volatile ulong* pf = (row == 3) ? &ts.dsp.notch_frequency : &ts.dsp.peak_frequency;
             long v = (long)(*pf) + 5L * (long)dir;
             if (v > (long)maxf) v = (long)maxf;
             if (v < (long)MIN_PEAK_NOTCH_FREQ) v = (long)MIN_PEAK_NOTCH_FREQ;
@@ -8811,10 +8866,15 @@ static void lm_win_tap_toggle(uint8_t row)
         }
         return;
     }
-    if (lovl.win_kind != LM_WIN_DSP || row > 3) return;
+    if (lovl.win_kind != LM_WIN_DSP || row > 4) return;
+    if (row == 1) {                     /* v180: NB row: same toggle as the old NB popup */
+        lm_nb_toggle();
+        lm_win_draw();
+        return;
+    }
     static const uint8_t tgt[4] = { DSP_SWITCH_NR, DSP_SWITCH_NOTCH, DSP_SWITCH_NOTCH_MANUAL, DSP_SWITCH_PEAK_FILTER };
     const uint8_t m = ts.dsp.mode;
-    const uint8_t want = tgt[row];
+    const uint8_t want = tgt[(row == 0) ? 0 : (uint8_t)(row - 1)];   /* rows 0, 2, 3, 4 -> NR, NOTCH, NOTCH MANUAL, PEAK */
     const bool on = (want == DSP_SWITCH_NR) ? (m == DSP_SWITCH_NR || m == DSP_SWITCH_NR_AND_NOTCH) : (m == want);
     if (on) {
         UiDriver_UpdateDSPmode(DSP_SWITCH_OFF);
@@ -8829,7 +8889,7 @@ static void lm_win_tap_toggle(uint8_t row)
 static bool lm_win_touch(int px, int py, bool long_press)
 {
     (void)long_press;
-    lm_wrow_t r[4];
+    lm_wrow_t r[5];
     const uint8_t n = lm_win_rows(r);
     uint16_t y, h;
     lm_win_geom(n, &y, &h);
@@ -8839,9 +8899,10 @@ static bool lm_win_touch(int px, int py, bool long_press)
     }
     const int top = (int)y + LM_WIN_TH + 2;
     if (py < top) return true;                          /* title strip: swallow */
-    const int row = (py - top) / (LM_WIN_RH + LM_WIN_RG);
-    const int within = (py - top) % (LM_WIN_RH + LM_WIN_RG);
-    if (row < 0 || row >= n || within >= LM_WIN_RH) return true;
+    const int wrh = (int)lm_win_rh(n), wrg = (int)lm_win_rg(n);   /* v180: compact rows for 5 rows */
+    const int row = (py - top) / (wrh + wrg);
+    const int within = (py - top) % (wrh + wrg);
+    if (row < 0 || row >= n || within >= wrh) return true;
     const uint8_t prev = lovl.win_sel;
     lovl.win_sel = (uint8_t)row;
     if (lovl.win_kind == LM_WIN_BW) {
@@ -9621,7 +9682,7 @@ static void lm_overlay_tick(void)
         char sig[128];
         lm_win_sig(sig, sizeof(sig));
         if (strcmp(sig, lovl.win_sig) != 0) {
-            lm_wrow_t r[4];
+            lm_wrow_t r[5];
             if (lm_win_rows(r) != lovl.win_rows_seen) lm_draw_middle_force();
             lm_win_draw();
         }
@@ -9817,6 +9878,33 @@ bool UiModern_ConfirmTune(void)
     else if (lovl.kind == LM_OVL_PWR) lm_pwr_close();
     else if (lovl.kind == LM_OVL_ENCPOP) lm_draw_middle_force();    /* clear the encoder card under */
     lm_tc_open();
+    return true;
+}
+
+/* v180: physical F2 in SSB (USB/LSB), AM, SAM, RTTY and PSK (DEMOD_DIGI) = the SPAN pill:
+   short press cycles the spectrum span 48k -> 24k -> 12k -> 6k -> 3k -> 1.5k -> 48k, long
+   press = back to the full 48 kHz span (same actions as LM_BA_SPAN / the SPAN pill). In CW
+   F2 stays the CW TN / snap key; FM (not in the operator's list), the FT8 main view, the
+   classic UI and the handheld portrait keep the classic F2 (snap). Returns false when not
+   handled so the caller runs the classic snap action. */
+bool UiModern_KeySpan(bool long_press)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return false;
+    if (lmfm.on) return false;                            /* FT8 main view row is its own */
+    if (ts.dmod_mode == DEMOD_CW || ts.dmod_mode == DEMOD_FM) return false;
+    if (lovl.kind == LM_OVL_SWR) return true;             /* sweep owns the screen */
+    if (lm_fsel_busy()) return true;                      /* frequency list overlay open */
+    if (lovl.kind != LM_OVL_NONE) return true;            /* popup open: swallowed */
+    if (!long_press) {
+        sd.magnify = (uint8_t)(((uint16_t)sd.magnify + 1u) % (uint16_t)MAGNIFY_NUM);
+        UiDriver_SpectrumChangeLayoutParameters();
+        ts.menu_var_changed = 1;
+    } else if (sd.magnify != MAGNIFY_MIN) {
+        sd.magnify = MAGNIFY_MIN;
+        UiDriver_SpectrumChangeLayoutParameters();
+        ts.menu_var_changed = 1;
+    }
+    lm_draw_buttons(false);                               /* pill label SPAN 48k .. SPAN 1.5k */
     return true;
 }
 
