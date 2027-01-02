@@ -16328,9 +16328,14 @@ bool UiModern_WsprRxActive(void)
  **   Contest use (20.12): the header shows the tuned frequency; the small encoders move
  **   the amber selection over the 6 messages and a short encoder press sends the selected
  **   one (long press = BACK); the VFO encoder still tunes the radio.
- **   v182: repeat count per message - the "xN" badge on the right end of each row cycles
- **   1x..10x on tap; a played message is sent N times (short RX gap between repetitions,
- **   header shows "SEND n/N"), config words EEPROM ids 921..926 (ts.cw_msg_rep[]).
+ **   v182: repeat count per message; config words EEPROM ids 921..926 (ts.cw_msg_rep[]).
+ **   v184: the repeat count is chosen at sending time with a popup, and ONLY for CQ messages
+ **   (any message whose text contains "CQ", e.g. "CQ CQ POTA ...", "CQ SOTA ..."): tapping
+ **   such a message opens the "CQ REPEAT" card (1x .. 10x + CANCEL); the chosen number is
+ **   sent as repetitions and remembered per slot as the popup default (amber outline on the
+ **   last used count). Messages WITHOUT "CQ" (TU, 73, exchange, ...) send immediately, once,
+ **   no popup. The xN badge left the rows in v184 (text uses the full width again - up to 34
+ **   chars in 8x12, longer messages up to 39 chars in the tiny font).
  **   Opened from the "CW MSG" tile in the tile menu.
  ** ===================================================================================== */
 #define LM_CWMS_HDR_Y       13
@@ -16346,11 +16351,23 @@ bool UiModern_WsprRxActive(void)
 #define LM_CWMS_NUM_X       10
 #define LM_CWMS_NUM_W       19
 #define LM_CWMS_NUM_H       17
-#define LM_CWMS_TXT_X       34          /* message text: 30 chars x 8 = 240 px, ends x 274 (before the repeat badge) */
-#define LM_CWMS_TXT_CH      30
-#define LM_CWMS_REP_X       (LM_CWMS_CARD_X + LM_CWMS_CARD_W - 6 - LM_CWMS_REP_W)   /* 282: repeat badge on the right */
-#define LM_CWMS_REP_W       28
-#define LM_CWMS_REP_H       17
+#define LM_CWMS_TXT_X       34          /* message text: 34 chars x 8 = 272 px, ends x 306 (v184: badge gone) */
+#define LM_CWMS_TXT_CH      34
+/* v184: "CQ REPEAT" popup card (chosen at sending time, CQ messages only): 5 x 2 cells
+   "1x".."10x" (56 x 30 px) like the MENU 2 cells + a CANCEL button under them */
+#define LM_REP_W            310
+#define LM_REP_TH           14
+#define LM_REP_CW           56
+#define LM_REP_CH           30
+#define LM_REP_GAP          5
+#define LM_REP_RGAP         5
+#define LM_REP_PAD          5
+#define LM_REP_COLS         5
+#define LM_REP_ROWS         2
+#define LM_REP_N            (LM_REP_COLS * LM_REP_ROWS)
+#define LM_REP_BTN_W        96
+#define LM_REP_BTN_H        26
+#define LM_REP_H            (LM_REP_TH + 5 + LM_REP_ROWS * LM_REP_CH + (LM_REP_ROWS - 1) * LM_REP_RGAP + 5 + LM_REP_BTN_H + 6)   /* 121 */
 #define LM_CWMS_BTN_Y       201
 #define LM_CWMS_BTN_H       34
 #define LM_CWMS_BTN_W       98
@@ -16388,6 +16405,8 @@ static struct {
     uint8_t  rep_left;           /* v182: repetitions still to send after the one on the air */
     uint8_t  rep_wait;           /* v182: 1 = in the RX gap between two repetitions */
     uint32_t rep_gap_tick;       /* v182: ts.sysclock when the gap started */
+    uint8_t  rep_popup;          /* v184: CQ repeat selector popup open */
+    uint8_t  rep_slot;           /* v184: slot whose popup is open */
     char     edit[CW_MSG_LEN];   /* editor buffer */
     char     status[40];         /* hint / error text */
     char     freq_sig[16];       /* last frequency drawn in the header */
@@ -16395,12 +16414,12 @@ static struct {
 } lmcw;
 
 /* v182: message repeat count (operator: "sa avem si de cate ori sa repete un mesaj ... gen
-   daca fac cq de yo5bdl k sa fie de 10 x transmis. selectabil 9 x 8 x 7 x 6x etc"): each of
-   the 6 slots has a stored count 1..CW_MSG_REP_MAX (ts.cw_msg_rep[], EEPROM ids 921..926),
-   shown in the amber/cyan badge on the right end of the row; tapping the badge cycles
-   1x -> 2x -> ... -> 10x -> 1x. When a message is played it is sent that many times with a
-   short RX gap between repetitions (LM_CWMS_REP_GAP); STOP / another message / closing the
-   page cancels the remaining repetitions. */
+   daca fac cq de yo5bdl k sa fie de 10 x transmis. selectabil 9 x 8 x 7 x 6x etc");
+   v184: the count is chosen at sending time from the "CQ REPEAT" popup and only for CQ
+   messages (text contains "CQ"); ts.cw_msg_rep[] (EEPROM ids 921..926) remembers the last
+   chosen count per slot as the popup default (amber outline). When a message is played it
+   is sent that many times with a short RX gap between repetitions (LM_CWMS_REP_GAP);
+   STOP / another message / closing the page cancels the remaining repetitions. */
 #define LM_CWMS_REP_GAP   450u      /* ms in RX between two repetitions */
 static uint8_t lm_cwmsg_rep_get(uint8_t slot)
 {
@@ -16419,6 +16438,20 @@ static void lm_cwmsg_rep_set(uint8_t slot, uint8_t r)
     if (ts.configstore_in_use == CONFIGSTORE_IN_USE_FLASH || ts.configstore_in_use == CONFIGSTORE_IN_USE_I2C) {
         ConfigStorage_WriteVariable((uint16_t)(EEPROM_CWMSG_REP_0 + slot), (uint16_t)r);
     }
+}
+
+/* v184: is this a CQ message? (operator: "fa popup dar doar la mesajele cq cq pota cq sota...
+   la cele ce nu contin cq sa nu fie asa"): case-insensitive "CQ" anywhere in the text */
+static bool lm_cwmsg_is_cq(const char* txt)
+{
+    if (txt == NULL) return false;
+    for (const char* p = txt; p[0] != 0 && p[1] != 0; p++) {
+        char a = p[0], b = p[1];
+        if (a >= 'a' && a <= 'z') a = (char)(a - 32);
+        if (b >= 'a' && b <= 'z') b = (char)(b - 32);
+        if (a == 'C' && b == 'Q') return true;
+    }
+    return false;
 }
 
 /* store one message slot into ts.cw_msg_w and write the config words immediately (so a
@@ -16494,10 +16527,15 @@ static uint8_t lm_cw_send_text(const char* txt)
 }
 
 /* send one message of the CW MESSAGES page; v182: the slot's repeat count (1..10) arms the
-   repetition state machine in lm_cwmsg_tick (the message is re-queued after each pass) */
-static void lm_cwmsg_send(uint8_t slot, const char* txt)
+   repetition state machine in lm_cwmsg_tick (the message is re-queued after each pass).
+   v184: reps is passed explicitly by the caller: 1 for non-CQ messages, the count picked in
+   the "CQ REPEAT" popup for CQ messages. */
+static void lm_cwmsg_send(uint8_t slot, const char* txt, uint8_t reps)
 {
+    (void)slot;
     if (txt == NULL || txt[0] == 0) return;
+    if (reps < 1u) reps = 1u;
+    if (reps > CW_MSG_REP_MAX) reps = CW_MSG_REP_MAX;
     const uint8_t rc = lm_cw_send_text(txt);
     if (rc != 0) {
         snprintf(lmcw.status, sizeof(lmcw.status), "%s",
@@ -16509,8 +16547,8 @@ static void lm_cwmsg_send(uint8_t slot, const char* txt)
         return;
     }
     lmcw.tx_active = 1;
-    lmcw.rep_total = lm_cwmsg_rep_get(slot);
-    lmcw.rep_left = (uint8_t)(lmcw.rep_total - 1u);
+    lmcw.rep_total = reps;
+    lmcw.rep_left = (uint8_t)(reps - 1u);
     lmcw.rep_wait = 0;
     lmcw.status[0] = 0;
 }
@@ -16592,22 +16630,18 @@ static void lm_cwmsg_draw_row(uint8_t i)
     snprintf(num, sizeof(num), "%u", (unsigned)(i + 1u));
     lm_text_c(LM_CWMS_NUM_X, (uint16_t)(y + 6), LM_CWMS_NUM_W, num, nfg, nbg, HH_F_SMALL);
     if (txt[0]) {
-        lm_text(LM_CWMS_TXT_X, (uint16_t)(y + (LM_CWMS_ROW_H - 12) / 2), fit, tfg, fill, HH_F_SMALL);
+        /* v184: full width again (no badge) - up to 34 chars in the 8x12 font; longer messages
+           (up to 39 chars, CW_MSG_LEN-1) are drawn in the 7 px tiny font so nothing is cut */
+        if ((int)strlen(txt) <= LM_CWMS_TXT_CH) {
+            lm_text(LM_CWMS_TXT_X, (uint16_t)(y + (LM_CWMS_ROW_H - 12) / 2), fit, tfg, fill, HH_F_SMALL);
+        } else {
+            char t39[CW_MSG_LEN + 4];
+            lm_fsel_fit(t39, sizeof(t39), txt, CW_MSG_LEN - 1);
+            lm_text(LM_CWMS_TXT_X, (uint16_t)(y + (LM_CWMS_ROW_H - 8) / 2), t39, tfg, fill, HH_F_TINY);
+        }
     } else {
         lm_text(LM_CWMS_TXT_X, (uint16_t)(y + (LM_CWMS_ROW_H - 12) / 2), "(empty)",
                 is_send ? C->bg : C->dimtxt, fill, HH_F_SMALL);
-    }
-    /* v182: repeat count badge ("x1" .. "x10") on the right end; amber when the slot repeats */
-    {
-        const uint8_t rep = lm_cwmsg_rep_get(i);
-        char rb[8];
-        snprintf(rb, sizeof(rb), "x%u", (unsigned)rep);
-        uint16_t rbg, rbrd, rfg;
-        if (is_send) { rbg = C->bg; rbrd = C->bg; rfg = C->value; }
-        else if (is_sel) { rbg = C->btn; rbrd = C->value; rfg = C->value; }
-        else { rbg = C->btn; rbrd = C->btnbrd; rfg = (rep > 1u) ? C->value : C->label; }
-        lm_round_panel(LM_CWMS_REP_X, (uint16_t)(y + 4), LM_CWMS_REP_W, LM_CWMS_REP_H, 5, rbrd, rbg, fill);
-        lm_text_c(LM_CWMS_REP_X, (uint16_t)(y + 6), LM_CWMS_REP_W, rb, rfg, rbg, HH_F_TINY);
     }
 }
 
@@ -16653,6 +16687,132 @@ static void lm_cwmsg_draw_list(void)
     lm_cwmsg_draw_header();
     for (uint8_t i = 0; i < CW_MSG_COUNT; i++) lm_cwmsg_draw_row(i);
     for (int i = 0; i < 3; i++) lm_cwmsg_draw_button(i);
+}
+
+/* ------------------------------------------------------------- CQ REPEAT popup (v184)
+
+   Operator: "fa popup dar doar la mesajele cq cq pota cq sota... la cele ce nu contin cq sa
+   nu fie asa". Tapping a CQ message (text containing "CQ", case-insensitive) opens this card
+   over the list instead of transmitting: title "CQ REPEAT", 5 x 2 cells "1x".."10x" (the
+   last used count for that slot is outlined amber) and a CANCEL button. Tapping a count
+   remembers it for the slot (ts.cw_msg_rep, EEPROM 921..926), closes the card and sends the
+   message that many times. CANCEL / tap outside the card / encoder button closes it without
+   sending. Non-CQ messages never open the popup - they are sent immediately, once. */
+static void lm_rep_popup_geom(uint16_t* cx, uint16_t* cy)
+{
+    *cx = (uint16_t)((LM_W - LM_REP_W) / 2);
+    *cy = 56;                                   /* centred in the list area (32..200) */
+}
+
+static void lm_rep_cell_rect(uint8_t i, uint16_t* x, uint16_t* y)
+{
+    uint16_t cx, cy;
+    lm_rep_popup_geom(&cx, &cy);
+    const uint8_t r = (uint8_t)(i / LM_REP_COLS), c = (uint8_t)(i % LM_REP_COLS);
+    *x = (uint16_t)(cx + LM_REP_PAD + c * (LM_REP_CW + LM_REP_GAP));
+    *y = (uint16_t)(cy + LM_REP_TH + 5 + r * (LM_REP_CH + LM_REP_RGAP));
+}
+
+static void lm_rep_cancel_rect(uint16_t* x, uint16_t* y)
+{
+    uint16_t cx, cy;
+    lm_rep_popup_geom(&cx, &cy);
+    *x = (uint16_t)(cx + (LM_REP_W - LM_REP_BTN_W) / 2);
+    *y = (uint16_t)(cy + LM_REP_TH + 5 + LM_REP_ROWS * LM_REP_CH + (LM_REP_ROWS - 1) * LM_REP_RGAP + 5);
+}
+
+static void lm_cwmsg_draw_rep_popup(void)
+{
+    const lm_cols_t* C = lm_cols_main();
+    uint16_t cx, cy;
+    lm_rep_popup_geom(&cx, &cy);
+    hh_begin();
+    lm_round_panel(cx, cy, LM_REP_W, LM_REP_H, 7, C->cardbrd, C->card, C->bg);
+    lm_fill((uint16_t)(cx + 4), (uint16_t)(cy + 3), (uint16_t)(LM_REP_W - 8), LM_REP_TH, C->title);
+    lm_text_c(cx, (uint16_t)(cy + 4), LM_REP_W, "CQ REPEAT", C->value, C->title, HH_F_SMALL);
+    hh_end();
+    const uint8_t cur = lm_cwmsg_rep_get(lmcw.rep_slot);
+    for (uint8_t i = 0; i < LM_REP_N; i++) {
+        uint16_t bx, by;
+        lm_rep_cell_rect(i, &bx, &by);
+        char lab[6];
+        snprintf(lab, sizeof(lab), "%ux", (unsigned)(i + 1u));
+        const bool sel = ((uint8_t)(i + 1u) == cur);        /* last used count for this slot */
+        lm_round_panel(bx, by, LM_REP_CW, LM_REP_CH, 4,
+                       sel ? C->value : C->btnbrd, sel ? C->track : C->btn, C->card);
+        lm_text_c(bx, (uint16_t)(by + (LM_REP_CH - 12) / 2), LM_REP_CW, lab,
+                  sel ? C->value : C->text, sel ? C->track : C->btn, HH_F_SMALL);
+    }
+    {
+        uint16_t bx, by;
+        lm_rep_cancel_rect(&bx, &by);
+        lm_round_panel(bx, by, LM_REP_BTN_W, LM_REP_BTN_H, 6, C->btnbrd, C->btn, C->card);
+        lm_text_c(bx, (uint16_t)(by + (LM_REP_BTN_H - 12) / 2), LM_REP_BTN_W, "CANCEL", C->btntxt, C->btn, HH_F_SMALL);
+    }
+}
+
+static void lm_cwmsg_rep_open(uint8_t slot)
+{
+    char txt[CW_MSG_LEN + 2];
+    lm_cwmsg_read_slot(slot, txt, sizeof(txt));
+    if (txt[0] == 0) return;
+    lmcw.rep_popup = 1;
+    lmcw.rep_slot = slot;
+    lm_cwmsg_draw_rep_popup();
+}
+
+/* close the popup without sending: the list under it is repainted fresh */
+static void lm_cwmsg_rep_cancel(void)
+{
+    lmcw.rep_popup = 0;
+    lm_cwmsg_draw_list();
+}
+
+/* a count was chosen: remember it for the slot, close the card, transmit the message that
+   many times (the list is redrawn first so the card disappears cleanly) */
+static void lm_cwmsg_rep_choose(uint8_t reps)
+{
+    const uint8_t slot = lmcw.rep_slot;
+    lmcw.rep_popup = 0;
+    lm_cwmsg_rep_set(slot, reps);
+    lmcw.sel = slot;
+    char txt[CW_MSG_LEN + 2];
+    lm_cwmsg_read_slot(slot, txt, sizeof(txt));
+    lm_cwmsg_draw_list();
+    if (txt[0] == 0) return;
+    lm_cwmsg_send(slot, txt, reps);
+    lmcw.playing = lmcw.tx_active ? slot : 0xFF;
+    lm_cwmsg_draw_status();
+    lm_cwmsg_draw_row(slot);
+    lm_cwmsg_draw_button(1);
+}
+
+/* touch while the CQ REPEAT popup is open: a count cell = choose, CANCEL or a tap outside the
+   card = close without sending, the rest of the card = swallowed */
+static void lm_cwmsg_rep_touch(int px, int py)
+{
+    uint16_t cx, cy;
+    lm_rep_popup_geom(&cx, &cy);
+    if (px < (int)cx || px >= (int)(cx + LM_REP_W) || py < (int)cy || py >= (int)(cy + LM_REP_H)) {
+        lm_cwmsg_rep_cancel();
+        return;
+    }
+    for (uint8_t i = 0; i < LM_REP_N; i++) {
+        uint16_t bx, by;
+        lm_rep_cell_rect(i, &bx, &by);
+        if (px >= (int)bx && px < (int)(bx + LM_REP_CW) && py >= (int)by && py < (int)(by + LM_REP_CH)) {
+            lm_cwmsg_rep_choose((uint8_t)(i + 1u));
+            return;
+        }
+    }
+    {
+        uint16_t bx, by;
+        lm_rep_cancel_rect(&bx, &by);
+        if (px >= (int)bx && px < (int)(bx + LM_REP_BTN_W) && py >= (int)by && py < (int)(by + LM_REP_BTN_H)) {
+            lm_cwmsg_rep_cancel();
+            return;
+        }
+    }
 }
 
 /* ------------------------------------------------------------- CW message editor */
@@ -16903,26 +17063,14 @@ static void lm_cwmsg_touch(int px, int py, bool long_press)
         lm_cwmsg_edit_touch(px, py);
         return;
     }
+    if (lmcw.rep_popup) {
+        lm_cwmsg_rep_touch(px, py);     /* v184: CQ REPEAT popup owns the touch */
+        return;
+    }
     if (py >= LM_CWMS_ROW_Y0 && py < LM_CWMS_ROW_Y0 + CW_MSG_COUNT * (LM_CWMS_ROW_H + LM_CWMS_ROW_GAP)) {
         const int row = (py - LM_CWMS_ROW_Y0) / (LM_CWMS_ROW_H + LM_CWMS_ROW_GAP);
         const int iny = (py - LM_CWMS_ROW_Y0) % (LM_CWMS_ROW_H + LM_CWMS_ROW_GAP);
         if (row >= 0 && row < CW_MSG_COUNT && iny < LM_CWMS_ROW_H) {
-            const uint16_t ry = (uint16_t)(LM_CWMS_ROW_Y0 + row * (LM_CWMS_ROW_H + LM_CWMS_ROW_GAP));
-            if (px >= LM_CWMS_REP_X && px < LM_CWMS_REP_X + LM_CWMS_REP_W &&
-                py >= (int)ry + 4 && py < (int)ry + 4 + LM_CWMS_REP_H) {
-                /* v182: repeat badge tap = cycle the slot's repeat count 1x -> 2x -> ... -> 10x -> 1x */
-                const uint8_t prev_sel_b = lmcw.sel;
-                uint8_t r = lm_cwmsg_rep_get((uint8_t)row);
-                r = (uint8_t)((r >= CW_MSG_REP_MAX) ? 1u : (r + 1u));
-                lm_cwmsg_rep_set((uint8_t)row, r);
-                lmcw.sel = (uint8_t)row;
-                lm_cwmsg_draw_row((uint8_t)row);
-                if (prev_sel_b != (uint8_t)row && prev_sel_b < CW_MSG_COUNT) lm_cwmsg_draw_row(prev_sel_b);
-                char rb[8];
-                snprintf(rb, sizeof(rb), "x%u", (unsigned)r);
-                lm_tap_flash(LM_CWMS_REP_X, (uint16_t)(ry + 4), LM_CWMS_REP_W, LM_CWMS_REP_H, rb, HH_F_TINY);
-                return;
-            }
             char txt[CW_MSG_LEN + 2];
             lm_cwmsg_read_slot((uint8_t)row, txt, sizeof(txt));
             const uint8_t prev_sel = lmcw.sel;
@@ -16930,8 +17078,12 @@ static void lm_cwmsg_touch(int px, int py, bool long_press)
             lmcw.sel = (uint8_t)row;
             if (long_press || txt[0] == 0) {
                 lm_cwmsg_edit_open((uint8_t)row);
+            } else if (lm_cwmsg_is_cq(txt)) {
+                /* v184: CQ message -> ask how many repetitions first (CQ REPEAT popup) */
+                lm_cwmsg_rep_open((uint8_t)row);
             } else {
-                lm_cwmsg_send((uint8_t)row, txt);
+                /* non-CQ message: send at once, a single time */
+                lm_cwmsg_send((uint8_t)row, txt, 1);
                 lmcw.playing = lmcw.tx_active ? (uint8_t)row : 0xFF;
                 /* update only what changed (selection frame, sending row, header status, STOP
                    button) - no full-page clear + redraw = no flicker */
@@ -16967,9 +17119,15 @@ static void lm_cwmsg_touch(int px, int py, bool long_press)
 }
 
 /* encoder press on the CW MESSAGES list: short press sends the selected message (contest use),
-   long press is BACK. An empty slot opens the editor instead (same as tapping an empty row). */
+   long press is BACK. An empty slot opens the editor instead (same as tapping an empty row).
+   v184: while the CQ REPEAT popup is open any encoder press closes it (cancel); CQ messages
+   open the popup instead of sending directly, non-CQ messages are sent once immediately. */
 static void lm_cwmsg_encoder_press(bool long_press)
 {
+    if (lmcw.rep_popup) {
+        lm_cwmsg_rep_cancel();
+        return;
+    }
     if (long_press) {
         lm_cwmsg_close();
         return;
@@ -16982,7 +17140,11 @@ static void lm_cwmsg_encoder_press(bool long_press)
         lm_cwmsg_edit_open(row);
         return;
     }
-    lm_cwmsg_send(row, txt);
+    if (lm_cwmsg_is_cq(txt)) {
+        lm_cwmsg_rep_open(row);
+        return;
+    }
+    lm_cwmsg_send(row, txt, 1);
     lmcw.playing = lmcw.tx_active ? row : 0xFF;
     lm_cwmsg_draw_status();
     lm_cwmsg_draw_row(row);
@@ -17031,9 +17193,16 @@ static void lm_cwmsg_tick(void)
             lmcw.playing = 0xFF;
             lmcw.rep_wait = 0;
             lmcw.rep_total = 0;
-            lm_cwmsg_draw_status();
-            if (pl < CW_MSG_COUNT) lm_cwmsg_draw_row(pl);
-            lm_cwmsg_draw_button(1);
+            if (lmcw.rep_popup) {
+                /* v184: the CQ REPEAT card is open over the rows: repaint the list and the card
+                   so the finished transmission does not draw over the popup */
+                lm_cwmsg_draw_list();
+                lm_cwmsg_draw_rep_popup();
+            } else {
+                lm_cwmsg_draw_status();
+                if (pl < CW_MSG_COUNT) lm_cwmsg_draw_row(pl);
+                lm_cwmsg_draw_button(1);
+            }
         }
     }
 }
@@ -17048,6 +17217,7 @@ static void lm_cwmsg_open(void)
     lmcw.rep_total = 0;
     lmcw.rep_left = 0;
     lmcw.rep_wait = 0;
+    lmcw.rep_popup = 0;
     lmcw.status[0] = 0;
     lmcw.sel = 0;
     lmcw.freq_sig[0] = 0;
@@ -17062,6 +17232,7 @@ static void lm_cwmsg_close(void)
     lmcw.rep_total = 0;
     lmcw.rep_left = 0;
     lmcw.rep_wait = 0;
+    lmcw.rep_popup = 0;
     lmcw.status[0] = 0;
     lm_menu_close();                /* BACK returns straight to the main screen */
 }
@@ -20190,8 +20361,11 @@ bool UiModern_EncoderStep(int8_t pot_diff)
         /* CW MESSAGES list: the small encoders move the amber selection across the six
            messages; pressing one sends the selected message (UiModern_EncoderPress).
            The VFO encoder is not touched here - it keeps tuning the frequency shown in
-           the page header (the operator: "de vfo as vrea sa schimb frecventa") */
+           the page header (the operator: "de vfo as vrea sa schimb frecventa").
+           v184: while the CQ REPEAT popup is open the encoders are swallowed (no row cursor
+           movement under the popup card; the encoder button cancels the popup) */
         if (lmcw.editing) return false;
+        if (lmcw.rep_popup) return true;
         if (pot_diff != 0) lm_cwmsg_cursor_move((pot_diff > 0) ? 1 : -1);
         return true;
     }
