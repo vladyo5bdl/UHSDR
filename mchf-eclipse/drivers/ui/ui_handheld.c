@@ -6014,6 +6014,34 @@ static uint16_t lm_sm_pos(uint32_t cnt)
     return apos[7];
 }
 
+/* v183: S-meter colour ramp (operator: "S-metrul sa fie colorat frumos ... la semnalele S9+
+   ii tot alb ... sa il facem sa fie colorat cand is semnale puternice"): the filled segments
+   of the RX S-meter bar are coloured by signal strength, aligned with the scale labels:
+   S1..S5 green, S5..S9 yellow, S9..+20 orange, +20..+40 red, +40..+60 bright red, blended
+   smoothly between the stops. Only the RX S-meter uses the ramp; the TX power bar and the
+   ALC / AUD meters keep the plain fill colour. */
+static uint16_t lm_sm_seg_col(const lm_cols_t* C, int seg)
+{
+    typedef struct { uint8_t s; uint16_t col; } smstop_t;
+    const smstop_t st[5] = {
+        { 0,  C->green },
+        { 8,  C->yellow },
+        { 15, C->orange },
+        { 21, C->smred },
+        { 27, C->red },
+    };
+    if (seg <= (int)st[0].s) return st[0].col;
+    for (int i = 1; i < 5; i++) {
+        if (seg <= (int)st[i].s) {
+            const int span = (int)st[i].s - (int)st[i - 1].s;
+            const int d = seg - (int)st[i - 1].s;
+            const uint8_t a = (uint8_t)((d * 15 + span / 2) / span);
+            return lm_blend565(st[i].col, st[i - 1].col, a);
+        }
+    }
+    return st[4].col;
+}
+
 /* static part of the panel: frame, labels, scale ticks. Drawn on full redraws. */
 #define LM_SM_NLAB          9
 static const char* const lm_sm_lab[LM_SM_NLAB] = { "S1", "S3", "S5", "S7", "S9", "+20", "+40", "+60", "dB" };
@@ -6035,7 +6063,8 @@ static void lm_panel_static(void)
             int x0 = cx - (int)w / 2;
             if (x0 < LM_SM_BX - 2) x0 = LM_SM_BX - 2;
             if (x0 + (int)w > LM_SM_BX + LM_SM_BW) x0 = LM_SM_BX + LM_SM_BW - (int)w;
-            lm_text((uint16_t)x0, 30, lm_sm_lab[i], C->label, C->card, HH_F_TINY);
+            /* v183: the S9+ labels (+20, +40, +60) are red like the tick zone above them */
+            lm_text((uint16_t)x0, 30, lm_sm_lab[i], (i >= 5 && i <= 7) ? C->smred : C->label, C->card, HH_F_TINY);
         }
         /* tick marks between bar and labels; the +20..+60 zone in red (like the reference photo) */
         for (int i = 0; i < 8; i++) {
@@ -6163,6 +6192,9 @@ static void lm_draw_panel(bool force)
        rewritten (S-meter moves with every received audio sample - rewriting the full bar was
        visible flicker on the main screen). The SWR/PWR labels/numbers are not touched here. */
     const int fill_seg = ((int)pos * LM_SM_NSEG + 500) / 1000;
+    /* v183: RX S-meter = coloured ramp (green -> yellow -> orange -> red with the signal
+       strength); TX power / ALC / AUD bars keep the plain fill colour */
+    const bool sm_ramp = (!tx && view == LM_MV_S);
     if (force || !lm.meter_bar_valid) {
         lm.meter_bar_valid = 1;
         lm.meter_fill_seen = (uint8_t)fill_seg;
@@ -6174,7 +6206,8 @@ static void lm_draw_panel(bool force)
                 int seg = k / 5;
                 int within = k % 5;
                 if (seg >= LM_SM_NSEG || within >= 4) row[k] = C->card;       /* gap / panel bg */
-                else row[k] = (seg < fill_seg) ? C->smfill : C->track;
+                else if (seg < fill_seg) row[k] = sm_ramp ? lm_sm_seg_col(C, seg) : C->smfill;
+                else row[k] = C->track;
             }
             UiLcdHy28_BulkPixel_PutBuffer(row, LM_SM_BW);
         }
@@ -6196,7 +6229,8 @@ static void lm_draw_panel(bool force)
                     const int seg = kk / 5;
                     const int within = kk % 5;
                     if (seg >= LM_SM_NSEG || within >= 4) row[k] = C->card;
-                    else row[k] = (seg < fill_seg) ? C->smfill : C->track;
+                    else if (seg < fill_seg) row[k] = sm_ramp ? lm_sm_seg_col(C, seg) : C->smfill;
+                    else row[k] = C->track;
                 }
                 UiLcdHy28_BulkPixel_PutBuffer(row, (uint32_t)dw);
             }
