@@ -4387,64 +4387,58 @@ static uint8_t  lm_btn_wd_arr[LM_BTN_NUM];
 #define LM_BTN_H_CL         24
 
 /* mode-dependent bottom pills. v176: operator's decision - the CW row is the original F1-F5
-   mirror again, like the physical keys: MENU | CW TUNE | SPLIT | VFO A/B | TUNE.
-     MENU      = tile menu (tap, same as F1 short); long press = the MENU 2 popup (same as F1 long)
-     CW TUNE   = zero-beat snap (F2; lit while armed)
+   mirror again, like the physical keys: MENU> | CW TN | SPLIT | VFO A/B | TUNE.
+     MENU>     = tile menu (tap, same as F1 short); long press = the MENU 2 popup (same as F1
+                 long); the ">" (v178) shows that there is a second menu behind it
+     CW TN     = zero-beat snap (F2; lit while armed; "CW TUNE" shortened in v178)
      SPLIT     = split on/off (F3)
      VFO A/B   = swap VFO A/B (F4)
      TUNE      = tune carrier on/off (F5; v176: START/CANCEL confirmation before the carrier starts)
    The CW decoder ("CW DEC" pill, v132) and the SPAN setting ("SPAN" pill, v151) moved into the
    MENU 2 popup (the CW DECODE panel replaces the waterfall box; SPAN cycles 48k .. 1.5k as
-   before); CW MESSAGES stay reachable from the CW MSG tile / MENU 2. Other modes (SSB/AM/FM):
-   see the rows below. Widths follow the labels (8x12 font, 8 px advance, 6 px padding); the
-   spare width is shared evenly. */
+   before); CW MESSAGES stay reachable from the CW MSG tile / MENU 2. v178: every non-CW mode
+   that is not the FT8 main view uses the same mirror row with SPAN instead of CW TN:
+   MENU> | SPAN | SPLIT | VFO A/B | TUNE - SSB, AM, SAM, FM, RTTY and PSK alike. Widths follow
+   the labels (8x12 font, 8 px advance, 6 px padding); the spare width is shared evenly. */
 enum { LM_BA_MENU = 0, LM_BA_CWTUNE, LM_BA_CWDEC, LM_BA_SPLIT, LM_BA_VFO, LM_BA_CWMSG, LM_BA_TUNE,
        LM_BA_FT8, LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG,
        LM_BA_FT8EXIT, LM_BA_BW, LM_BA_NB, LM_BA_NR, LM_BA_MICOMP, LM_BA_SPAN };
-static const char* const lm_btn_lab_cw[]  = { "MENU", "CW TUNE", "SPLIT", "VFO A/B", "TUNE" };
+/* v178: the MENU pill is labelled "MENU>" - the arrow tells that there is a second menu behind
+   it (long press = MENU 2); the CW row and the SSB row share the same label.
+   v178: "CW TUNE" shortened to "CW TN" (operator: "cw tune putem sa il prescurtam cu CW TN") */
+static const char* const lm_btn_lab_cw[]  = { "MENU>", "CW TN", "SPLIT", "VFO A/B", "TUNE" };
 static const uint8_t       lm_btn_act_cw[] = { LM_BA_MENU, LM_BA_CWTUNE, LM_BA_SPLIT, LM_BA_VFO, LM_BA_TUNE };
-/* v137: non-CW modes: one "FT8" pill starts/stops the FT8/FT4 decoder on the main screen
-   (v135 had removed TUNE | SPLIT | VFO A/B); while the main-screen FT8 view is on the row
-   becomes the FT8 button set like the FT8 page (protocol toggle, HOLD/CLEAR, MAP, MY INFO,
-   open the full decoder page = LOG) + v139: EXIT = leave the FT8 view (same as the FT8 pill
-   toggle: decoder stopped, normal spectrum/waterfall back and the row returns to "FT8").
-   v149: the operator gave up the FT8 pill: the single pill of the non-CW/non-SSB modes is now
-   SPAN (spectrum/waterfall span, see LM_BA_SPAN). FT8/FT4 decoding stays available from the
-   FT8/FT4 tile of the tile menu. */
-#define LM_BTN_N_OTH 1
-static const char* const lm_btn_lab_oth[]  = { "SPAN" };
-static const uint8_t       lm_btn_act_oth[] = { LM_BA_SPAN };
+/* v137: while the main-screen FT8 view is on (USB only) the row becomes the FT8 button set
+   like the FT8 page (protocol toggle, HOLD/CLEAR, MAP, MY INFO, LOG) + v139: EXIT = leave the
+   FT8 view (same as the FT8 pill toggle: decoder stopped, normal spectrum/waterfall back and
+   the row returns to the normal set). FT8/FT4 decoding stays available from the FT8/FT4 tile
+   of the tile menu. v178: the single-SPAN "other" row of v149 (AM/FM) is gone - AM, SAM, FM,
+   RTTY and PSK use the same mirror row as SSB (lm_btn_lab_ssb below). */
 #define LM_BTN_N_FT8 6
 static const char* const lm_btn_lab_ft8[]  = { "FT8/FT4", "HOLD/CLR", "MAP", "MY INFO", "LOG", "EXIT" };
 static const uint8_t       lm_btn_act_ft8[] = { LM_BA_FT8PROTO, LM_BA_HOLDCLR, LM_BA_FT8MAP, LM_BA_FT8MI, LM_BA_FT8LOG, LM_BA_FT8EXIT };
-/* v141: SSB (USB/LSB) bottom row, decided by the operator: FT8 | BW | NB | NR | MIC-COMP.
-   BW / NB / NR / MIC-COMP open the encoder-style popup card over the spectrum area (the same
-   rounded card with label left and amber value box as the VOL/RFG/WPM popup): BW steps the
-   filter, NB switches the noise blanker on/off and sets its level, NR switches noise reduction
-   on/off and sets its strength, MIC-COMP has BOTH rows (microphone gain + compressor level) so
-   both can be adjusted. Any small encoder or the VFO knob adjusts the selected row; tap a row
-   to select it (NB/NR row: tap toggles the function), tap outside or the same pill closes. */
+/* v141: SSB (USB/LSB) bottom row, decided by the operator: FT8 | BW | NB | NR | MIC-COMP
+   (encoder-style popup card over the spectrum area: BW / NB / NR steps the filter, toggles
+   the blanker / noise reduction with level, MIC-COMP = mic gain + compressor level).
+   v149: SPAN = the Touch menu "Spectrum Magnify" setting sd.magnify (renamed SPAN there
+   too): tap cycles the span 48k | 24k | 12k | 6k | 3k | 1.5k, long press = back to the full
+   48 kHz span; lit while zoomed in (span < 48 kHz). The IQ stream of the mcHF is 48 kHz, so
+   48k stays the widest span.
+   v157: operator order in USB/LSB was MIC-COMP | BW | NB | NR | SPAN.
+   v178: operator's decision - the non-CW row mirrors F1-F5 like the CW row, with SPAN instead
+   of CW TN: MENU> | SPAN | SPLIT | VFO A/B | TUNE. Same row in SSB, AM, SAM, FM, RTTY and PSK
+   (operator: "aplica te rog si la AM SAM RTTY ... si PSK tot asa"). MENU>: tap = tile menu,
+   long press = MENU 2 (as F1); SPAN as above; SPLIT = F3; VFO A/B = F4; TUNE = F5 (START/
+   CANCEL confirmation before the carrier starts). The old MIC-COMP / BW / NB / NR pills are
+   gone: BW stays on the physical BW key, NR in the DSP window (DSP key), NB on the encoder 2
+   long press (classic), mic gain / compressor remain in the tile menu groups. */
 #define LM_BTN_N_SSB 5
-/* v149: the operator gave up the FT8 pill in SSB: it is replaced by SPAN - the Touch menu
-   "Spectrum Magnify" setting sd.magnify (renamed SPAN there too): tap cycles the span
-   48k | 24k | 12k | 6k | 3k | 1.5k, long press = back to the full 48 kHz span; lit while
-   zoomed in (span < 48 kHz).
-   v157: operator order in USB/LSB: MIC-COMP | BW | NB | NR | SPAN ("deci pilurile is asa
-   MIC-COM BW NB NR SPAN") - MIC-COMP moved to the first pill, SPAN to the last. The IQ
-   stream of the mcHF is 48 kHz, so 48k stays the widest span (the IC-7300 values
-   50k/100k/250k/500k are beyond this hardware's bandwidth). */
-static const char* const lm_btn_lab_ssb[]  = { "MIC-COMP", "BW", "NB", "NR", "SPAN" };
-static const uint8_t       lm_btn_act_ssb[] = { LM_BA_MICOMP, LM_BA_BW, LM_BA_NB, LM_BA_NR, LM_BA_SPAN };
+static const char* const lm_btn_lab_ssb[]  = { "MENU>", "SPAN", "SPLIT", "VFO A/B", "TUNE" };
+static const uint8_t       lm_btn_act_ssb[] = { LM_BA_MENU, LM_BA_SPAN, LM_BA_SPLIT, LM_BA_VFO, LM_BA_TUNE };
 static uint8_t lm_btn_cur_n;
 static uint8_t lm_btn_cur_act[LM_BTN_NUM];
 static char    lm_btn_cur_lab[LM_BTN_NUM][14];
 static char    lm_btn_row_sig[96];
-
-/* v141: SSB modes (USB/LSB) get the 5-pill row FT8 | BW | NB | NR | MIC-COMP */
-static bool lm_ssb_row(void)
-{
-    return (ts.dmod_mode == DEMOD_USB) || (ts.dmod_mode == DEMOD_LSB);
-}
 
 static uint16_t lm_btn_y(void) { return (ts.modern_ui_style != 0) ? LM_BTN_Y_CL : LM_BTN_Y; }
 static uint16_t lm_btn_h(void) { return (ts.modern_ui_style != 0) ? LM_BTN_H_CL : LM_BTN_H; }
@@ -8064,12 +8058,12 @@ static void lm_btn_layout(void)
     /* pick the label/action set of the current mode, compute the widths from the text
        (8x12 font, 8 px advance, 6 px padding) and share the spare width evenly */
     const bool cw = (ts.dmod_mode == DEMOD_CW);
-    const bool ssb = (!cw && !lmfm.on && lm_ssb_row());        /* v141: SSB row FT8 | BW | NB | NR | MIC-COMP */
-    const char* const* labs = cw ? lm_btn_lab_cw : (lmfm.on ? lm_btn_lab_ft8 : (ssb ? lm_btn_lab_ssb : lm_btn_lab_oth));
-    const uint8_t* acts = cw ? lm_btn_act_cw : (lmfm.on ? lm_btn_act_ft8 : (ssb ? lm_btn_act_ssb : lm_btn_act_oth));
+    /* v178: CW row / FT8 main view row / the mirror row with SPAN for every other mode
+       (SSB, AM, SAM, FM, RTTY, PSK) */
+    const char* const* labs = cw ? lm_btn_lab_cw : (lmfm.on ? lm_btn_lab_ft8 : lm_btn_lab_ssb);
+    const uint8_t* acts = cw ? lm_btn_act_cw : (lmfm.on ? lm_btn_act_ft8 : lm_btn_act_ssb);
     const uint8_t n = cw ? (uint8_t)(sizeof(lm_btn_act_cw) / sizeof(lm_btn_act_cw[0]))
-                         : (lmfm.on ? (uint8_t)LM_BTN_N_FT8
-                                    : (ssb ? (uint8_t)LM_BTN_N_SSB : (uint8_t)LM_BTN_N_OTH));
+                         : (lmfm.on ? (uint8_t)LM_BTN_N_FT8 : (uint8_t)LM_BTN_N_SSB);
     lm_btn_cur_n = n;
     uint16_t w[LM_BTN_NUM];
     int sum = 0;
@@ -8110,7 +8104,7 @@ static void lm_btn_layout(void)
     }
 }
 
-/* mode-dependent bottom pills (see lm_btn_lab_cw / lm_btn_lab_oth). Lit (amber) states:
+/* mode-dependent bottom pills (see lm_btn_lab_cw / lm_btn_lab_ssb). Lit (amber) states:
    CW TUNE while snap is armed, TUNE while the tune carrier is on, SPLIT while split is on.
    The whole row is wiped only when the set of buttons changes (mode switch CW <-> other) or
    on a full redraw; single buttons redraw only when their lit state changes. */
@@ -8243,9 +8237,7 @@ typedef struct {
     uint32_t sw_orig;              /* dial frequency before the sweep (restored at the end) */
     /* v154: TX power chooser popup (LM_OVL_PWR): ts.sysclock when it was opened (auto fade) */
     uint32_t pwr_tick;
-    /* v167: MENU 2 popup: TUNE carrier started from the popup (stopped when the popup closes
-       so the transmitter is never left on carrier) */
-    uint8_t  m2_tune_owned;
+    /* (v178: m2_tune_owned removed - the TUNE cell left MENU 2; TUNE is on F5 / the TUNE pill) */
     /* VFO encoder detents collected in the audio ISR while a window is open */
     volatile int16_t pend_vfo;
     volatile uint8_t pend_dirty;
@@ -8880,8 +8872,7 @@ static bool lm_win_touch(int px, int py, bool long_press)
    the "essential operating" controls that are otherwise missing or buried in the tile menu:
 
      LOCK            frequency lock (protects the dial from accidental touches)
-     TUNE            tune carrier on/off (a carrier started here is stopped when the popup
-                     closes)
+                     (TUNE was here until v178: it is on F5 / the bottom TUNE pill now)
      IN              TX input source: MIC -> L>L -> L>R -> DIG -> DIQ, the same cycle as the
                      classic IN encoder (DIG / DIQ are lit amber: digital work on USB)
      TX              transmit enable / practice mode (TX OFF lit amber)
@@ -8904,26 +8895,29 @@ static bool lm_win_touch(int px, int py, bool long_press)
    (the physical MODE key is the mode-change key again; the tile menu stays on F1 short / MENU
    pill tap). Two cells were added now that CW DECODER and SPAN left the bottom row: CW DEC
    (the CW decoder on/off that used to be the "CW DEC" pill) and SPAN (the spectrum span that
-   used to be the "SPAN" pill: tap cycles 48k .. 1.5k, long press = back to 48k). 10 cells in
-   a 5 x 2 grid (56 x 34 px, card 310 x 97 px):
-     LOCK | TUNE | IN | TX | AGC  /  CW MSG | CW DEC | W.NOISE | SCOPE | SPAN.
-   Layout: card 310 x 97 px over the spectrum area, 5 columns x 2 rows of 56 x 34 px cells
-   (tiny label + 8x12 value). Tap a cell = action (the card stays open and updates); the popup
-   stays on screen until the operator closes it (v168: no idle timeout): tap outside the card,
-   a second long press of F1 / the MENU pill (or opening another popup / the tile menu) closes it. */
-#define LM_M2_COLS      5
-#define LM_M2_ROWS      2
+   used to be the "SPAN" pill: tap cycles 48k .. 1.5k, long press = back to 48k).
+   v178: the TUNE cell was removed (operator: "din meniu 2 scoate te rog tune, acuma il avem
+   fizic pe tasta f5 si ecran") - TUNE is on F5 and on the bottom TUNE pill, both with the
+   START/CANCEL confirmation. 9 cells in a 3 x 3 grid (96 x 30 px, card 310 x 122 px):
+     LOCK | IN | TX  /  AGC | CW MSG | CW DEC  /  W.NOISE | SCOPE | SPAN.
+   Layout: card 310 x 122 px over the spectrum area (131 px tall), 3 columns x 3 rows of
+   96 x 30 px cells (tiny label + 8x12 value). Tap a cell = action (the card stays open and
+   updates); the popup stays on screen until the operator closes it (v168: no idle timeout):
+   tap outside the card, a second long press of F1 / the MENU pill (or opening another popup /
+   the tile menu) closes it. */
+#define LM_M2_COLS      3
+#define LM_M2_ROWS      3
 #define LM_M2_N         (LM_M2_COLS * LM_M2_ROWS)
-#define LM_M2_CW        56
-#define LM_M2_CH        34
-#define LM_M2_GAP       5
-#define LM_M2_RGAP      5
+#define LM_M2_CW        96
+#define LM_M2_CH        30
+#define LM_M2_GAP       6
+#define LM_M2_RGAP      4
 #define LM_M2_PAD       5
 #define LM_M2_TH        14
 #define LM_M2_W         (2 * LM_M2_PAD + LM_M2_COLS * LM_M2_CW + (LM_M2_COLS - 1) * LM_M2_GAP)          /* 310 */
-#define LM_M2_H         (LM_M2_TH + 5 + LM_M2_ROWS * LM_M2_CH + (LM_M2_ROWS - 1) * LM_M2_RGAP + 5)     /* 97 */
+#define LM_M2_H         (LM_M2_TH + 5 + LM_M2_ROWS * LM_M2_CH + (LM_M2_ROWS - 1) * LM_M2_RGAP + 5)     /* 122 */
 
-enum { LM_M2_LOCK = 0, LM_M2_TUNE, LM_M2_IN, LM_M2_TX, LM_M2_AGC, LM_M2_CWMSG, LM_M2_CWDEC,
+enum { LM_M2_LOCK = 0, LM_M2_IN, LM_M2_TX, LM_M2_AGC, LM_M2_CWMSG, LM_M2_CWDEC,
        LM_M2_WFNOISE, LM_M2_SCOPE, LM_M2_SPAN };
 
 static const char* const lm_m2_in_lab[TX_AUDIO_NUM] = { "MIC", "L>L", "L>R", "DIG", "DIQ" };
@@ -8956,11 +8950,6 @@ static void lm_m2_cell_text(uint8_t i, const char** lab, char* val, size_t nv, b
         *lab = "LOCK";
         snprintf(val, nv, "%s", ts.frequency_lock ? "ON" : "OFF");
         *lit = (ts.frequency_lock != 0);
-        break;
-    case LM_M2_TUNE:
-        *lab = "TUNE";
-        snprintf(val, nv, "%s", ts.tune ? "ON" : "OFF");
-        *lit = (ts.tune != 0);
         break;
     case LM_M2_IN:
         *lab = "IN";
@@ -9057,8 +9046,6 @@ static int lm_m2_hit(int px, int py)
 static void lm_m2_close(void)
 {
     if (lovl.kind != LM_OVL_MENU2) return;
-    if (lovl.m2_tune_owned && ts.tune) UiDriver_ToggleTuneMode();   /* carrier started here: stop it */
-    lovl.m2_tune_owned = 0;
     lovl.pend_vfo = 0;
     lovl.pend_dirty = 0;
     lovl.kind = LM_OVL_NONE;
@@ -9072,7 +9059,6 @@ static void lm_m2_open(void)
     if (lovl.kind == LM_OVL_MENU2) { lm_m2_close(); return; }
     if (lovl.kind != LM_OVL_NONE) lm_draw_middle_force();   /* clear the other popup under */
     lovl.kind = LM_OVL_MENU2;
-    lovl.m2_tune_owned = 0;
     lovl.pend_vfo = 0;
     lovl.pend_dirty = 0;
     lm_m2_draw();
@@ -9083,16 +9069,6 @@ static void lm_m2_act(uint8_t i, bool long_press)
 {
     switch (i) {
     case LM_M2_LOCK: ts.frequency_lock = !ts.frequency_lock; break;
-    case LM_M2_TUNE:
-        if (ts.tune) {
-            UiDriver_ToggleTuneMode();
-            lovl.m2_tune_owned = 0;
-        } else {
-            UiDriver_ToggleTuneMode();
-            if (ts.tune) lovl.m2_tune_owned = 1;
-            else return;        /* v176: carrier not started - the START/CANCEL popup replaced MENU 2 */
-        }
-        break;
     case LM_M2_IN:
         ts.tx_audio_source = (uint8_t)((ts.tx_audio_source + 1u) % TX_AUDIO_NUM);
         ts.menu_var_changed = 1;
@@ -9251,8 +9227,9 @@ static void lm_pwr_open(void)
    now asks first: a small card over the spectrum area - title "TUNE CARRIER", the question
    "ANTENNA CONNECTED?" and two buttons, START (amber) and CANCEL. The hook
    UiModern_ConfirmTune (called from UiAction_ToggleTuneMode before the carrier is switched on)
-   covers the physical F5 short press, the on-screen TUNE pill, the MENU 2 TUNE cell and the
-   tile menu TUNE tile; stopping an active carrier is never delayed. A second F5 press while
+   covers the physical F5 short press, the on-screen TUNE pill and the tile menu TUNE tile
+   (the MENU 2 TUNE cell was removed in v178); stopping an active carrier is never delayed.
+   A second F5 press while
    the card is up closes it (cancel), as does CANCEL or a tap outside the card. The SWR sweep
    drives the carrier itself (lm_swr_start) and does not go through this path. */
 #define LM_TC_W       220
@@ -9761,8 +9738,6 @@ static void lm_overlay_reset(void)
         lm_swr_stop_tx();
         df.tune_new = lovl.sw_orig;
     }
-    if (lovl.kind == LM_OVL_MENU2 && lovl.m2_tune_owned && ts.tune) UiDriver_ToggleTuneMode();
-    lovl.m2_tune_owned = 0;
     lovl.sw_running = 0;
     lovl.kind = LM_OVL_NONE;
     lovl.pend_vfo = 0;

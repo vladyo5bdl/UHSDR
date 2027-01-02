@@ -7620,9 +7620,9 @@ static void UiAction_ToggleNoiseblanker(void)
 }
 
 /* v176: starting the tune carrier from the modern screen asks first (START / CANCEL popup,
-   UiModern_ConfirmTune; covers the physical F5 short press, the TUNE pill, the MENU 2 TUNE
-   cell and the tile menu TUNE tile). Stopping is always immediate: confirmed=true is used by
-   the popup's START button and never asks again. */
+   UiModern_ConfirmTune; covers the physical F5 short press, the TUNE pill and the tile menu
+   TUNE tile). Stopping is always immediate: confirmed=true is used by the popup's START
+   button and never asks again. */
 static void UiAction_ToggleTuneModeEx(bool confirmed)
 {
 	if (UiModern_SweepBusy()) return;      /* v131: F5 is ignored while the SWR sweep owns the carrier */
