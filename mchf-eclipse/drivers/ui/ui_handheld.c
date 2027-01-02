@@ -2378,6 +2378,21 @@ typedef struct {
     char     txt[10];
 } hh_rlabel_t;
 
+/* v181: do the n ruler labels fit without overlapping? Labels are built in increasing x order
+   by both ruler layouts; require at least a 2 px gap between neighbours (8 px per char, 8x12
+   font; the portrait 5-label layout puts its edge labels 2 px from the inner ones).
+   At the small spans (6k / 3k / 1.5k) the labels are longer ("14060.0") and the old fixed
+   5-label layout made the edge labels run into their neighbours ("frecventele, scrisul ii
+   incalecat") - the caller steps down 5 -> 3 -> 1 labels until this check passes. */
+static bool hh_rlabels_fit(const hh_rlabel_t* lab, int n)
+{
+    for (int i = 1; i < n; i++) {
+        const int wprev = (int)strlen(lab[i - 1].txt) * 8;
+        if ((int)lab[i].x < (int)lab[i - 1].x + wprev + 2) return false;
+    }
+    return true;
+}
+
 static int hh_ruler_labels(hh_rlabel_t* lab, uint16_t* out_clr)
 {
     *out_clr = HH_COL_TEXT;         /* fixed bright labels (always readable on the black strip) */
@@ -2397,17 +2412,18 @@ static int hh_ruler_labels(hh_rlabel_t* lab, uint16_t* out_clr)
     /* label positions: edges kept inside, inner labels on the ±2 division points (x 60 / 180) */
     static const uint16_t slot5[5] = { 2, 64, 120, 176, 238 };     /* first = left edge, last = right edge */
     static const uint16_t slot3[3] = { 60, 120, 180 };
+    static const uint16_t slot1[1] = { 120 };
     static const int idx5[5] = { -4, -2, 0, 2, 4 };
     static const int idx3[3] = { -2, 0, 2 };
+    static const int idx1[1] = { 0 };
 
     int n = 5;
     const int* iset = idx5;
     const uint16_t* sset = slot5;
-    for (int pass = 0; pass < 2; pass++) {
-        n = (pass == 0) ? 5 : 3;
-        iset = (pass == 0) ? idx5 : idx3;
-        sset = (pass == 0) ? slot5 : slot3;
-        int maxw = 0;
+    for (int pass = 0; pass < 3; pass++) {
+        n = (pass == 0) ? 5 : ((pass == 1) ? 3 : 1);
+        iset = (pass == 0) ? idx5 : ((pass == 1) ? idx3 : idx1);
+        sset = (pass == 0) ? slot5 : ((pass == 1) ? slot3 : slot1);
         for (int k = 0; k < n; k++) {
             const int idx = iset[k];
             char txt[12];
@@ -2425,7 +2441,6 @@ static int hh_ruler_labels(hh_rlabel_t* lab, uint16_t* out_clr)
             }
             snprintf(lab[k].txt, sizeof(lab[k].txt), "%s", txt);
             const int w = (int)strlen(txt) * 8;     /* 8x12 bold: 8 px advance, 8 px glyphs */
-            if (w > maxw) maxw = w;
             if (n == 5 && k == 0) {
                 lab[k].x = (uint16_t)sset[k];
             } else if (n == 5 && k == 4) {
@@ -2437,7 +2452,7 @@ static int hh_ruler_labels(hh_rlabel_t* lab, uint16_t* out_clr)
                 lab[k].x = (uint16_t)x;
             }
         }
-        if (maxw <= 40) break;      /* 5 labels fit (<= 5 chars, 40 px); else use the 3-label layout */
+        if (hh_rlabels_fit(lab, n)) break;     /* v181: 5 labels, else 3, else just the centre one */
     }
     return n;
 }
@@ -4660,6 +4675,7 @@ static bool lm_overlay_touch(int px, int py, bool long_press);
 static void lm_overlay_reset(void);
 static void lm_encpop_show(uint8_t enc);
 static void lm_swr_start(void);
+static void lm_conf_open_sweep(void);       /* v181: START/CANCEL warning before the SWR sweep (like TUNE) */
 static bool lm_pill_lit(uint8_t a, bool snap_armed, bool split_on, bool tune_on);
 /* v137: FT8 on the main screen */
 static void lm_ft8main_force(void);
@@ -6392,6 +6408,11 @@ static void lm_draw_freq_area(void)
     uint32_t f = hh_display_freq();
     const bool sp = is_splitmode();
     const bool tx = (ts.txrx_mode == TRX_MODE_TX);     /* v155: TX = frequency digits red, RX = white */
+    /* v181: TX OFF (practice mode, TX DISABLE) = orange frequency digits, so the operator sees
+       at a glance that the radio will not transmit (operator: "cand apas tx off frecventa sa
+       aiba alta culoare decat alb. sa se stie ca is tx off") */
+    const bool txdis = RadioManagement_IsTxDisabled();
+    const uint8_t fstate = tx ? 1u : (txdis ? 2u : 0u);     /* 0 RX white, 1 TX red, 2 TX OFF orange */
     uint32_t txf = hh_split_tx_freq();
     uint32_t step = (uint32_t)df.tuning_step;
     char mode_s[12];
@@ -6403,12 +6424,12 @@ static void lm_draw_freq_area(void)
     const int16_t rit = ts.rit_value;                  /* v167: RIT offset shown instead of the band name */
     char sig[72];
     snprintf(sig, sizeof(sig), "%d|%lu|%lu|%u|%lu|%u|%s|%u|%d", sp ? 1 : 0, (unsigned long)f, (unsigned long)txf,
-             (unsigned)is_vfo_b(), (unsigned long)step, (unsigned)new_pill_w, sp ? "" : bname, tx ? 1u : 0u, (int)rit);
+             (unsigned)is_vfo_b(), (unsigned long)step, (unsigned)new_pill_w, sp ? "" : bname, (unsigned)fstate, (int)rit);
     if (strcmp(sig, lm.freq_sig) == 0) return;
     snprintf(lm.freq_sig, sizeof(lm.freq_sig), "%s", sig);
-    const bool tx_changed = (tx != (lm.freq_tx_seen != 0));
-    lm.freq_tx_seen = tx ? 1u : 0u;
-    const uint16_t freq_col = tx ? C->red : C->text;
+    const bool tx_changed = (fstate != lm.freq_tx_seen);
+    lm.freq_tx_seen = fstate;
+    const uint16_t freq_col = (fstate == 1u) ? C->red : ((fstate == 2u) ? C->orange : C->text);
     const int n = lm_freq_digits(f);
     const bool layout_changed = (sp != (lm.freq_sp_seen != 0)) ||
                                 (!sp && (n != (int)lm.freq_n_seen || new_pill_w != lm.pill_w_seen));
@@ -6533,7 +6554,8 @@ static void lm_draw_freq_area(void)
                    v155: while transmitting the TX frequency (right block) turns red, the RX one
                    and both in RX stay white */
                 lm_row_text_big_adv(row, LM_W, xl_frq, j, b1, C->text, C->bg, adv);
-                lm_row_text_big_adv(row, LM_W, xr_frq, j, b2, tx ? C->red : C->text, C->bg, adv);
+                lm_row_text_big_adv(row, LM_W, xr_frq, j, b2,
+                                    (fstate == 1u) ? C->red : ((fstate == 2u) ? C->orange : C->text), C->bg, adv);
             }
             const int lj = j - ly;
             if (lj >= 0 && lj < 12) {
@@ -7590,17 +7612,18 @@ static int lm_ruler_labels(hh_rlabel_t* lab)
        the edge labels and are positioned separately: x=2 and right aligned) */
     static const uint16_t slot5[5] = { 0, 80, 160, 240, 0 };
     static const uint16_t slot3[3] = { 80, 160, 240 };
+    static const uint16_t slot1[1] = { 160 };
     static const int idx5[5] = { -4, -2, 0, 2, 4 };
     static const int idx3[3] = { -2, 0, 2 };
+    static const int idx1[1] = { 0 };
 
     int n = 5;
     const int* iset = idx5;
     const uint16_t* sset = slot5;
-    for (int pass = 0; pass < 2; pass++) {
-        n = (pass == 0) ? 5 : 3;
-        iset = (pass == 0) ? idx5 : idx3;
-        sset = (pass == 0) ? slot5 : slot3;
-        int maxw = 0;
+    for (int pass = 0; pass < 3; pass++) {
+        n = (pass == 0) ? 5 : ((pass == 1) ? 3 : 1);
+        iset = (pass == 0) ? idx5 : ((pass == 1) ? idx3 : idx1);
+        sset = (pass == 0) ? slot5 : ((pass == 1) ? slot3 : slot1);
         for (int k = 0; k < n; k++) {
             const int idx = iset[k];
             char txt[12];
@@ -7618,7 +7641,6 @@ static int lm_ruler_labels(hh_rlabel_t* lab)
             }
             snprintf(lab[k].txt, sizeof(lab[k].txt), "%s", txt);
             int w = (int)strlen(txt) * 8;
-            if (w > maxw) maxw = w;
             if (n == 5 && k == 0) {
                 lab[k].x = 2;
             } else if (n == 5 && k == 4) {
@@ -7630,7 +7652,7 @@ static int lm_ruler_labels(hh_rlabel_t* lab)
                 lab[k].x = (uint16_t)x;
             }
         }
-        if (maxw <= 56) break;
+        if (hh_rlabels_fit(lab, n)) break;     /* v181: 5 labels, else 3, else just the centre one */
     }
     return n;
 }
@@ -7656,7 +7678,7 @@ static void lm_draw_ruler(bool force)
        blank between the background fill and the per-character text windows */
     const sFONT* cf = UiLcdHy28_Font(HH_F_SMALL);
     const int ty = (LM_RULER_H - (int)cf->Height) / 2;
-    const int center = (n == 5) ? 2 : 1;
+    const int center = (n == 5) ? 2 : ((n == 3) ? 1 : 0);   /* v181: 1-label fallback: the only label is the centre */
     hh_begin();
     UiLcdHy28_BulkPixel_OpenWrite(0, LM_W, ry, LM_RULER_H);
     for (int j = 0; j < LM_RULER_H; j++) {
@@ -8238,7 +8260,10 @@ typedef struct {
     /* v154: TX power chooser popup (LM_OVL_PWR): ts.sysclock when it was opened (auto fade) */
     uint32_t pwr_tick;
     /* (v178: m2_tune_owned removed - the TUNE cell left MENU 2; TUNE is on F5 / the TUNE pill) */
-    /* VFO encoder detents collected in the audio ISR while a window is open */
+    /* v181: LM_OVL_TUNE confirmation card kind: LM_CONF_TUNE or LM_CONF_SWEEP (what START runs) */
+    uint8_t  conf_kind;
+    /* VFO encoder detents collected in the audio ISR while a window is open (WIN rows, MENU 2
+       cell selection since v181) */
     volatile int16_t pend_vfo;
     volatile uint8_t pend_dirty;
 } lm_ovl_t;
@@ -8959,27 +8984,33 @@ static bool lm_win_touch(int px, int py, bool long_press)
    used to be the "SPAN" pill: tap cycles 48k .. 1.5k, long press = back to 48k).
    v178: the TUNE cell was removed (operator: "din meniu 2 scoate te rog tune, acuma il avem
    fizic pe tasta f5 si ecran") - TUNE is on F5 and on the bottom TUNE pill, both with the
-   START/CANCEL confirmation. 9 cells in a 3 x 3 grid (96 x 30 px, card 310 x 122 px):
-     LOCK | IN | TX  /  AGC | CW MSG | CW DEC  /  W.NOISE | SCOPE | SPAN.
-   Layout: card 310 x 122 px over the spectrum area (131 px tall), 3 columns x 3 rows of
-   96 x 30 px cells (tiny label + 8x12 value). Tap a cell = action (the card stays open and
-   updates); the popup stays on screen until the operator closes it (v168: no idle timeout):
-   tap outside the card, a second long press of F1 / the MENU pill (or opening another popup /
-   the tile menu) closes it. */
-#define LM_M2_COLS      3
-#define LM_M2_ROWS      3
+   START/CANCEL confirmation.
+   v181: SWR SWEEP is back as a MENU 2 cell (operator: "introdu in menu 2 si swr sweep si tot
+   asa cu avertizare ca la tune") - tapping it closes MENU 2 and shows the same START/CANCEL
+   confirmation card before the sweep transmits (the tile menu SWR SWEEP tile asks the same
+   way now). 10 cells again, 5 x 2 grid (56 x 34 px, card 310 x 97 px):
+     LOCK | IN | TX | AGC | CW MSG  /  CW DEC | W.NOISE | SCOPE | SPAN | SWR (value SWEEP).
+   v181: selection with the encoders too (operator: "selectia sa se faca cu encoder si click
+   encoder dar si cu touchscreen"): turning the VFO knob or any small encoder moves an amber
+   selection frame across the cells (lovl.win_sel, wrapping), a short encoder button press
+   activates the selected cell, a long press closes MENU 2; tapping a cell on the touchscreen
+   selects AND runs it, as before. The popup stays on screen until closed (v168: no idle
+   timeout): tap outside the card, a second long press of F1 / the MENU pill, the encoder long
+   press, or opening another popup / the tile menu closes it. */
+#define LM_M2_COLS      5
+#define LM_M2_ROWS      2
 #define LM_M2_N         (LM_M2_COLS * LM_M2_ROWS)
-#define LM_M2_CW        96
-#define LM_M2_CH        30
-#define LM_M2_GAP       6
-#define LM_M2_RGAP      4
+#define LM_M2_CW        56
+#define LM_M2_CH        34
+#define LM_M2_GAP       5
+#define LM_M2_RGAP      5
 #define LM_M2_PAD       5
 #define LM_M2_TH        14
 #define LM_M2_W         (2 * LM_M2_PAD + LM_M2_COLS * LM_M2_CW + (LM_M2_COLS - 1) * LM_M2_GAP)          /* 310 */
-#define LM_M2_H         (LM_M2_TH + 5 + LM_M2_ROWS * LM_M2_CH + (LM_M2_ROWS - 1) * LM_M2_RGAP + 5)     /* 122 */
+#define LM_M2_H         (LM_M2_TH + 5 + LM_M2_ROWS * LM_M2_CH + (LM_M2_ROWS - 1) * LM_M2_RGAP + 5)     /* 97 */
 
 enum { LM_M2_LOCK = 0, LM_M2_IN, LM_M2_TX, LM_M2_AGC, LM_M2_CWMSG, LM_M2_CWDEC,
-       LM_M2_WFNOISE, LM_M2_SCOPE, LM_M2_SPAN };
+       LM_M2_WFNOISE, LM_M2_SCOPE, LM_M2_SPAN, LM_M2_SWR };
 
 static const char* const lm_m2_in_lab[TX_AUDIO_NUM] = { "MIC", "L>L", "L>R", "DIG", "DIQ" };
 static const char* const lm_m2_agc_lab[6] = { "VLONG", "LONG", "SLOW", "MED", "FAST", "OFF" };
@@ -9061,9 +9092,35 @@ static void lm_m2_cell_text(uint8_t i, const char** lab, char* val, size_t nv, b
         *lit = (sd.magnify != 0);                /* lit while zoomed in (span < 48 kHz), like the pill was */
         break;
     }
+    case LM_M2_SWR:                              /* v181: SWR sweep - action cell (asks START/CANCEL before keying) */
+        *lab = "SWR";
+        snprintf(val, nv, "%s", "SWEEP");
+        break;
     default:
         break;
     }
+}
+
+/* one MENU 2 cell: tiny label + 8x12 value. lit = solid amber (active state, like the old
+   pills); the selection frame (lovl.win_sel - moved by the encoders or touch, v181) is an
+   amber outline over the dark track fill */
+static void lm_m2_draw_cell(uint8_t i)
+{
+    const lm_cols_t* C = lm_cols_main();
+    uint16_t bx, by;
+    lm_m2_cell_rect(i, &bx, &by);
+    const char* lab;
+    char val[12];
+    bool lit;
+    lm_m2_cell_text(i, &lab, val, sizeof(val), &lit);
+    const bool sel = (i == lovl.win_sel);
+    const uint16_t brd = (lit || sel) ? C->value : C->btnbrd;
+    const uint16_t fil = lit ? C->value : (sel ? C->track : C->btn);
+    const uint16_t lfg = lit ? C->bg : (sel ? C->value : C->label);
+    const uint16_t vfg = lit ? C->bg : (sel ? C->text : C->value);
+    lm_round_panel(bx, by, LM_M2_CW, LM_M2_CH, 4, brd, fil, C->card);
+    lm_text_c(bx, (uint16_t)(by + 5), LM_M2_CW, lab, lfg, fil, HH_F_TINY);
+    lm_text_c(bx, (uint16_t)(by + 16), LM_M2_CW, val, vfg, fil, HH_F_SMALL);
 }
 
 static void lm_m2_draw(void)
@@ -9076,21 +9133,22 @@ static void lm_m2_draw(void)
     lm_fill((uint16_t)(cx + 4), (uint16_t)(cy + 3), (uint16_t)(LM_M2_W - 8), 14, C->title);
     lm_text_c(cx, (uint16_t)(cy + 4), LM_M2_W, "MENU 2", C->value, C->title, HH_F_SMALL);
     hh_end();
-    for (uint8_t i = 0; i < LM_M2_N; i++) {
-        uint16_t bx, by;
-        lm_m2_cell_rect(i, &bx, &by);
-        const char* lab;
-        char val[12];
-        bool lit;
-        lm_m2_cell_text(i, &lab, val, sizeof(val), &lit);
-        const uint16_t brd = lit ? C->value : C->btnbrd;
-        const uint16_t fil = lit ? C->value : C->btn;
-        const uint16_t lfg = lit ? C->bg : C->label;
-        const uint16_t vfg = lit ? C->bg : C->value;
-        lm_round_panel(bx, by, LM_M2_CW, LM_M2_CH, 4, brd, fil, C->card);
-        lm_text_c(bx, (uint16_t)(by + 5), LM_M2_CW, lab, lfg, fil, HH_F_TINY);
-        lm_text_c(bx, (uint16_t)(by + 16), LM_M2_CW, val, vfg, fil, HH_F_SMALL);
-    }
+    for (uint8_t i = 0; i < LM_M2_N; i++) lm_m2_draw_cell(i);
+}
+
+/* v181: move the amber selection across the MENU 2 cells (encoder turns, dir +-1, wraps) and
+   repaint only the two cells that changed */
+static void lm_m2_cursor_move(int dir)
+{
+    if (dir == 0) return;
+    const uint8_t prev = lovl.win_sel;
+    int ns = (int)prev + ((dir > 0) ? 1 : -1);
+    if (ns < 0) ns = LM_M2_N - 1;
+    if (ns >= LM_M2_N) ns = 0;
+    if ((uint8_t)ns == prev) return;
+    lovl.win_sel = (uint8_t)ns;
+    lm_m2_draw_cell(prev);
+    lm_m2_draw_cell((uint8_t)ns);
 }
 
 /* cell under the point (0..LM_M2_N-1) or -1 */
@@ -9120,6 +9178,7 @@ static void lm_m2_open(void)
     if (lovl.kind == LM_OVL_MENU2) { lm_m2_close(); return; }
     if (lovl.kind != LM_OVL_NONE) lm_draw_middle_force();   /* clear the other popup under */
     lovl.kind = LM_OVL_MENU2;
+    lovl.win_sel = 0;                   /* v181: selection starts on the first cell (encoder / touch cursor) */
     lovl.pend_vfo = 0;
     lovl.pend_dirty = 0;
     lm_m2_draw();
@@ -9171,6 +9230,11 @@ static void lm_m2_act(uint8_t i, bool long_press)
             ts.menu_var_changed = 1;
         }
         break;
+    case LM_M2_SWR:                     /* v181: SWR sweep from MENU 2 - close the popup and show the
+                                           START/CANCEL warning on the main screen (like TUNE) */
+        lm_m2_close();
+        lm_conf_open_sweep();
+        return;
     default:
         return;
     }
@@ -9281,7 +9345,7 @@ static void lm_pwr_open(void)
     lm_pwr_draw();
 }
 
-/* ---------------------------------------------------- TUNE confirmation popup (v176)
+/* ---------------------------------------------------- TUNE / SWR SWEEP confirmation popup (v176, v181)
 
    Operator's request: with TUNE back on the F5 pill and on the physical F5 key, other users
    could press it with no antenna connected. Starting the tune carrier from the modern screen
@@ -9291,14 +9355,19 @@ static void lm_pwr_open(void)
    covers the physical F5 short press, the on-screen TUNE pill and the tile menu TUNE tile
    (the MENU 2 TUNE cell was removed in v178); stopping an active carrier is never delayed.
    A second F5 press while
-   the card is up closes it (cancel), as does CANCEL or a tap outside the card. The SWR sweep
-   drives the carrier itself (lm_swr_start) and does not go through this path. */
+   the card is up closes it (cancel), as does CANCEL or a tap outside the card.
+   v181: the same card (lovl.conf_kind = LM_CONF_SWEEP, title "SWR SWEEP", question
+   "TX 17 POINTS - ANTENNA OK?") warns before the SWR sweep starts, from the MENU 2 SWR cell
+   and from the tile menu SWR SWEEP tile (operator: "introdu in menu 2 si swr sweep si tot
+   asa cu avertizare ca la tune"); START then runs lm_swr_start() on the main screen. */
 #define LM_TC_W       220
 #define LM_TC_H       68
 #define LM_TC_BW      88
 #define LM_TC_BH      26
 #define LM_TC_BGAP    12
 #define LM_TC_TH      14
+#define LM_CONF_TUNE  0      /* START = tune carrier (UiDriver_ToggleTuneModeConfirmed) */
+#define LM_CONF_SWEEP 1      /* START = SWR sweep (lm_swr_start) */
 
 static void lm_tc_geom(uint16_t* cx, uint16_t* cy)
 {
@@ -9319,13 +9388,15 @@ static void lm_tc_btn_rect(uint8_t i, uint16_t* x, uint16_t* y)
 static void lm_tc_draw(void)
 {
     const lm_cols_t* C = lm_cols_main();
+    const bool sweep = (lovl.conf_kind == LM_CONF_SWEEP);
     uint16_t cx, cy;
     lm_tc_geom(&cx, &cy);
     hh_begin();
     lm_round_panel(cx, cy, LM_TC_W, LM_TC_H, 7, C->cardbrd, C->card, C->bg);
     lm_fill((uint16_t)(cx + 4), (uint16_t)(cy + 3), (uint16_t)(LM_TC_W - 8), LM_TC_TH, C->title);
-    lm_text_c(cx, (uint16_t)(cy + 4), LM_TC_W, "TUNE CARRIER", C->value, C->title, HH_F_SMALL);
-    lm_text_c(cx, (uint16_t)(cy + 22), LM_TC_W, "ANTENNA CONNECTED?", C->label, C->card, HH_F_TINY);
+    lm_text_c(cx, (uint16_t)(cy + 4), LM_TC_W, sweep ? "SWR SWEEP" : "TUNE CARRIER", C->value, C->title, HH_F_SMALL);
+    lm_text_c(cx, (uint16_t)(cy + 22), LM_TC_W, sweep ? "TX 17 POINTS - ANTENNA OK?" : "ANTENNA CONNECTED?",
+              C->label, C->card, HH_F_TINY);
     hh_end();
     for (uint8_t i = 0; i < 2; i++) {
         uint16_t bx, by;
@@ -9357,12 +9428,27 @@ static void lm_tc_close(void)
     lm_draw_middle_force();
 }
 
-static void lm_tc_open(void)
+static void lm_tc_open(uint8_t kind)
 {
     lovl.kind = LM_OVL_TUNE;
+    lovl.conf_kind = kind;
     lovl.pend_vfo = 0;
     lovl.pend_dirty = 0;
     lm_tc_draw();
+}
+
+/* v181: SWR SWEEP confirmation - the same START/CANCEL card as TUNE, kind SWEEP. Called from
+   the MENU 2 SWR cell and from the tile menu SWR SWEEP tile (the sweep transmits the tune
+   carrier over 17 points; the operator asked for the same warning as at TUNE). */
+static void lm_conf_open_sweep(void)
+{
+    if (!UiModern_IsActive() || lm.screen != LM_SCREEN_MAIN) return;
+    if (lovl.kind == LM_OVL_SWR) return;
+    if (lovl.kind == LM_OVL_MENU2) lm_m2_close();
+    else if (lovl.kind == LM_OVL_WIN) lm_win_close();
+    else if (lovl.kind == LM_OVL_PWR) lm_pwr_close();
+    else if (lovl.kind != LM_OVL_NONE) lm_draw_middle_force();
+    lm_tc_open(LM_CONF_SWEEP);
 }
 
 /* ---------------------------------------------------- SWR sweep (v140: 17 points x 10 kHz, +/-80 kHz) */
@@ -9672,8 +9758,14 @@ static void lm_overlay_tick(void)
             while (n-- > 0) ch = lm_win_adjust(lovl.win_sel, dir) || ch;
             if (ch) lm_win_redraw_value();              /* value box only: no flicker */
         }
-        /* v170: MENU 2 no longer collects VFO detents (the RIT cells are gone; the popup
-           swallows the knob without tuning or changing RIT) */
+        if (lovl.kind == LM_OVL_MENU2 && st != 0) {
+            /* v181: MENU 2 open: the VFO knob moves the amber selection across the cells
+               (the detents are collected in the ISR and applied here) */
+            const int dir = (st < 0) ? -1 : 1;
+            int n = (st < 0) ? -(int)st : (int)st;
+            if (n > 8) n = 8;
+            while (n-- > 0) lm_m2_cursor_move(dir);
+        }
     }
     if (lovl.kind == LM_OVL_WIN) {
         /* the content changed behind the window (mode switch from the physical MODE key, DSP
@@ -9720,12 +9812,18 @@ static bool lm_overlay_touch(int px, int py, bool long_press)
 {
     if (lovl.kind == LM_OVL_TUNE) {
         /* v176: TUNE confirmation: START really switches the carrier on (same path as F5, no
-           second confirmation); CANCEL or any tap outside the card closes it, nothing is keyed */
+           second confirmation); CANCEL or any tap outside the card closes it, nothing is keyed.
+           v181: kind SWEEP - START runs the SWR sweep instead (lm_swr_start draws its page) */
         const int hit = lm_tc_hit(px, py);
         if (hit == 0) {
+            const uint8_t ck = lovl.conf_kind;
             lovl.kind = LM_OVL_NONE;
-            UiDriver_ToggleTuneModeConfirmed();
-            lm_draw_middle_force();
+            if (ck == LM_CONF_SWEEP) {
+                lm_swr_start();
+            } else {
+                UiDriver_ToggleTuneModeConfirmed();
+                lm_draw_middle_force();
+            }
         } else {
             lm_tc_close();
         }
@@ -9733,10 +9831,15 @@ static bool lm_overlay_touch(int px, int py, bool long_press)
     }
     if (lovl.kind == LM_OVL_MENU2) {
         /* v167: MENU 2: a tap on a cell runs its action (card stays, values update); a tap
-           outside the card closes it */
+           outside the card closes it. v181: the tapped cell also takes the selection frame
+           (same cursor the encoders move) */
         const int hit = lm_m2_hit(px, py);
-        if (hit >= 0) lm_m2_act((uint8_t)hit, long_press);
-        else lm_m2_close();
+        if (hit >= 0) {
+            lovl.win_sel = (uint8_t)hit;
+            lm_m2_act((uint8_t)hit, long_press);
+        } else {
+            lm_m2_close();
+        }
         return true;
     }
     if (lovl.kind == LM_OVL_PWR) {
@@ -9877,7 +9980,7 @@ bool UiModern_ConfirmTune(void)
     else if (lovl.kind == LM_OVL_WIN) lm_win_close();
     else if (lovl.kind == LM_OVL_PWR) lm_pwr_close();
     else if (lovl.kind == LM_OVL_ENCPOP) lm_draw_middle_force();    /* clear the encoder card under */
-    lm_tc_open();
+    lm_tc_open(LM_CONF_TUNE);
     return true;
 }
 
@@ -9933,10 +10036,12 @@ bool UiModern_VfoEncoderStep(int8_t dir)
         return true;
     }
     if (lovl.kind == LM_OVL_MENU2) {
-        /* v170: MENU 2 open: the VFO knob is swallowed and does nothing (its RIT cells are gone) */
+        /* v181: MENU 2 open: the VFO knob moves the amber selection across the cells (the
+           detents are collected here and applied by the main loop, like the BW/DSP rows) */
+        if (dir != 0) { lovl.pend_vfo += dir; lovl.pend_dirty = 1; }
         return true;
     }
-    if (lovl.kind == LM_OVL_TUNE) return true;      /* v176: TUNE confirmation open: no tuning underneath */
+    if (lovl.kind == LM_OVL_TUNE) return true;      /* v176: TUNE/SWR confirmation open: no tuning underneath */
     if (lovl.kind == LM_OVL_SWR) return true;
     return false;
 }
@@ -11131,9 +11236,18 @@ void UiModern_HandleTouch(int16_t hr_x, int16_t hr_y, bool long_press)
         }
     }
     /* spectrum / waterfall / ruler area: tap a signal to tune directly to that frequency
-       (the display is centred on the tuning line, so x -> offset = (x - centre) * Hz/pixel) */
+       (the display is centred on the tuning line, so x -> offset = (x - centre) * Hz/pixel);
+       v181: in CW a LONG PRESS on the scope / waterfall toggles the CW decoder on/off (operator:
+       "la modul cw ... daca tin apasat pe scope sau waterfall sa se activeze cw decoderul") */
     if (py >= (int)lm_spec_y() && py < (int)lm_spec_bottom()) {
-        if (!long_press && ts.txrx_mode == TRX_MODE_RX && sd.hz_per_pixel > 0.0f) {
+        if (long_press) {
+            if (ts.dmod_mode == DEMOD_CW) {
+                lm_cwdec_toggle();
+                lm_draw_middle_force();     /* CW DECODE panel appears / disappears */
+            }
+            return;
+        }
+        if (ts.txrx_mode == TRX_MODE_RX && sd.hz_per_pixel > 0.0f) {
             const float32_t dx = (float32_t)px - ((float32_t)LM_W / 2.0f - 0.5f);
             int32_t tgt = (int32_t)df.tune_new + (int32_t)lroundf(dx * sd.hz_per_pixel);
             tgt = ((tgt + 5) / 10) * 10;
@@ -13242,14 +13356,21 @@ static void lm_ft8main_open_myinfo(void)
 
 #define LM_MENU_COLS        3
 #define LM_MENU_ROWS        4
-#define LM_MENU_TW          102
+#define LM_MENU_TW          100         /* v181: 3 x 100 + 2 x 4 = 308 px inside the 316 px card */
 #define LM_MENU_TH          38
-#define LM_MENU_X0          3
-#define LM_MENU_Y0          40
+#define LM_MENU_X0          6           /* v181: centred 4 px inside the card (x 6..313) */
+#define LM_MENU_Y0          38          /* v181: rows 38 / 79 / 120 / 161, last tile ends y 199 */
 #define LM_MENU_GAP         3
 #define LM_MENU_XGAP        4
 #define LM_MENU_PPG         12          /* tiles per page */
 #define LM_MENU_MAXD        4
+/* v181: MENU 2 look - one rounded card (border cardbrd, fill card) with a dark title strip and
+   an amber title holds the tile grid, exactly like the MENU 2 popup; the bottom buttons keep
+   their row below the card */
+#define LM_MENU_CARD_X      2
+#define LM_MENU_CARD_Y      13
+#define LM_MENU_CARD_W      316
+#define LM_MENU_CARD_H      190         /* y 13..202 (the last tile row ends at y 199) */
 
 #define LM_MB_Y             204
 #define LM_MB_H             28
@@ -13429,73 +13550,48 @@ static const lm_cols_t* lm_menu_cols(void)
     return lm_cols_style();
 }
 
-/* wide 102 x 38 tile. FT-710-like style (classic style ON): flat dark navy cell, thin blue
-   border, white label centred and amber value centred below, small radius. Selected states:
-   0 = normal, 1 = encoder cursor (amber border), 2 = value-edit (solid amber, dark text).
-   Dark style keeps the old look (two left aligned 8x8 label lines over a separator). */
+/* 100 x 38 tile, v181: the MENU 2 cell look - rounded 4 px cell filled with the button colour
+   (border btnbrd), tiny cyan label lines over an amber 8x12 value; selected states like
+   MENU 2: 1 = encoder cursor (track fill, amber outline, amber label, white value),
+   2 = value-edit (solid amber, dark text). Category tiles: icon + 8x12 title + tiny sub line.
+   The background behind the tiles is the menu card (C->card), not the screen bg. */
 static void lm_menu_tile(uint16_t x, uint16_t y, const char* l1, const char* l2,
                          const char* val, int icon, uint8_t selected)
 {
     const lm_cols_t* C = lm_menu_cols();
-    const bool ft = true;       /* one modern look for the whole tile menu (like the reference photo) */
-    const uint16_t tbg = (selected == 2) ? C->value : ((selected == 1) ? C->track : C->card);
-    const uint16_t tfg = (selected == 2) ? C->bg : C->text;
-    uint16_t tvf = (selected == 2) ? C->bg : C->value;
-    const uint16_t tbrd = (selected >= 1) ? C->value : C->cardbrd;
+    const uint16_t tbg = (selected == 2) ? C->value : ((selected == 1) ? C->track : C->btn);
+    const uint16_t tfg = (selected == 2) ? C->bg : ((selected == 1) ? C->value : C->text);
+    const uint16_t lfg = (selected == 2) ? C->bg : ((selected == 1) ? C->value : C->label);
+    uint16_t tvf = (selected == 2) ? C->bg : ((selected == 1) ? C->text : C->value);
+    const uint16_t tbrd = (selected >= 1) ? C->value : C->btnbrd;
     if (selected != 2 && val != NULL && (strcmp(val, "n/a") == 0 || strcmp(val, "--") == 0)) tvf = C->dimtxt;
-    const uint8_t rad = ft ? 8 : 5;
-    lm_round_panel(x, y, LM_MENU_TW, LM_MENU_TH, rad, tbrd, tbg, C->bg);
+    lm_round_panel(x, y, LM_MENU_TW, LM_MENU_TH, 4, tbrd, tbg, C->card);
     if (icon >= 0 && icon < LM_CAT_ICONS) {
-        lm_icon12(lm_cat_icon[icon], (uint16_t)(x + 6), (uint16_t)(y + 13), C->cyan, tbg);
-        lm_text((uint16_t)(x + 22), (uint16_t)(y + 7), l1, tfg, tbg, HH_F_SMALL);
+        lm_icon12(lm_cat_icon[icon], (uint16_t)(x + 4), (uint16_t)(y + 13),
+                  (selected == 1) ? C->value : C->cyan, tbg);
+        lm_text((uint16_t)(x + 19), (uint16_t)(y + 7), l1, tfg, tbg, HH_F_SMALL);
         char sub[20];
         const char* sv = l2[0] ? l2 : val;
         if (sv != NULL && sv[0]) {
             lm_cut_copy(sub, sizeof(sub), sv, LM_MENU_SUB_CH);
-            lm_text((uint16_t)(x + 22), (uint16_t)(y + 23), sub, C->label, tbg, HH_F_TINY);
+            lm_text((uint16_t)(x + 19), (uint16_t)(y + 23), sub, lfg, tbg, HH_F_TINY);
         }
         return;
     }
-    if (ft) {
-        if (l2[0]) {
-            lm_text_c(x, (uint16_t)(y + 1), LM_MENU_TW, l1, tfg, tbg, HH_F_SMALL);
-            lm_text_c(x, (uint16_t)(y + 13), LM_MENU_TW, l2, tfg, tbg, HH_F_SMALL);
-            if (val != NULL && val[0]) {
-                char v[20];
-                lm_cut_copy(v, sizeof(v), val, 12);
-                lm_text_c(x, (uint16_t)(y + 25), LM_MENU_TW, v, tvf, tbg, HH_F_SMALL);
-            }
-        } else {
-            lm_text_c(x, (uint16_t)(y + 4), LM_MENU_TW, l1, tfg, tbg, HH_F_SMALL);
-            if (val != NULL && val[0]) {
-                char v[20];
-                lm_cut_copy(v, sizeof(v), val, 12);
-                lm_text_c(x, (uint16_t)(y + 21), LM_MENU_TW, v, tvf, tbg, HH_F_SMALL);
-            }
-        }
-        return;
-    }
-    const uint16_t tx = (uint16_t)(x + 4);
     if (l2[0]) {
-        lm_text(tx, (uint16_t)(y + 3), l1, tfg, tbg, HH_F_TINY);
-        lm_text(tx, (uint16_t)(y + 12), l2, tfg, tbg, HH_F_TINY);
-        hh_begin();
-        lm_fill(tx, (uint16_t)(y + 22), (uint16_t)(LM_MENU_TW - 8), 1, C->sep);
-        hh_end();
+        lm_text_c(x, (uint16_t)(y + 4), LM_MENU_TW, l1, lfg, tbg, HH_F_TINY);
+        lm_text_c(x, (uint16_t)(y + 13), LM_MENU_TW, l2, lfg, tbg, HH_F_TINY);
         if (val != NULL && val[0]) {
             char v[20];
-            lm_cut_copy(v, sizeof(v), val, LM_MENU_TXT_CH);
-            lm_text(tx, (uint16_t)(y + 25), v, tvf, tbg, HH_F_TINY);
+            lm_cut_copy(v, sizeof(v), val, 12);
+            lm_text_c(x, (uint16_t)(y + 24), LM_MENU_TW, v, tvf, tbg, HH_F_SMALL);
         }
     } else {
-        lm_text(tx, (uint16_t)(y + 6), l1, tfg, tbg, HH_F_TINY);
-        hh_begin();
-        lm_fill(tx, (uint16_t)(y + 17), (uint16_t)(LM_MENU_TW - 8), 1, C->sep);
-        hh_end();
+        lm_text_c(x, (uint16_t)(y + ((val != NULL && val[0]) ? 7 : 15)), LM_MENU_TW, l1, lfg, tbg, HH_F_TINY);
         if (val != NULL && val[0]) {
             char v[20];
-            lm_cut_copy(v, sizeof(v), val, LM_MENU_TXT_CH);
-            lm_text(tx, (uint16_t)(y + 20), v, tvf, tbg, HH_F_TINY);
+            lm_cut_copy(v, sizeof(v), val, 12);
+            lm_text_c(x, (uint16_t)(y + 21), LM_MENU_TW, v, tvf, tbg, HH_F_SMALL);
         }
     }
 }
@@ -13561,7 +13657,7 @@ static void lm_menu_button(int i, bool enabled)
     const char* const* lab = lm_mb_lab;
     const uint16_t brd = enabled ? C->btnbrd : C->sep;
     const uint16_t txt = enabled ? C->btntxt : C->dimtxt;
-    const uint8_t rad = 12;             /* pill-shaped like the reference photo */
+    const uint8_t rad = 6;              /* v181: rounded card buttons like the MENU 2 / chooser cards */
     lm_round_panel(x, y, w, h, rad, brd, C->btn, C->bg);
     lm_text_c(x, (uint16_t)(y + (h - 12) / 2), w, lab[i], txt, C->btn, HH_F_SMALL);
 }
@@ -13596,17 +13692,18 @@ static void lm_menu_buttons_draw(void)
    the box + the centred text), so stepping through values in the tile menu does not flicker */
 static void lm_menu_detail_value_draw(void)
 {
+    const lm_cols_t* C = lm_menu_cols();
     const uint16_t vx = (uint16_t)(LM_MD_X + 12), vy = (uint16_t)(LM_MD_Y + 30);
     const uint16_t vw = (uint16_t)(LM_MD_W - 24), vh = 38;
-    lm_round_panel(vx, vy, vw, vh, 4, LM_COL_SEP, LM_COL_BG, LM_COL_CARD);
+    lm_round_panel(vx, vy, vw, vh, 4, C->sep, C->bg, C->card);
     const int len = (int)strlen(lmm.val_edit);
     if (len <= (int)((vw - 8) / 8)) {
-        lm_text_c(vx, (uint16_t)(vy + (vh - 12) / 2), vw, lmm.val_edit, LM_COL_VALUE, LM_COL_BG, HH_F_SMALL);
+        lm_text_c(vx, (uint16_t)(vy + (vh - 12) / 2), vw, lmm.val_edit, C->value, C->bg, HH_F_SMALL);
     } else {
         char v1[40], v2[40];
         lm_wrap2(lmm.val_edit, v1, sizeof(v1), v2, sizeof(v2), (int)((vw - 8) / 7));
-        lm_text_c(vx, (uint16_t)(vy + 6), vw, v1, LM_COL_VALUE, LM_COL_BG, HH_F_TINY);
-        if (v2[0]) lm_text_c(vx, (uint16_t)(vy + 18), vw, v2, LM_COL_VALUE, LM_COL_BG, HH_F_TINY);
+        lm_text_c(vx, (uint16_t)(vy + 6), vw, v1, C->value, C->bg, HH_F_TINY);
+        if (v2[0]) lm_text_c(vx, (uint16_t)(vy + 18), vw, v2, C->value, C->bg, HH_F_TINY);
     }
 }
 
@@ -13614,14 +13711,15 @@ static void lm_menu_detail_value_draw(void)
    are covered, nothing is cleared first) */
 static void lm_menu_detail_draw(void)
 {
+    const lm_cols_t* C = lm_menu_cols();
     const uint16_t gid = lm_menu_gid();
     const char* label = UiMenu_TileChildLabel(gid, lmm.sel);
     char l1[24], l2[24];
     lm_wrap2(label, l1, sizeof(l1), l2, sizeof(l2), 34);
 
-    lm_round_panel(LM_MD_X, LM_MD_Y, LM_MD_W, LM_MD_H, 6, LM_COL_VALUE, LM_COL_CARD, LM_COL_BG);
-    lm_text_c(LM_MD_X, (uint16_t)(LM_MD_Y + 7), LM_MD_W, l1, LM_COL_TEXT, LM_COL_CARD, HH_F_TINY);
-    if (l2[0]) lm_text_c(LM_MD_X, (uint16_t)(LM_MD_Y + 17), LM_MD_W, l2, LM_COL_TEXT, LM_COL_CARD, HH_F_TINY);
+    lm_round_panel(LM_MD_X, LM_MD_Y, LM_MD_W, LM_MD_H, 6, C->value, C->card, C->bg);
+    lm_text_c(LM_MD_X, (uint16_t)(LM_MD_Y + 7), LM_MD_W, l1, C->text, C->card, HH_F_TINY);
+    if (l2[0]) lm_text_c(LM_MD_X, (uint16_t)(LM_MD_Y + 17), LM_MD_W, l2, C->text, C->card, HH_F_TINY);
 
     lm_menu_detail_value_draw();
 
@@ -13630,12 +13728,12 @@ static void lm_menu_detail_draw(void)
         static const char* const bl[3] = { "-", "DEF", "+" };
         const uint16_t bx[3] = { LM_MD_BMIN_X, LM_MD_BMID_X, LM_MD_BPLU_X };
         for (int i = 0; i < 3; i++) {
-            lm_round_panel(bx[i], LM_MD_BY, LM_MD_BW, LM_MD_BH, 5, LM_COL_BTNBRD, LM_COL_BTN, LM_COL_CARD);
-            lm_text_c(bx[i], (uint16_t)(LM_MD_BY + (LM_MD_BH - 12) / 2), LM_MD_BW, bl[i], LM_COL_BTNTXT, LM_COL_BTN, HH_F_SMALL);
+            lm_round_panel(bx[i], LM_MD_BY, LM_MD_BW, LM_MD_BH, 5, C->btnbrd, C->btn, C->card);
+            lm_text_c(bx[i], (uint16_t)(LM_MD_BY + (LM_MD_BH - 12) / 2), LM_MD_BW, bl[i], C->btntxt, C->btn, HH_F_SMALL);
         }
     }
-    lm_round_panel(LM_MD_OK_X, LM_MD_OK_Y, LM_MD_OK_W, LM_MD_OK_H, 5, LM_COL_GREEN, LM_COL_OK, LM_COL_CARD);
-    lm_text_c(LM_MD_OK_X, (uint16_t)(LM_MD_OK_Y + (LM_MD_OK_H - 12) / 2), LM_MD_OK_W, "OK", LM_COL_TEXT, LM_COL_OK, HH_F_SMALL);
+    lm_round_panel(LM_MD_OK_X, LM_MD_OK_Y, LM_MD_OK_W, LM_MD_OK_H, 5, C->green, C->ok, C->card);
+    lm_text_c(LM_MD_OK_X, (uint16_t)(LM_MD_OK_Y + (LM_MD_OK_H - 12) / 2), LM_MD_OK_W, "OK", C->text, C->ok, HH_F_SMALL);
 }
 
 static void lm_menu_page_indicator(uint16_t pages)
@@ -13654,39 +13752,28 @@ static void lm_menu_header_draw(uint16_t count)
     const lm_cols_t* C = lm_menu_cols();
     const uint16_t pages = lm_menu_pages();
     (void)count;
+    /* v181: MENU 2 look - one rounded card (border cardbrd, fill card) holds the whole menu;
+       its dark title strip carries the amber centred title (like "MENU 2" in the popup) and
+       the rounded page pill on the right */
     hh_begin();
-    lm_fill(0, 13, LM_W, 18, C->title);
-    lm_fill(0, 13, LM_W, 1, C->cardbrd);
-    lm_fill(0, 30, LM_W, 1, C->rulbrd);
+    lm_round_panel(LM_MENU_CARD_X, LM_MENU_CARD_Y, LM_MENU_CARD_W, LM_MENU_CARD_H, 7, C->cardbrd, C->card, C->bg);
+    lm_fill((uint16_t)(LM_MENU_CARD_X + 4), (uint16_t)(LM_MENU_CARD_Y + 3), (uint16_t)(LM_MENU_CARD_W - 8), 14, C->title);
     hh_end();
-    if (1) {
-        /* photo look: "Configuration Menu" left + rounded page pill right */
+    {
         char t[40], tc[36];
         if (lmm.depth == 0) snprintf(t, sizeof(t), "%s", "Configuration Menu");
         else snprintf(t, sizeof(t), "%s", lmm.title);
-        lm_cut_copy(tc, sizeof(tc), t, 23);
-        lm_text(6, 16, tc, C->text, C->title, HH_F_SMALL);
-        {
-            char pg[16];
-            snprintf(pg, sizeof(pg), "%u / %u", (unsigned)(lmm.page + 1), (unsigned)pages);
-            const uint16_t pw = (uint16_t)((int)strlen(pg) * 8 + 14);
-            const uint16_t px = (uint16_t)(314 - pw);
-            lm_round_panel(px, 14, pw, 16, 8, C->cardbrd, C->card, C->title);
-            lm_text_c(px, 18, pw, pg, C->value, C->card, HH_F_TINY);
-        }
-        return;
+        lm_cut_copy(tc, sizeof(tc), t, 20);     /* 20 chars = 160 px, centred: clears the page pill */
+        lm_text_c(LM_MENU_CARD_X, (uint16_t)(LM_MENU_CARD_Y + 4), LM_MENU_CARD_W, tc, C->value, C->title, HH_F_SMALL);
     }
-    lm_text(6, 16, "MENU", C->text, C->title, HH_F_SMALL);
     {
-        char t[40];
-        if (lmm.depth == 0) snprintf(t, sizeof(t), "%u categories", (unsigned)UiMenu_TileGroupCount());
-        else snprintf(t, sizeof(t), "%.30s", lmm.title);
-        uint16_t maxw = 314 - 58;
-        char tc[36];
-        lm_cut_copy(tc, sizeof(tc), t, (int)(maxw / 8));
-        char tf[40];
-        lm_pad_field(tf, sizeof(tf), tc, 32);       /* fixed field: no leftovers when the title changes */
-        lm_text_r(314, 16, tf, C->value, C->title, HH_F_SMALL);
+        char pg[16];
+        snprintf(pg, sizeof(pg), "%u/%u", (unsigned)(lmm.page + 1), (unsigned)pages);
+        const uint16_t pw = (uint16_t)((int)strlen(pg) * 7 + 12);
+        const uint16_t px = (uint16_t)(LM_MENU_CARD_X + LM_MENU_CARD_W - 6 - pw);
+        const uint16_t py = (uint16_t)(LM_MENU_CARD_Y + 3);
+        lm_round_panel(px, py, pw, 14, 7, C->cardbrd, C->card, C->title);
+        lm_text_c(px, (uint16_t)(py + 3), pw, pg, C->value, C->card, HH_F_TINY);
     }
 }
 
@@ -13806,8 +13893,9 @@ static void lm_menu_draw_tiles(void)
     const lm_cols_t* C = lm_menu_cols();
     uint16_t pages = 1;
     const uint16_t count = lm_menu_prepare(&pages);
+    /* v181: clear the grid band to the card fill (not the screen bg), inside the card borders */
     hh_begin();
-    lm_fill(0, 32, LM_W, (uint16_t)(LM_MB_Y - 2 - 32), C->bg);
+    lm_fill((uint16_t)(LM_MENU_CARD_X + 2), 32, (uint16_t)(LM_MENU_CARD_W - 4), (uint16_t)(LM_MB_Y - 3 - 32), C->card);
     hh_end();
     lm_menu_page_indicator(pages);
     for (uint16_t k = 0; k < LM_MENU_PPG; k++) {
@@ -13986,9 +14074,10 @@ static void lm_menu_tile_activate(uint16_t idx)
             UiDriver_ToggleTxDisable();
             lm_menu_redraw_tile(idx);
         } else {
-            /* SWR SWEEP: leave the tile menu and run the 9 point sweep on the main screen */
+            /* SWR SWEEP: leave the tile menu and show the START/CANCEL warning on the main
+               screen (v181: same confirmation as TUNE before the sweep transmits) */
             lm_menu_close();
-            lm_swr_start();
+            lm_conf_open_sweep();
         }
         return;
     }
@@ -14052,14 +14141,14 @@ static void lm_menu_touch(int px, int py, bool long_press)
         }
         if (lm_in_rect(px, py, LM_MD_OK_X, LM_MD_OK_Y, LM_MD_OK_W, LM_MD_OK_H)) {
             lmm.detail = 0;
-            lm_menu_draw_tiles();
+            lm_menu_draw_page();            /* v181: card + tiles + buttons (detail card reached the card edge) */
             return;
         }
         /* value box short tap = +1 as well (quick toggle for ON/OFF items) */
         if (lm_in_rect(px, py, LM_MD_X + 12, LM_MD_Y + 30, LM_MD_W - 24, 38)) { lm_menu_detail_change(+1); return; }
         if (!lm_in_rect(px, py, LM_MD_X, LM_MD_Y, LM_MD_W, LM_MD_H)) {
             lmm.detail = 0;
-            lm_menu_draw_tiles();
+            lm_menu_draw_page();            /* v181: card + tiles + buttons */
         }
         return;
     }
@@ -16208,11 +16297,22 @@ bool UiModern_WsprRxActive(void)
  **   Opened from the "CW MSG" tile in the tile menu.
  ** ===================================================================================== */
 #define LM_CWMS_HDR_Y       13
-#define LM_CWMS_ROW_Y0      34
-#define LM_CWMS_ROW_H       26
+/* v181: modern card list, same geometry/style as the shared frequency chooser (lm_fsel_*):
+   6 rounded 312 x 25 px cards (y 36..195), number badge + 8x12 message text, bottom buttons
+   201..235 */
+#define LM_CWMS_ROW_Y0      36
+#define LM_CWMS_ROW_H       25
 #define LM_CWMS_ROW_GAP     2
-#define LM_CWMS_BTN_Y       206
-#define LM_CWMS_BTN_H       30
+#define LM_CWMS_CARD_X      4
+#define LM_CWMS_CARD_W      312
+#define LM_CWMS_CARD_R      6
+#define LM_CWMS_NUM_X       10
+#define LM_CWMS_NUM_W       19
+#define LM_CWMS_NUM_H       17
+#define LM_CWMS_TXT_X       34          /* message text: 34 chars x 8 = 272 px, ends x 306 */
+#define LM_CWMS_TXT_CH      34
+#define LM_CWMS_BTN_Y       201
+#define LM_CWMS_BTN_H       34
 #define LM_CWMS_BTN_W       98
 #define LM_CWMS_BTN_X0      9
 #define LM_CWMS_EDIT_FY     32
@@ -16232,8 +16332,8 @@ bool UiModern_WsprRxActive(void)
 #define LM_CWKB_P_W         36
 #define LM_CWKB_P_XS        39
 static const char lm_cwmsg_punct[LM_CWKB_P_N] = { '?', ',', '-', '@', '\'', '"', ':', '=' };
-#define LM_CWMS_BOT_Y       193
-#define LM_CWMS_BOT_H       28
+#define LM_CWMS_BOT_Y       201         /* v181: editor buttons aligned with the list buttons */
+#define LM_CWMS_BOT_H       34
 #define LM_CWMS_BOT_W       74
 #define LM_CWMS_BOT_GAP     4
 #define LM_CWMS_BOT_X0      6
@@ -16340,14 +16440,15 @@ static void lm_cwmsg_send(const char* txt)
    width so it can be updated in place over the title band without clearing it */
 static void lm_cwmsg_draw_status(void)
 {
+    const lm_cols_t* C = lm_cols_main();
     char right[28];
     if (lmcw.status[0]) snprintf(right, sizeof(right), "%s", lmcw.status);
     else if (lmcw.tx_active) snprintf(right, sizeof(right), "%s", "SENDING");
     else snprintf(right, sizeof(right), "CW %uWPM", (unsigned)(ts.cw_keyer_speed & 0xFF));
     char field[28];
     lm_pad_field(field, sizeof(field), right, 12);
-    lm_text_r(314, 16, field, lmcw.status[0] ? LM_COL_ORANGE : (lmcw.tx_active ? LM_COL_VALUE : LM_COL_LABEL),
-              LM_COL_TITLE, HH_F_SMALL);
+    lm_text_r(314, 16, field, lmcw.status[0] ? C->orange : (lmcw.tx_active ? C->value : C->label),
+              C->title, HH_F_SMALL);
 }
 
 /* frequency (the dial shown on the main screen, CW offset applied) in the free middle of the
@@ -16355,59 +16456,75 @@ static void lm_cwmsg_draw_status(void)
    right-hand status field (12 chars from x=218) - redrawn only when it changes */
 static void lm_cwmsg_draw_freq(void)
 {
+    const lm_cols_t* C = lm_cols_main();
     char fs[16];
     hh_fmt_freq_dots(hh_display_freq(), fs, sizeof(fs));
     if (strcmp(fs, lmcw.freq_sig) == 0) return;
     snprintf(lmcw.freq_sig, sizeof(lmcw.freq_sig), "%s", fs);
     char field[16];
     lm_pad_field(field, sizeof(field), fs, 10);
-    lm_text(116, 16, field, LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
+    lm_text(116, 16, field, C->value, C->title, HH_F_SMALL);
 }
 
 static void lm_cwmsg_draw_header(void)
 {
+    const lm_cols_t* C = lm_cols_main();
     hh_begin();
-    lm_fill(0, LM_CWMS_HDR_Y, LM_W, 18, LM_COL_TITLE);
-    lm_fill(0, LM_CWMS_HDR_Y, LM_W, 1, LM_COL_CARDBRD);
-    lm_fill(0, 31, LM_W, 1, LM_COL_RULBRD);
-    lm_text(6, 16, "CW MESSAGES", LM_COL_TEXT, LM_COL_TITLE, HH_F_SMALL);
+    lm_fill(0, LM_CWMS_HDR_Y, LM_W, 18, C->title);
+    lm_fill(0, LM_CWMS_HDR_Y, LM_W, 1, C->cardbrd);
+    lm_fill(0, 31, LM_W, 1, C->rulbrd);
+    lm_text(6, 16, "CW MESSAGES", C->btntxt, C->title, HH_F_SMALL);
     lm_cwmsg_draw_freq();
     lm_cwmsg_draw_status();
     hh_end();
 }
 
-/* one message row of the list (opaque rounded panel: used both by the full redraw and to
-   update just one row in place when the selection / sending state changes) */
+/* one message row of the list. v181: modern card like the frequency chooser rows / MENU 2
+   cells - rounded 312 x 25 card, amber number badge on the left, 8x12 message text clipped to
+   34 chars (".."). States: normal = card fill / cardbrd border; selected (encoder / touch
+   cursor) = track fill, amber outline, amber badge; sending = solid amber card with dark text
+   and a dark number badge (the "lit pill" look); empty slot = dim "(empty)". Opaque redraw:
+   used for the full page and for single-row updates (selection / sending changes). */
 static void lm_cwmsg_draw_row(uint8_t i)
 {
     if (i >= CW_MSG_COUNT) return;
+    const lm_cols_t* C = lm_cols_main();
     const uint16_t y = (uint16_t)(LM_CWMS_ROW_Y0 + i * (LM_CWMS_ROW_H + LM_CWMS_ROW_GAP));
-    char txt[CW_MSG_LEN + 2];
+    char txt[CW_MSG_LEN + 2], fit[CW_MSG_LEN + 4];
     lm_cwmsg_read_slot(i, txt, sizeof(txt));
+    lm_fsel_fit(fit, sizeof(fit), txt, LM_CWMS_TXT_CH);
     const bool is_send = lmcw.tx_active && lmcw.playing == i;
-    const bool hl = (i == lmcw.sel) || is_send;
-    lm_round_panel(6, y, 308, LM_CWMS_ROW_H, 4, hl ? LM_COL_VALUE : LM_COL_CARDBRD, LM_COL_CARD, LM_COL_BG);
+    const bool is_sel = (i == lmcw.sel);
+    uint16_t fill, brd, tfg, nbg, nfg, nbrd;
+    if (is_send) { fill = C->value; brd = C->value; tfg = C->bg; nbg = C->bg; nfg = C->value; nbrd = C->bg; }
+    else if (is_sel) { fill = C->track; brd = C->value; tfg = C->text; nbg = C->value; nfg = C->bg; nbrd = C->value; }
+    else { fill = C->card; brd = C->cardbrd; tfg = C->text; nbg = C->btn; nfg = C->label; nbrd = C->btnbrd; }
+    lm_round_panel(LM_CWMS_CARD_X, y, LM_CWMS_CARD_W, LM_CWMS_ROW_H, LM_CWMS_CARD_R, brd, fill, C->bg);
+    lm_round_panel(LM_CWMS_NUM_X, (uint16_t)(y + 4), LM_CWMS_NUM_W, LM_CWMS_NUM_H, 5, nbrd, nbg, fill);
     char num[4];
     snprintf(num, sizeof(num), "%u", (unsigned)(i + 1u));
-    lm_text(12, (uint16_t)(y + 7), num, hl ? LM_COL_VALUE : LM_COL_LABEL, LM_COL_CARD, HH_F_SMALL);
+    lm_text_c(LM_CWMS_NUM_X, (uint16_t)(y + 6), LM_CWMS_NUM_W, num, nfg, nbg, HH_F_SMALL);
     if (txt[0]) {
-        lm_text(30, (uint16_t)(y + 9), txt, is_send ? LM_COL_VALUE : LM_COL_TEXT, LM_COL_CARD, HH_F_TINY);
+        lm_text(LM_CWMS_TXT_X, (uint16_t)(y + (LM_CWMS_ROW_H - 12) / 2), fit, tfg, fill, HH_F_SMALL);
     } else {
-        lm_text(30, (uint16_t)(y + 9), "(empty)", LM_COL_DIMTXT, LM_COL_CARD, HH_F_TINY);
+        lm_text(LM_CWMS_TXT_X, (uint16_t)(y + (LM_CWMS_ROW_H - 12) / 2), "(empty)",
+                is_send ? C->bg : C->dimtxt, fill, HH_F_SMALL);
     }
 }
 
-/* one bottom button of the list (EDIT / STOP / BACK) */
+/* one bottom button of the list (EDIT / STOP / BACK): rounded card buttons like the chooser /
+   MENU 2 cards; STOP is lit solid amber while a message is being sent */
 static void lm_cwmsg_draw_button(int i)
 {
+    const lm_cols_t* C = lm_cols_main();
     static const char* const bt[3] = { "EDIT", "STOP", "BACK" };
     if (i < 0 || i > 2) return;
     const uint16_t x = (uint16_t)(LM_CWMS_BTN_X0 + i * (LM_CWMS_BTN_W + 4));
     const bool lit = (i == 1) && lmcw.tx_active;
-    lm_round_panel(x, LM_CWMS_BTN_Y, LM_CWMS_BTN_W, LM_CWMS_BTN_H, 5,
-                   lit ? LM_COL_VALUE : LM_COL_BTNBRD, LM_COL_BTN, LM_COL_BG);
+    lm_round_panel(x, LM_CWMS_BTN_Y, LM_CWMS_BTN_W, LM_CWMS_BTN_H, 6,
+                   lit ? C->value : C->btnbrd, lit ? C->value : C->btn, C->bg);
     lm_text_c(x, (uint16_t)(LM_CWMS_BTN_Y + (LM_CWMS_BTN_H - 12) / 2), LM_CWMS_BTN_W, bt[i],
-              lit ? LM_COL_VALUE : LM_COL_BTNTXT, LM_COL_BTN, HH_F_SMALL);
+              lit ? C->bg : C->btntxt, lit ? C->value : C->btn, HH_F_SMALL);
 }
 
 /* move the encoder selection one row (dir +-1, wrap): redraws only the rows that changed */
@@ -16428,9 +16545,10 @@ static void lm_cwmsg_cursor_move(int dir)
 /* full redraw of the CW MESSAGES list page */
 static void lm_cwmsg_draw_list(void)
 {
+    const lm_cols_t* C = lm_cols_main();
     lm.top_sig[0] = 0; lm.dbm_sig[0] = 0; lm.clock_sig[0] = 0;
     hh_begin();
-    lm_fill(0, 0, LM_W, LM_H, LM_COL_BG);
+    lm_fill(0, 0, LM_W, LM_H, C->bg);
     hh_end();
     lm_draw_top(true);
     lm_cwmsg_draw_header();
@@ -16441,7 +16559,8 @@ static void lm_cwmsg_draw_list(void)
 /* ------------------------------------------------------------- CW message editor */
 static void lm_cwmsg_edit_field(void)
 {
-    lm_round_panel(6, LM_CWMS_EDIT_FY, 308, LM_CWMS_EDIT_FH, 4, LM_COL_VALUE, LM_COL_CARD, LM_COL_BG);
+    const lm_cols_t* C = lm_cols_main();
+    lm_round_panel(6, LM_CWMS_EDIT_FY, 308, LM_CWMS_EDIT_FH, 6, C->value, C->card, C->bg);
     char show[CW_MSG_LEN + 4];
     snprintf(show, sizeof(show), "%s_", lmcw.edit);
     const size_t maxch = 40;
@@ -16449,7 +16568,7 @@ static void lm_cwmsg_edit_field(void)
     if (strlen(show) > maxch) p = show + (strlen(show) - maxch);
     char field[48];
     lm_pad_field(field, sizeof(field), p, (int)maxch);
-    lm_text(12, (uint16_t)(LM_CWMS_EDIT_FY + 9), field, LM_COL_TEXT, LM_COL_CARD, HH_F_TINY);
+    lm_text(12, (uint16_t)(LM_CWMS_EDIT_FY + 9), field, C->text, C->card, HH_F_TINY);
     /* spaces are made visible: a short amber underline in the character cell (so the operator
        can see that SPACE was entered, e.g. "CQ_DE_N0CALL" shows gaps that are real spaces) */
     {
@@ -16459,7 +16578,7 @@ static void lm_cwmsg_edit_field(void)
             if (p[i] == ' ') {
                 const uint16_t sx = (uint16_t)(12 + i * adv + 1);
                 hh_begin();
-                lm_fill(sx, (uint16_t)(LM_CWMS_EDIT_FY + LM_CWMS_EDIT_FH - 4), (uint16_t)(adv - 2), 1, LM_COL_VALUE);
+                lm_fill(sx, (uint16_t)(LM_CWMS_EDIT_FY + LM_CWMS_EDIT_FH - 4), (uint16_t)(adv - 2), 1, C->value);
                 hh_end();
             }
         }
@@ -16468,38 +16587,43 @@ static void lm_cwmsg_edit_field(void)
 
 static void lm_cwmsg_edit_hint(void)
 {
+    const lm_cols_t* C = lm_cols_main();
     char field[52];
     lm_pad_field(field, sizeof(field),
                  lmcw.status[0] ? lmcw.status : "Type message, SPACE = space, SAVE = store", 44);
-    lm_text(6, 61, field, lmcw.status[0] ? LM_COL_ORANGE : LM_COL_LABEL, LM_COL_BG, HH_F_TINY);
+    lm_text(6, 61, field, lmcw.status[0] ? C->orange : C->label, C->bg, HH_F_TINY);
 }
 
+/* v181: keyboard key - MENU 2 cell look: rounded 4 px key filled with the button colour,
+   SAVE green (kind 1), CANCEL in the card colour (kind 2) */
 static void lm_cwmsg_key(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const char* label, uint8_t kind)
 {
-    uint16_t fill = LM_COL_BTN, brd = LM_COL_BTNBRD, txt = LM_COL_BTNTXT;
-    if (kind == 1) { fill = LM_COL_OK; brd = LM_COL_GREEN; txt = LM_COL_TEXT; }
-    else if (kind == 2) { fill = LM_COL_CARD; brd = LM_COL_CARDBRD; txt = LM_COL_TEXT; }
-    lm_round_panel(x, y, w, h, 3, brd, fill, LM_COL_BG);
+    const lm_cols_t* C = lm_cols_main();
+    uint16_t fill = C->btn, brd = C->btnbrd, txt = C->btntxt;
+    if (kind == 1) { fill = C->ok; brd = C->green; txt = C->text; }
+    else if (kind == 2) { fill = C->card; brd = C->cardbrd; txt = C->text; }
+    lm_round_panel(x, y, w, h, 4, brd, fill, C->bg);
     lm_text_c(x, (uint16_t)(y + ((int)h - 12) / 2), w, label, txt, fill, HH_F_SMALL);
 }
 
 static void lm_cwmsg_edit_draw(void)
 {
+    const lm_cols_t* C = lm_cols_main();
     lm.top_sig[0] = 0; lm.dbm_sig[0] = 0; lm.clock_sig[0] = 0;
     hh_begin();
-    lm_fill(0, 0, LM_W, LM_H, LM_COL_BG);
+    lm_fill(0, 0, LM_W, LM_H, C->bg);
     hh_end();
     lm_draw_top(true);
     hh_begin();
-    lm_fill(0, LM_CWMS_HDR_Y, LM_W, 18, LM_COL_TITLE);
-    lm_fill(0, LM_CWMS_HDR_Y, LM_W, 1, LM_COL_CARDBRD);
-    lm_fill(0, 31, LM_W, 1, LM_COL_RULBRD);
+    lm_fill(0, LM_CWMS_HDR_Y, LM_W, 18, C->title);
+    lm_fill(0, LM_CWMS_HDR_Y, LM_W, 1, C->cardbrd);
+    lm_fill(0, 31, LM_W, 1, C->rulbrd);
     {
         char t[28];
         snprintf(t, sizeof(t), "EDIT MESSAGE %u", (unsigned)(lmcw.edit_slot + 1u));
-        lm_text(6, 16, t, LM_COL_TEXT, LM_COL_TITLE, HH_F_SMALL);
+        lm_text(6, 16, t, C->btntxt, C->title, HH_F_SMALL);
     }
-    lm_text_r(314, 16, "CW", LM_COL_VALUE, LM_COL_TITLE, HH_F_SMALL);
+    lm_text_r(314, 16, "CW", C->value, C->title, HH_F_SMALL);
     hh_end();
     lm_cwmsg_edit_field();
     lm_cwmsg_edit_hint();
@@ -19903,7 +20027,9 @@ bool UiModern_EncoderStep(int8_t pot_diff)
         return true;
     }
     if (lovl.kind == LM_OVL_MENU2) {
-        /* v170: MENU 2 open: the small encoders are swallowed and do nothing (no RIT anymore) */
+        /* v181: MENU 2 open: the small encoders move the amber selection across the cells
+           (encoder click activates the selected cell, see UiModern_EncoderPress) */
+        if (pot_diff != 0) lm_m2_cursor_move((pot_diff > 0) ? 1 : -1);
         return true;
     }
     if (lovl.kind == LM_OVL_SWR) return true;
@@ -19999,6 +20125,13 @@ bool UiModern_EncoderStep(int8_t pot_diff)
 bool UiModern_EncoderPress(bool long_press)
 {
     if (!lm.active) return false;
+    if (lovl.kind == LM_OVL_MENU2) {
+        /* v181: encoder button while MENU 2 is open: short press activates the selected cell
+           (the amber frame moved by the encoder turns), long press closes MENU 2 (BACK) */
+        if (long_press) lm_m2_close();
+        else lm_m2_act(lovl.win_sel, false);
+        return true;
+    }
     if (fsel.active) return lm_fsel_encoder_press(long_press);
     if (lm.screen == LM_SCREEN_CWMSG) {
         /* short press = send the selected message, long press = BACK */
@@ -20049,7 +20182,7 @@ bool UiModern_EncoderPress(bool long_press)
     if (lm.screen != LM_SCREEN_MENU) return false;
     if (lmm.detail) {
         lmm.detail = 0;
-        lm_menu_draw_tiles();
+        lm_menu_draw_page();                /* v181: card + tiles + buttons */
         return true;
     }
     if (long_press) {
